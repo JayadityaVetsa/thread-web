@@ -2,7 +2,7 @@ import {researchAddress,cleanText,isInterstitial} from '../../apps/extension/pro
 import {similarity} from './embeddings.mjs';
 import {inferProjects} from './projects.mjs';
 import {compareGroups,label} from './merge.mjs';
-import {threadText} from './relate.mjs';
+import {threadText,isAmbiguous} from './relate.mjs';
 
 export function dayKey(time){
  const d=new Date(time);
@@ -90,13 +90,67 @@ export function contextualize(events,encode){
    return {...e,searchHint:matches[0].id};
  });
 }
-export function analyzeDay(events,encode){
+// Pasted titles have no reliable visit order or click trail. Only add a page
+// when it has both a distinctive word and a similar title. Never merge two
+// existing themes or chain A to C just because both resemble B's neighbors.
+function groupReadingList(events,groups,loose,encode){
+ const generic=new Set('tutorial review report guide example list online free update test introduction overview news tips book price shop product video article part chapter'.split(' '));
+ const index=new Map(),vectors=new Map(),near=new Map();
+ for(const event of events){
+   const {id}=event,text=label(event),words=threadText(text).words;
+   if(words.size<2)continue;
+   const vector=encode(text),candidates=new Set();
+   vectors.set(id,vector);
+   for(const word of words.keys()){
+     if(word.length<3||generic.has(word)||isAmbiguous(word)||!/[\p{L}]/u.test(word))continue;
+     const prior=index.get(word)??[];
+     for(const other of prior.slice(-24))candidates.add(other);
+     prior.push(id);index.set(word,prior);
+   }
+   for(const other of candidates){
+     if(!loose.has(id)&&!loose.has(other))continue;
+     const score=similarity(vector,vectors.get(other));
+     if(score<.51)continue;
+     for(const [a,b] of [[id,other],[other,id]]){
+       if(!near.has(a))near.set(a,new Map());
+       near.get(a).set(b,score);
+     }
+   }
+ }
+ const owners=new Map(groups.flatMap(g=>g.ids.map(id=>[id,g])));
+ const rank=new Map(events.map((e,i)=>[e.id,i]));
+ for(const {id} of events){
+   if(!loose.has(id)||!near.has(id))continue;
+   const scores=new Map();
+   for(const [other,score] of near.get(id)){
+     const g=owners.get(other);
+     if(g)scores.set(g,Math.max(scores.get(g)||0,score));
+   }
+   const [first,second]=[...scores].sort((a,b)=>b[1]-a[1]);
+   if(!first||second&&first[1]-second[1]<.08)continue;
+   first[0].ids.push(id);loose.delete(id);
+ }
+ for(const g of groups)g.ids.sort((a,b)=>rank.get(a)-rank.get(b));
+ // Start at the best supported title so interleaved subjects stay separate.
+ const seeds=events.filter(e=>loose.has(e.id)&&near.has(e.id));
+ seeds.sort((a,b)=>near.get(b.id).size-near.get(a.id).size);
+ for(const e of seeds){
+   if(!loose.has(e.id))continue;
+   const matches=[...near.get(e.id).keys()].filter(id=>loose.has(id));
+   if(!matches.length)continue;
+   const ids=[e.id,...matches].sort((a,b)=>rank.get(a)-rank.get(b));
+   groups.push({id:'g'+groups.length,title:label(e),ids});
+   for(const id of ids)loose.delete(id);
+ }
+}
+export function analyzeDay(events,encode,pasted=false){
  if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
  const byId=new Map(events.map(e=>[e.id,e]));
  const {projects,unassigned}=inferProjects(contextualize(events,encode),{},encode);
  const groups=projects.map((p,i)=>({id:'g'+i,title:p.title,ids:p.sourceIds.slice().sort((a,b)=>byId.get(a).time-byId.get(b).time)}));
  // Keep individual questions distinct even without supporting pages.
  const loose=new Set(unassigned),extra=new Map();
+ if(pasted&&loose.size&&!events.some(e=>e.query))groupReadingList(events,groups,loose,encode);
  for(const e of events)if(loose.has(e.id)&&e.query){
    const key=e.query.toLowerCase();
    if(!extra.has(key))extra.set(key,{id:'q'+e.id,title:e.query,ids:[]});
@@ -105,8 +159,22 @@ export function analyzeDay(events,encode){
  groups.push(...extra.values());
  groups.sort((a,b)=>b.ids.length-a.ids.length);
  const links=suggestLinks(groups,byId,encode);
- if(loose.size)groups.push({id:'loose',title:'Other pages',ids:[...loose]});
+ if(loose.size)groups.push({id:'loose',title:'Other pages',ids:events.filter(e=>loose.has(e.id)).map(e=>e.id)});
  return {groups,links};
+}
+
+// Rank distinct destinations, leaving exact title and URL matching to the
+// immediate text search. No query or embedding is added to the saved map.
+export function relatedPages(events,phrase,encode){
+ const text=phrase.trim().slice(0,180);
+ if(!text)return [];
+ const needle=encode(text),best=new Map();
+ for(const e of events){
+   const score=similarity(needle,encode(label(e)));
+   if(score<.4||best.get(e.reopenUrl)?.score>score)continue;
+   best.set(e.reopenUrl,{id:e.id,score});
+ }
+ return [...best.values()].sort((a,b)=>b.score-a.score).slice(0,8).map(x=>x.id);
 }
 
 export function insights(events,groups,links=[]){

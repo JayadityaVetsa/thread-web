@@ -1,4 +1,6 @@
 const paths={
+ resume:'M6 3h12v18l-6-4-6 4z',
+ check:'M4 12l5 5L20 6',
  map:'M4 5l5-2 6 2 5-2v16l-5 2-6-2-5 2z M9 3v16 M15 5v16',
  list:'M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1',
  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',

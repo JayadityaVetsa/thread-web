@@ -25,7 +25,7 @@ export function mapFile(state){
  const {events,groups,notes,hidden,expanded,links,positions,name}=state;
  const clean=events.map(({id,reopenUrl:url,pageTitle:title,time,linkParentId,sameTabParentId,description})=>
    ({id,url,title,time,linkParentId,sameTabParentId,description}));
- return {format:'thread-map',version:1,events:clean,groups,notes,hidden,expanded,links,positions,name};
+ return {format:'thread-map',version:1,events:clean,groups,notes,hidden,expanded,links,positions,name,steps:state.steps??[],pasted:!!state.pasted};
 }
 
 // All URLs come from the freshly filtered visits. Treat every imported label
@@ -73,5 +73,10 @@ export function restoreMap(file,events){
    if(!Number.isFinite(x)||!Number.isFinite(y)||Math.max(Math.abs(x),Math.abs(y))>1000000)invalid();
    positions[ref(key)]={x,y};
  }
- return {events,groups,notes,links,positions,hidden,expanded:list(file.expanded).map(ref),name:text(file.name??'',100)};
+ const steps=list(file.steps??[]).map(s=>{
+   const target=ref(s.target),body=text(s.body,280).trim();
+   if(!body||typeof s.done!=='boolean')invalid();
+   return {target,body,done:s.done};
+ });
+ return {events,groups,notes,links,positions,hidden,steps,pasted:file.pasted===true,expanded:list(file.expanded).map(ref),name:text(file.name??'',100)};
 }

@@ -40,16 +40,42 @@ function toast(text,undo=false){
  $('#toast').innerHTML=esc(text)+(undo?btn('undo','Undo','back'):'');
  $('#toast').hidden=false;noticeTimer=setTimeout(()=>$('#toast').hidden=true,5000);
 }
+// The active map is shared across tabs. Keep draft text available for copying
+// when a second tab saves, but never let this tab replace a newer snapshot.
+let stored=null,revision=null,stale=false;
+const writer=crypto.randomUUID();
+function outdated(){
+ if(stale)return;
+ stale=true;
+ if(!dialog.open||!dialog.querySelector('textarea,input[type=text],input:not([type])')){
+   location.reload();return;
+ }
+ for(const field of dialog.querySelectorAll('textarea,input'))field.readOnly=true;
+ for(const b of dialog.querySelectorAll('button'))b.disabled=true;
+ dialog.insertAdjacentHTML('afterbegin','<p role="alert">Thread changed in another tab. Copy any draft you want to keep before reloading.</p>'+btn('refresh','Reload latest map','back','','primary'));
+ dialog.scrollTop=0;
+}
+function current(){
+ if(stale)return false;
+ if(!ext&&localStorage.getItem(key)!==stored){outdated();return false}
+ return true;
+}
 function save(){
  state.uid??=crypto.randomUUID();
  state.updated??=Date.now();
  try{
    if(ext&&!state.demo){
      localStorage.removeItem(key);
-     chrome.runtime.sendMessage({type:'day:save',map:state}).then(r=>{
+     const expected=revision;
+     revision=crypto.randomUUID();
+     chrome.runtime.sendMessage({type:'day:save',map:{...state,writer,revision},expected}).then(r=>{
        if(!r?.ok){toast('Your source data changed. Reloading the saved map.');location.reload()}
      }).catch(()=>toast('Storage unavailable. Download visits before leaving.'));
-   }else localStorage.setItem(key,JSON.stringify(state));
+   }else{
+     if(!current())return false;
+     const data=JSON.stringify(state);
+     localStorage.setItem(key,data);stored=data;
+   }
    return true;
  }
  catch{toast('Browser storage full. Download a copy before leaving.');return false}
@@ -58,21 +84,28 @@ function change(fn,msg){
  previous=structuredClone(state);fn();const ok=save();draw();
  if(ok&&msg)toast(msg,true);
 }
-function run(events,pair){
+function run(events,{pair,pasted=false,phrase}={}){
  if(loading)return Promise.reject(Error('Still analyzing this day.'));
  loading=true;
  worker??=new Worker(new URL('./analysis.mjs',import.meta.url),{type:'module'});
  return new Promise((resolve,reject)=>{
    worker.onmessage=({data})=>{loading=false;data.error?reject(Error(data.error)):resolve(data.result)};
    worker.onerror=()=>{loading=false;worker.terminate();worker=null;reject(Error('Could not start local analysis. Reload and try again.'))};
-   worker.postMessage({events,pair});
+   worker.postMessage({events,pair,pasted,phrase});
  });
 }
 function home(){
  $('#views').innerHTML='';
  $('#actions').innerHTML=ext?btn('projects','Projects and privacy','layers'):btn('library','My maps','layers')+'<small>'+icon('lock')+' On this device</small>';
  panel.hidden=true;
- main.innerHTML='<section class="welcome"><div class="intro"><div class="eyebrow">MAP MY DAY</div><h1>Where did your<br>curiosity take you?</h1><p>Turn a day of browsing into a map of the questions you explored.</p>'+btn('sample','Explore a sample day','arrow','','primary hero')+'<div class="import">'+(ext?'':btn('paste','Paste links','link'))+btn('open','Open a file','upload')+(ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search'):'')+'</div></div><div class="art" aria-hidden="true">'+illustration()+'</div></section>';
+ const source=ext?'Turn saved visits':'Turn links or a browser history file';
+ main.innerHTML='<section class="welcome"><div class="intro"><div class="eyebrow">YOUR RESEARCH MAP</div>'+
+   '<h1>Find the thread<br>you left open.</h1><p>'+source+' into a map of related ideas. Save a next step beside any source and come back right where you left off.</p>'+
+   btn('sample','Explore a sample day','arrow','','primary hero')+
+   '<div class="import">'+(ext?'':btn('paste','Paste links','link'))+btn('open','Open a file','upload')+
+   (ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search'):'')+'</div>'+
+   '<small class="assurance">'+icon('lock')+'No account. Your map stays in this browser.</small></div>'+
+   '<div class="art">'+illustration()+'</div></section>';
 }
 function illustration(){
  let paths='';
@@ -85,34 +118,66 @@ function illustration(){
    }
    paths+='<path d="'+d+'Z" opacity="'+(.52-i*.017)+'"/>';
  }
- return '<svg viewBox="0 0 680 630" fill="none"><g stroke="#849dea">'+paths+'</g><path d="M110 380C275 411 201 145 345 213S360 481 498 420S439 222 563 149" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>'+[[110,380],[345,213],[498,420],[563,149]].map(([a,b])=>'<circle cx="'+a+'" cy="'+b+'" r="10" fill="white" stroke="currentColor" stroke-width="5"/>').join('')+'</svg>'+['Milky Way photography','Joshua Tree camping','Desert hiking trails'].map((t,i)=>'<div class="pin p'+i+'">'+icon(motif(t))+t+'</div>').join('');
+ return '<svg aria-hidden="true" viewBox="0 0 680 630" fill="none"><g stroke="#849dea">'+paths+'</g><path d="M110 380C275 411 201 145 345 213S360 481 498 420S439 222 563 149" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>'+[[110,380],[345,213],[498,420],[563,149]].map(([a,b])=>'<circle cx="'+a+'" cy="'+b+'" r="10" fill="white" stroke="currentColor" stroke-width="5"/>').join('')+'</svg>'+['Milky Way photography','Joshua Tree camping','Desert hiking trails'].map((t,i)=>'<button data-op="tour" data-id="'+t+'" class="pin p'+i+'" aria-label="Explore '+t+' in the sample">'+icon(motif(t))+t+'</button>').join('');
 }
 function openFile(){
  modal('Open a day','<p>Choose a Thread map or Chrome’s Browser History.json from a Google Takeout export. Your file stays in this browser.</p><p>Review visits before saving. '+(ext?'Saving replaces the current extension map.':'Your previous map stays in My maps.')+'</p>'+btn('file','Choose JSON file','upload','','primary'));
 }
-function preview(data,hosts=[],native=false,all=false,pasted=false){
+function preview(data,hosts=[],native=false,all=false,pasted=false,target=''){
  const checked=readDay(data,hosts,native),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
- const backup=!ext&&data.format==='thread-map'&&!skipped;
- pending={events,skipped,excluded:new Set(),native,pasted,backup:backup?data:null};
+ const backup=data.format==='thread-map'&&!skipped;
+ pending={events,skipped,excluded:new Set(),native,pasted,target,backup:backup?data:null};
  if(backup)all=true;
  const dates=events.map(e=>dayKey(e.time));
  const first=all?dates[0]:dates.at(-1);
- modal('Review visits','<p>'+skipped+' skipped by the privacy filter. Uncheck anything else you want to leave out. '+(backup?'Select every visit to restore the layout and notes.':ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p><div class="dates"><label>From<input id="start" type="date" value="'+first+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label><label>Through<input id="end" type="date" value="'+dates.at(-1)+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label></div><div id="visits"></div><div id="go"></div>');
+ const duplicates=new Set();
+ if(pasted){
+   const seen=new Set(target?state.events.map(e=>e.reopenUrl):[]);
+   for(const e of events){
+     if(seen.has(e.reopenUrl))duplicates.add(e.id);
+     seen.add(e.reopenUrl);
+   }
+   pending.excluded=new Set(duplicates);
+ }
+ pending.duplicates=duplicates;
+ const datesUI=pasted?'':'<div class="dates"><label>From<input id="start" type="date" value="'+first+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label><label>Through<input id="end" type="date" value="'+dates.at(-1)+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label></div>';
+ const controls=events.length<6?'':'<label>Find a site or title<input id="visitFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter the list without changing selection"></label>'+
+   '<div class="row reviewTools"><small id="shown" role="status"></small>'+btn('includeShown','Check shown')+btn('excludeShown','Uncheck shown')+'</div>';
+ modal(pasted?'Review links':'Review visits','<p>'+(skipped?skipped+' skipped by the privacy filter. ':'')+
+   (duplicates.size?countText(duplicates.size,'duplicate')+' unchecked. ':'')+'Only checked pages will be saved. '+
+   (backup?'Select every visit to restore notes, next steps and layout. ':data.format==='thread-map'?'Filtered backups restore visits only. ':'')+
+   (ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p>'+
+   (pasted&&!target?'<label>Map name (optional)<input id="newMapName" maxlength="100" autocomplete="off" placeholder="e.g. Winter camping trip"></label>':'')+
+   datesUI+controls+'<div id="visits"></div><div id="go"></div>');
  filterVisits();
 }
 function filterVisits(){
- const {events,excluded}=pending;
- const selected=events.filter(e=>dayKey(e.time)>=$('#start').value&&dayKey(e.time)<=$('#end').value);
- pending.range=selected;
- $('#visits').innerHTML=selected.length>2000?'<p>Choose a smaller date range (2,000 visits maximum).</p>':selected.map(e=>'<label class="visit"><input type="checkbox" data-visit="'+e.id+'" '+(excluded.has(e.id)?'':'checked')+'><span>'+esc(label(e))+'<small>'+esc(new URL(e.reopenUrl).host)+' · '+fmt(e.time)+' · '+clock(e.time)+'</small></span></label>').join('');
+ const {events,pasted}=pending;
+ const from=$('#start')?.value,to=$('#end')?.value;
+ pending.range=pasted?events:events.filter(e=>{const day=dayKey(e.time);return day>=from&&day<=to});
+ renderVisits();
+}
+function renderVisits(){
+ const {range,excluded,pasted,duplicates}=pending;
+ const q=$('#visitFilter')?.value.trim().toLowerCase();
+ const shown=range.length>2000?[]:q?range.filter(e=>(label(e)+' '+new URL(e.reopenUrl).host).toLowerCase().includes(q)):range;
+ pending.shown=shown;
+ if($('#shown')){
+   $('#shown').textContent=shown.length+' shown';
+   for(const b of document.querySelectorAll('.reviewTools button'))b.disabled=!shown.length;
+ }
+ $('#visits').innerHTML=range.length>2000?'<p>Choose a smaller date range (2,000 visits maximum).</p>':!shown.length?'<p>No matches in this selection.</p>':
+   shown.map(e=>'<label class="visit"><input type="checkbox" data-visit="'+e.id+'" '+(excluded.has(e.id)?'':'checked')+'><span>'+esc(label(e))+
+   '<small>'+esc(new URL(e.reopenUrl).host)+(pasted?(duplicates.has(e.id)?' · Duplicate':''):' · '+fmt(e.time)+' · '+clock(e.time))+'</small></span></label>').join('');
  updateCount();
 }
 function updateCount(){
  const count=pending.range.filter(e=>!pending.excluded.has(e.id)).length;
- $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+count+' visits','map','','primary'):'Choose 1–2,000 visits.';
+ $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+countText(count,pending.pasted?'link':'visit'),'map','','primary'):'Select at least one page and up to 2,000.';
 }
 const mapName=m=>m.name||(m.demo?'Sample day':m.groups.find(g=>g.id!=='loose')?.title||'Reading list');
 async function switchMap(next){
+ if(!current())return;
  if(!ext&&state){
    state.uid??=crypto.randomUUID();
    await archive({...state,updated:Date.now()});
@@ -120,20 +185,41 @@ async function switchMap(next){
  const last=state;state=next;
  if(!save()){state=last;throw Error('This map is too large to save. Select fewer visits.')}
  if(!ext)await discard(state.uid);
- pending=null;previous=null;focus='';linkFrom='';view='map';panel.hidden=true;review=null;
+ pending=null;previous=null;focus='';linkFrom='';view=initialView();panel.hidden=true;review=null;
  dialog.close();main.scrollTop=0;
  $('#toast').hidden=true;
  draw(true);
 }
 async function showLibrary(){
  const maps=(await library()).filter(m=>m.uid!==state?.uid);
- const entry=(m,active)=>'<div class="entry"><button data-op="'+(active?'close':'recall')+'" data-id="'+esc(m.uid)+'">'+icon('map')+'<span>'+esc(mapName(m))+'<small>'+fmt(m.events[0].time)+' · '+countText(m.events.length,'visit')+(active?' · Open':'')+'</small></span></button>'+mini(active?'nameMap':'forget',active?'Rename map':'Delete saved map',active?'edit':'trash',m.uid)+'</div>';
- modal('My maps','<div class="row">'+btn('paste','Paste links','link','','primary')+btn('open','Open file','upload')+btn('sample','Sample day','map')+'</div>'+(state?entry(state,true):'')+maps.map(m=>entry(m,false)).join('')+'<p>Saved in this browser. Download a map to keep a portable backup.</p>');
+ if(state)maps.unshift(state);
+ modal('My maps','<div class="row">'+btn('paste','Paste links','link','','primary')+btn('open','Open file','upload')+btn('sample','Sample day','map')+'</div>'+
+   (maps.length?'<label>Search all maps<input id="libraryFind" type="search" spellcheck="false" autocomplete="off" placeholder="Page, website, theme, note or next step"></label>':'')+
+   '<div id="libraryResults"></div><p>Saved in this browser. Download a map to keep a portable backup.</p>');
+ const input=$('#libraryFind'),results=$('#libraryResults');
+ if(!input){results.innerHTML='<p>No saved maps yet. Try the sample or paste your first links.</p>';return}
+ function render(){
+   const q=input.value.trim().toLowerCase();
+   results.innerHTML=maps.map(m=>{
+     const active=m===state,steps=openSteps(m);
+     const hit=q&&!mapName(m).toLowerCase().includes(q)?findInMap(m,q,1)[0]:null;
+     if(q&&!hit&&!mapName(m).toLowerCase().includes(q))return '';
+     const summary=hit?.snippet||steps[0]?.body;
+     const op=hit?'openMatch':active?'close':'recall';
+     return '<div class="entry"><button data-op="'+op+'" data-id="'+esc(m.uid)+'" data-target="'+esc(hit?.id)+'">'+icon(steps.length?'resume':'map')+
+       '<span>'+esc(mapName(m))+'<small>'+fmt(m.events[0].time)+' · '+countText(m.events.length,'visit')+(steps.length?' · '+steps.length+' pending':'')+(active?' · Open':'')+'</small>'+
+       (summary?'<span class="snippet">'+esc(summary)+'</span>':'')+'</span></button>'+
+       mini(active?'nameMap':'forget',active?'Rename map':'Delete saved map',active?'edit':'trash',m.uid)+'</div>';
+   }).join('')||'<p>No matching maps. Try a shorter phrase or a site name.</p>';
+ }
+ input.oninput=render;
+ input.onkeydown=e=>{if(e.key==='Enter')results.querySelector('.entry button')?.click()};
+ render();
 }
 async function start(events,demo=false){
  modal('Mapping your day','<p>Connecting '+events.length+' visits on this device…</p>');
  const restore=pending?.backup&&events.length===pending.events.length;
- const result=restore?restoreMap(pending.backup,events):await run(events);
+ const result=restore?restoreMap(pending.backup,events):await run(events,{pasted:!!pending?.pasted});
  // Choose the initial layout once. Adding a note, accepting or dismissing
  // a link must not reshuffle the reader's mental map.
  if(!restore){
@@ -153,11 +239,21 @@ async function start(events,demo=false){
  if(!dialog.open)return;
  captured=!!pending?.native&&!demo;
  if(ext&&demo){state=null;await chrome.storage.local.remove(captureKey)}
- await switchMap({events,notes:[],positions:{},hidden:[],expanded:[],pasted:!!pending?.pasted,...result,sources:captured?events.map(e=>[e.captureId,e.reopenUrl]):[],demo});
+ await switchMap({events,notes:[],positions:{},hidden:[],expanded:[],name:pending?.name||'',pasted:!!pending?.pasted,...result,sources:captured?events.map(e=>[e.captureId,e.reopenUrl]):[],demo});
 }
+const openSteps=m=>(m?.steps??[]).filter(s=>!s.done);
+const initialView=()=>openSteps(state).length?'resume':'map';
 function views(){
- const actions=[['map','Map','map'],['list','List','list'],['insights','Insights','spark']];
+ const count=openSteps(state).length;
+ const actions=[['map','Map','map'],['list','List','list'],['insights','Insights','spark'],['resume','Resume','resume']];
  $('#views').innerHTML=actions.map(([op,t,i])=>btn(op,t,i,'',view===op?'active':'')).join('');
+ if(count){
+   const resume=$('#views [data-op=resume]');
+   resume.insertAdjacentHTML('beforeend',' <b aria-hidden="true">'+count+'</b>');
+   resume.setAttribute('aria-label','Resume '+count+' pending');
+ }
+ $('#views .active').setAttribute('aria-current','page');
+ if(state.demo&&view==='map')$('#views [data-op=resume]').classList.add('guide');
  $('#actions').innerHTML=(ext?'':btn('library','My maps','layers','','libraryBtn'))+mini('search','Find a page','search')+(previous?mini('undo','Undo','back'):'')+mini('menu','Map options','more');
 }
 function draw(fit=false){
@@ -169,8 +265,13 @@ function draw(fit=false){
  main.className=view;
  if(view==='map'){
    main.innerHTML=heading+'<div class="canvas" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
+   if(state.demo){
+     $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
+       (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
+   }
+   $('.caption').insertAdjacentHTML('beforeend','<small class="panTip">Drag to explore</small>');
    renderMap();if(fit)fitMap();transform();
- }else main.innerHTML='<div class="sheet">'+heading+(view==='list'?listView():insightView())+'</div>';
+ }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
 }
 const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
@@ -259,10 +360,12 @@ function edges(){
 function fitMap(){
  const xs=layout.map(n=>n.x),ys=layout.map(n=>n.y),w=main.clientWidth,h=main.clientHeight;
  const left=Math.min(...xs),top=Math.min(...ys),width=Math.max(...xs)-left,height=Math.max(...ys)-top;
- zoom=limit(Math.min((w-44)/(width+265),(h-195)/(height+95)),innerWidth<680?.92:.8,1.12);
+ const minZoom=innerWidth<680?.92:layout.length<=7&&w<810?.66:.8;
+ zoom=limit(Math.min((w-44)/(width+265),(h-195)/(height+95)),minZoom,1.12);
  x=w/2-zoom*(left+width/2);y=h/2+15-zoom*(top+height/2);
  if((height+95)*zoom>h-195)y=(innerWidth<680?130:158)-zoom*top;
  if((width+265)*zoom>w-44)x=147-zoom*left;
+ $('.panTip').hidden=(width+265)*zoom<=w-44&&(top+height+42)*zoom+y<=h-66;
 }
 function transform(){
  if(!$('.world'))return;
@@ -289,6 +392,41 @@ function insightView(){
  block('Longest ungrouped stretch',s.detour.map(item).join(''))+
  block('Questions to explore',s.prompts.map(q=>'<p>'+esc(q)+'</p>').join(''));
 }
+function resumeView(){
+ const steps=state.steps??[],remaining=openSteps(state).length;
+ const tasks=done=>steps.map((s,i)=>{
+   if(s.done!==done)return '';
+   const target=node(s.target);
+   const ids=target.ids??(byId.has(s.target)?[s.target]:[]);
+   const recent=ids.filter(id=>!byId.get(id).query).slice(-2).reverse();
+   return '<article class="task">'+
+     '<div class="heading"><strong>'+esc(s.body)+'</strong>'+mini('editStep','Edit step','edit',i)+'</div>'+
+     item(s.target)+(done?'':citations(recent))+
+     '<div class="row">'+btn('toggleStep',done?'Reopen':'Mark done',done?'back':'check',i,done?'':'primary')+
+     btn('locate','Show on map','map',s.target)+mini('dropStep','Delete step','trash',i)+'</div></article>';
+ }).join('');
+ const summary=insights(state.events,state.groups,visibleLinks());
+ const seen=new Set(steps.map(s=>s.target)),ideas=[];
+ function suggest(id,why){
+   if(seen.has(id)||ideas.length>=3)return;
+   seen.add(id);
+   ideas.push('<article class="idea"><div><small>'+why+'</small>'+item(id)+'</div>'+btn('step','Next step','plus',id)+'</article>');
+ }
+ for(const q of summary.open.slice(0,2))suggest(q.ids.at(-1),'Search without a saved source');
+ for(const q of summary.repeated)suggest(q.ids.at(-1),'Searched '+q.ids.length+' times');
+ for(const e of [...state.events].reverse())if(!e.query)suggest(e.id,'Recent source · '+fmt(e.time));
+ return '<div class="eyebrow">'+esc(mapName(state))+'</div><h1>Pick up where you left off</h1>'+
+   (remaining?tasks(false):'<p>'+(steps.length?'All caught up. ':'')+'Choose a suggestion below or open any map item to save your next step. Thread will bring you back here when you return.</p>')+
+   (ideas.length?'<section><h2>Worth revisiting</h2>'+ideas.join('')+'</section>':'')+
+   (steps.length>remaining?'<details><summary>Completed ('+(steps.length-remaining)+')</summary>'+tasks(true)+'</details>':'');
+}
+function stepEditor(target,index=''){
+ const body=index===''?'':state.steps[index].body;
+ modal(index===''?'Set a next step':'Edit next step','<p>'+esc(name(target))+'</p>'+
+   '<label>What will you do next?<textarea id="stepText" autocomplete="off" spellcheck="false" maxlength="280" placeholder="Compare the two sources and check the dates.">'+esc(body)+'</textarea></label>'+
+   '<small>Saved with this map on this device.</small><div class="row">'+btn('saveStep','Save next step','resume',target,'primary')+'</div>');
+ $('#stepText').dataset.index=index;
+}
 function citations(ids){
  return [...new Set(ids)].filter(id=>byId.has(id)).map(id=>new URL(byId.get(id).reopenUrl).hostname.endsWith('.example.org')&&/^field\d+\./.test(new URL(byId.get(id).reopenUrl).hostname)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(byId.get(id).reopenUrl)+'">'+esc(name(id))+' ↗</a>').join('');
 }
@@ -299,7 +437,8 @@ function details(id,move=true){
  const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
  const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids)+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
- (g&&!ext?'<div class="row">'+btn('append','Add pages','plus',id)+'</div>':'')+
+ '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g&&!ext?btn('append','Add pages','plus',id):'')+'</div>'+
+ openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
  (e&&!ext?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
  (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+links+
@@ -320,6 +459,7 @@ function detach(id,erase=false){
    else if(g.facts)g.facts=g.facts.filter(f=>!f.ids.includes(id));
  }
  for(const gone of removed)delete state.positions[gone];
+ if(state.steps)state.steps=state.steps.filter(s=>!removed.has(s.target));
  state.expanded=state.expanded.filter(k=>!removed.has(k));
  state.links=state.links.filter(l=>!removed.has(l.a)&&!removed.has(l.b)&&!l.ids?.includes(id));
  state.hidden=state.hidden.filter(k=>!k.split(':').some(n=>removed.has(n)));
@@ -360,7 +500,7 @@ function saveText(id){
 async function merge(a,b){
  if(!group(a)||!group(b)||a===b)return;
  modal('Comparing themes','<p>Checking sources on this device…</p>');
- const m=await run(state.events,[group(a),group(b)].map(g=>({...g,title:title(g)})));
+ const m=await run(state.events,{pair:[group(a),group(b)].map(g=>({...g,title:title(g)}))});
  if(!dialog.open)return;
  review={a,b,m};
  modal('Review merge','<label>Suggested name<input id="mergeName" maxlength="130" value="'+esc(m.title)+'"></label><label>Suggested goal<textarea id="goal" maxlength="500">'+esc(m.goal)+'</textarea></label>'+citations(m.ids)+m.facts.map(f=>'<section><p>'+esc(f.text)+'</p>'+citations(f.ids)+'</section>').join('')+(!m.facts.length?'<p>No strong shared terms or conflicting measurements found.</p>':'')+btn('confirm','Merge themes','merge','','primary'));
@@ -374,6 +514,7 @@ function confirm(){
    Object.assign(left,{titleOverride,goal,sources:m.ids,facts:m.facts,ids:[...left.ids,...right.ids].sort((a,b)=>byId.get(a).time-byId.get(b).time)});
    state.groups=state.groups.filter(g=>g.id!==b);
    const mapped=id=>id===b?a:id;
+   for(const s of state.steps??[])s.target=mapped(s.target);
    state.hidden=state.hidden.map(k=>pairKey(...k.split(':').map(mapped)));
    state.links=[...new Map(state.links.map(l=>({...l,a:mapped(l.a),b:mapped(l.b)})).filter(l=>l.a!==l.b).sort((a,b)=>Number(!!a.user)-Number(!!b.user)).map(l=>[pairKey(l.a,l.b),l])).values()];
    state.expanded=state.expanded.filter(i=>i!==b);
@@ -381,30 +522,103 @@ function confirm(){
  },'Themes merged');
 }
 function search(){
- modal('Find a page','<label>Search your map<input autocomplete="off" type="search" id="find" placeholder="Title, word, address or note"></label><div id="matches"></div>');
+ modal('Find a page','<label>Search this map<input autocomplete="off" spellcheck="false" type="search" id="find" maxlength="180" placeholder="Title, address, note or next step"></label>'+
+   '<div class="row findMode">'+btn('meaning','Search by meaning','spark','','stepBtn')+'<small>On this device</small></div>'+
+   '<div id="similar" role="status"></div><div id="matches"></div>');
  matches();
 }
+function findInMap(m,q,limit){
+ const hits=new Map();
+ const match=(id,...fields)=>{
+   if(hits.has(id))return;
+   const snippet=fields.find(text=>typeof text==='string'&&text.toLowerCase().includes(q));
+   if(snippet)hits.set(id,{id,snippet});
+ };
+ if(q)for(const s of m.steps??[])match(s.target,s.body);
+ for(const n of [...m.groups,...m.notes,...m.events]){
+   if(hits.size>=limit)break;
+   match(n.id,n.titleOverride||(n.reopenUrl?label(n):n.title),n.reopenUrl,n.description,n.goal);
+ }
+ return [...hits.values()].slice(0,limit);
+}
 function matches(){
- const q=$('#find').value.toLowerCase();
- $('#matches').innerHTML=[...state.groups,...state.notes,...state.events].filter(n=>[name(n.id),n.reopenUrl,n.description,n.goal].join(' ').toLowerCase().includes(q)).slice(0,70).map(n=>item(n.id)).join('')||'<p>No results.</p>';
+ const q=$('#find').value.trim().toLowerCase();
+ $('#similar').replaceChildren();
+ $('[data-op=meaning]').disabled=!q;
+ $('#matches').innerHTML=findInMap(state,q,70).map(n=>item(n.id)).join('')||'<p>No exact matches. Try searching by meaning.</p>';
+}
+async function meaning(){
+ const input=$('#find'),phrase=input.value.trim(),results=$('#similar');
+ if(!phrase)return;
+ results.textContent='Comparing page titles on this device…';
+ try{
+   const ids=await run(state.events,{phrase});
+   if(!input.isConnected||input.value.trim()!==phrase)return;
+   results.innerHTML=ids.length?'<small>Related titles · approximate matches</small>'+ids.map(item).join(''):'<p>No close title matches. Try a more specific phrase.</p>';
+   if(ids.length)$('#matches').replaceChildren();
+ }catch{
+   if(input.isConnected&&input.value.trim()===phrase)results.textContent='Local model unavailable. Text search still works.';
+ }
 }
 function menu(){
- modal('Map options','<p>Shift-click a theme, then select another to link them. Press N for a note, / to search, or arrow keys to move a focused item.</p><div class="menu">'+(ext?'':btn('nameMap','Rename map','edit')+btn('backup','Download complete map','download')+btn('paste','Paste links','link'))+btn('open','Open another file','upload')+(ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search')+btn('projects','Projects and privacy','layers'):'')+btn('download','Download visits as JSON','download')+btn('erase','Erase this map','trash')+'</div><p>Downloads can include searches, notes and addresses. Keep them private.</p>');
+ modal('Map options','<p>Shift-click a theme, then select another to link them. Press N for a note, / to search, or arrow keys to move a focused item.</p><div class="menu">'+
+   btn('nameMap','Rename map','edit')+btn('backup','Download complete map','download')+(ext?'':btn('paste','Paste links','link'))+
+   btn('open','Open another file','upload')+(ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search')+btn('projects','Projects and privacy','layers'):'')+
+   btn('download','Download visits as JSON','download')+btn('erase','Erase this map','trash')+
+   '</div><p>Open a complete map in the web app or extension to continue there. Downloads may contain searches, next steps, notes and addresses. Keep them private. Erasing a map won’t erase downloaded copies.</p>');
 }
-async function act(op,id){
+async function act(op,id,targetId){
+ if(op==='refresh'){location.reload();return}
+ if(stale)return;
  if(loading){if(op==='close')dialog.close();return}
  switch(op){
- case 'map':case 'list':case 'insights':view=op;focus='';draw(op==='map');break;
+ case 'map':case 'list':case 'insights':case 'resume':
+   view=op;focus=linkFrom='';draw(op==='map');main.scrollTop=0;break;
+ case 'step':stepEditor(id);break;
+ case 'editStep':stepEditor(state.steps[id].target,id);break;
+ case 'saveStep':{
+   const field=$('#stepText'),body=field.value.trim(),index=field.dataset.index;
+   if(!body){field.value='';field.required=true;field.reportValidity();return}
+   if(index===''&&state.steps?.length>=2000)throw Error('Delete a step before adding another.');
+   dialog.close();focus=linkFrom='';view='resume';
+   change(()=>{
+     if(index==='')(state.steps??=[]).unshift({target:id,body,done:false});
+     else state.steps[index].body=body;
+   },'Next step saved');
+   main.scrollTop=0;break;
+ }
+ case 'toggleStep':case 'dropStep':
+   focus='';
+   change(()=>{
+     if(op==='dropStep')state.steps.splice(Number(id),1);
+     else state.steps[id].done=!state.steps[id].done;
+   },op==='dropStep'?'Step deleted':state.steps[id].done?'Step reopened':'Step completed');
+   break;
+ case 'locate':{
+   const owner=state.groups.find(g=>g.ids.includes(id));
+   if(owner)state.expanded=[owner.id];
+   view='map';focus=linkFrom='';draw(true);
+   const point=layout.find(n=>n.id===id);
+   if(point){x=main.clientWidth/2-point.x*zoom;y=main.clientHeight/2-point.y*zoom;transform()}
+   details(id);break;
+ }
  case 'library':await showLibrary();break;
+ case 'openMatch':
+   if(id===state?.uid)dialog.close();else await act('recall',id);
+   if(targetId&&node(targetId))await act('locate',targetId);
+   break;
  case 'append':case 'paste':
    modal(op==='append'?'Add to '+name(id):'Paste links','<p>One HTTPS address per line. Add a title after each link for better grouping. Thread won’t visit the pages.</p><label>Links<textarea id="paste" spellcheck="false" autocomplete="off" placeholder="https://example.org/guide A trail guide&#10;https://example.org/maps Hiking maps"></textarea></label>'+btn('reviewLinks','Review links','arrow',id,'primary'));
    break;
  case 'reviewLinks':{
-   const raw=linksFromText($('#paste').value);
-   preview(raw,[],false,true,true);
-   if(id){pending.target=id;updateCount()}
+   const input=$('#paste');
+   try{preview(linksFromText(input.value),[],false,true,true,id)}
+   catch(error){input.setCustomValidity(error.message);input.reportValidity()}
    break;
  }
+ case 'includeShown':case 'excludeShown':
+   for(const e of pending.shown)pending.excluded[op==='includeShown'?'delete':'add'](e.id);
+   renderVisits();break;
  case 'move':{
    const options=state.groups.filter(g=>!g.ids.includes(id));
    modal('Move this page','<div class="menu">'+options.map(g=>btn('place',title(g),'layers',g.id)).join('')+'</div><label>New theme<input id="newTheme" maxlength="96"></label>'+btn('place','Create and move','plus','','primary'));
@@ -464,8 +678,15 @@ async function act(op,id){
    preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true);break;
  }
  case 'projects':location.href=chrome.runtime.getURL('apps/web/projects.html');break;
- case 'sample':await start(readDay(sample()).events,true);break;
+ case 'tour':case 'sample':
+   await start(readDay(sample()).events,true);
+   if(op==='tour'&&state?.demo){
+     const match=state.groups.find(g=>title(g).toLowerCase()===id.toLowerCase());
+     if(match)details(match.id);
+   }
+   break;
  case 'analyze':{
+   pending.name=$('#newMapName')?.value.trim();
    const visits=pending.range.filter(e=>!pending.excluded.has(e.id));
    const target=pending.target;
    if(!target){await start(visits);break}
@@ -506,38 +727,49 @@ async function act(op,id){
  case 'from':dialog.close();return act('link',id);
  case 'dismiss':change(()=>state.hidden.push(id),'Link removed');break;
  case 'accept':change(()=>state.links.find(l=>pairKey(l.a,l.b)===id).user=true,'Link kept');break;
- case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);delete state.positions[id]},'Removed');break;
+ case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);if(state.steps)state.steps=state.steps.filter(s=>s.target!==id);delete state.positions[id]},'Removed');break;
  case 'merge':modal('Combine with',state.groups.filter(g=>g.id!==id&&g.id!=='loose').map(g=>btn('compare',title(g),'merge',g.id)).join(''));break;
  case 'compare':await merge(focus,id);break;
  case 'confirm':confirm();break;
  case 'undo':if(previous){state=previous;previous=null;focus='';linkFrom='';save();draw();toast('Change undone')}break;
  case 'search':search();break;
+ case 'meaning':await meaning();break;
  case 'backup':case 'download':{
    const a=document.createElement('a');
-   a.href=URL.createObjectURL(new Blob([JSON.stringify(op==='backup'?mapFile(state):{events:state.events})],{type:'application/json'}));
+   const backup=mapFile(state);
+   a.href=URL.createObjectURL(new Blob([JSON.stringify(op==='backup'?backup:{events:backup.events})],{type:'application/json'}));
    a.download=op==='backup'?'thread-map.json':'thread-visits.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);dialog.close();break;
  }
  case 'erase':modal('Erase this map?','<p>This removes the saved map, notes, links and local undo history. Original files and extension captures stay separate.</p>'+btn('clear','Erase map','trash','','primary'));break;
  case 'clear':
+   if(!current())return;
    if(!ext&&state.uid)await discard(state.uid);
+   if(!current())return;
+   stored=revision=null;
    captured=false;state=null;if(ext)await chrome.storage.local.remove(captureKey);localStorage.removeItem(key);dialog.close();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
  }
 }
 function fail(err){loading=false;modal('Could not open this day','<p>'+esc(err.message)+'</p>'+btn('open','Try another file','upload'))}
 dialog.addEventListener('close',()=>{
+ if(stale){location.reload();return}
  if(!dialog.open){pending=null;review=null;dialog.replaceChildren()}
 });
 window.addEventListener('storage',e=>{
- if(e.key===key&&e.newValue===null&&(!ext||state?.demo))location.reload();
+ if((e.key===key||e.key===null)&&(!ext||state?.demo)){
+   if(localStorage.getItem(key)===null)location.reload();
+   else if(localStorage.getItem(key)!==stored)outdated();
+ }
 });
 document.addEventListener('click',e=>{
  if(e.target.closest('.canvas')&&!e.target.closest('[data-node]')&&!panel.hidden)act('close');
  const b=e.target.closest('[data-op]');
- if(b)act(e.shiftKey&&b.dataset.node?'link':b.dataset.op,b.dataset.id).catch(fail);
+ if(b)act(e.shiftKey&&b.dataset.node?'link':b.dataset.op,b.dataset.id,b.dataset.target).catch(fail);
 });
 document.addEventListener('input',e=>{
  const el=e.target;
  if(el.id==='find')matches();
+ if(el.id==='paste')el.setCustomValidity('');
+ if(el.id==='visitFilter')renderVisits();
  if(el.id==='start'||el.id==='end')filterVisits();
  if(el.dataset.visit){pending.excluded[el.checked?'delete':'add'](el.dataset.visit);updateCount()}
 });
@@ -550,6 +782,7 @@ $('#file').onchange=async e=>{
  }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err)}
 };
 document.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&e.target.id==='find'&&!e.isComposing){e.preventDefault();act('meaning');return}
  if(e.key==='Enter'&&e.target.id==='mapName'){act('saveName');return}
  if(e.key==='Enter'&&e.target.id==='text'&&!e.shiftKey){e.preventDefault();dialog.querySelector('[data-op=saveText]').click();return}
  if(!state||dialog.open||e.target.matches('input,textarea'))return;
@@ -607,9 +840,12 @@ window.addEventListener('resize',()=>{if(state&&view==='map')draw(true)});
 if(ext){
  await exclusions();
  const data=await chrome.storage.local.get(captureKey);
- state=data[captureKey];captured=!!state?.sources?.length;
+ state=data[captureKey];captured=!!state?.sources?.length;revision=state?.revision??null;
  chrome.storage.onChanged.addListener((changes,area)=>{
-   if(area==='local'&&state&&!state.demo&&changes[captureKey]&&!changes[captureKey].newValue)location.reload();
+   if(area!=='local'||!changes[captureKey])return;
+   const map=changes[captureKey].newValue;
+   if(!map){if(state&&!state.demo)location.reload()}
+   else if(map.writer!==writer)outdated();
  });
 }
-try{state??=JSON.parse(localStorage.getItem(key));draw(true)}catch{home()}
+try{stored=localStorage.getItem(key);state??=JSON.parse(stored);view=initialView();draw(true)}catch{home()}

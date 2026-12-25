@@ -18,6 +18,8 @@ header{height:72px;border-bottom:1px solid var(--line);padding:0 30px;justify-co
 .brand{gap:9px;font-size:23px;letter-spacing:-1px;font-weight:680}
 .brand svg{width:34px;color:var(--blue)}
 nav{gap:3px;position:absolute;left:50%;transform:translateX(-50%)}
+nav b{border-radius:20px;background:var(--blue);color:white;font-size:12px;min-width:19px;text-align:center}
+.panTip{display:none}
 .primary{background:var(--blue);color:white;border-radius:12px;padding:12px 19px}
 .primary:hover{background:#233bbf;color:white}
 main{position:relative;height:calc(100dvh - 72px);overflow:auto}
@@ -26,7 +28,14 @@ main{position:relative;height:calc(100dvh - 72px);overflow:auto}
 .intro{padding-left:4%;z-index:1}
 .eyebrow{font-size:11px;letter-spacing:1.8px;font-weight:720;color:var(--blue)}
 .intro h1{font-size:clamp(40px,4.7vw,78px);letter-spacing:-.056em;margin:20px 0;line-height:1.06}
-.intro p{font-size:clamp(17px,1.38vw,22px);max-width:410px;margin-bottom:32px}
+.intro p{font-size:clamp(17px,1.38vw,22px);max-width:450px;margin-bottom:30px}
+.assurance{margin-top:24px}
+.assurance svg{width:15px}
+.demoActions{display:flex;gap:6px;margin-top:9px;pointer-events:auto;width:fit-content}
+.demoActions button{background:white;color:var(--blue);border:1px solid #cdd6f6;padding:6px 9px;font-size:13px;white-space:nowrap}
+.demoActions button:hover{background:var(--soft)}
+.pin:hover{box-shadow:0 12px 34px #24387438;outline:2px solid #6a84fb}
+.pin.p1:hover{background:#233bbf;color:white}
 .hero{font-size:16px;flex-direction:row-reverse;gap:28px;padding:16px 22px;box-shadow:0 6px 16px #334be529}
 .import{margin-top:12px;gap:6px;flex-wrap:wrap}
 .import button{padding-left:4px}
@@ -76,9 +85,15 @@ textarea{min-height:104px;resize:vertical}
 .visit{display:flex;align-items:center;gap:12px}
 .visit input{width:18px;height:18px;flex:none;accent-color:var(--blue)}
 #go{margin-top:14px}
+.reviewTools small{margin-right:auto}
+.reviewTools button{font-size:13px;color:var(--blue);padding:6px}
+.reviewTools button:disabled{color:var(--muted);cursor:default}
+dialog:has(#visits) #go{position:sticky;bottom:0;background:white;padding-block:8px;box-shadow:0 -8px 16px white}
 .entry{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:5px 0}
 .entry button:first-child{flex:1;justify-content:start;padding:14px 8px;overflow-wrap:anywhere}
 .entry>button:first-child svg{color:var(--blue)}
+.snippet{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--blue);font-size:13px;margin-top:4px}
+#libraryResults{margin-top:16px}
 #actions{gap:6px}#actions>small{padding-left:15px;border-left:1px solid var(--line)}
 #paste{min-height:175px}
 .map .caption{max-width:min(55%,480px)}
@@ -112,5 +127,64 @@ textarea{min-height:104px;resize:vertical}
  .sheet,aside,dialog{padding:18px}aside{inset:auto 0 0;width:100%;max-height:74dvh;border-radius:20px 20px 0 0}
  .dates{flex-wrap:wrap}.dates input{padding:6px}
  .intro p{font-size:16px}.welcome{padding-top:42px}.intro h1{margin:14px 0}
+}
+.resume{background:linear-gradient(160deg,#edf1ff,transparent 450px),var(--surface)}
+.resume .sheet{max-width:810px;overflow-wrap:anywhere}
+.resume h1{margin:9px 0 14px;font-size:clamp(26px,4vw,42px)}
+.task{border:1px solid var(--line);background:white;box-shadow:var(--shadow);padding:18px 22px 8px;margin:10px 0;border-radius:18px}
+.task strong{font-size:19px;white-space:pre-wrap}
+.task .only{flex:none}
+.task .row{gap:6px}
+.task .row .only{margin-left:auto}
+.task .item,.idea .item{padding:6px 0}
+.task .item{color:var(--muted)}
+.stepBtn,.pendingStep{background:var(--soft);color:var(--blue)}
+.findMode{justify-content:space-between}
+.findMode button:disabled{color:var(--muted);cursor:default}
+#similar>small{margin-bottom:8px}
+.pendingStep{display:flex;overflow-wrap:anywhere;margin-bottom:6px}
+.idea{display:flex;align-items:center;justify-content:space-between;padding:14px 0;gap:12px}
+.idea+.idea{border-top:1px solid var(--line)}
+.idea>button{color:var(--blue);flex:none;border:1px solid #cad3f3}
+.resume summary{cursor:pointer;padding:20px 0;font-weight:600}
+@media(max-width:1020px){
+ nav{position:static;transform:none}
+ nav button{padding:10px 8px}
+ header{padding-inline:12px}
+}
+@media(max-width:850px){
+ nav button svg{display:none}
+ header .libraryBtn span{display:none}
+}
+@media(max-width:680px){
+ nav button svg{display:block}
+ nav button{position:relative;flex-direction:column;gap:1px;height:46px;padding:0;width:42px}
+ nav [data-op=insights],nav [data-op=resume]{width:51px}
+ nav button span{display:block;font-size:11px;letter-spacing:-.2px}
+ nav b{position:absolute;top:5px;right:6px;min-width:7px;width:7px;height:7px;font-size:0}
+ .map .canvas{overflow:clip;bottom:66px}
+ .map .caption{max-width:calc(100% - 32px)}
+ .map .caption h1{-webkit-line-clamp:1}
+ .panTip{display:block;position:absolute;left:calc(100% + 12px);bottom:0;white-space:nowrap;color:var(--blue);font-size:12px}
+ .map .caption:has(.panTip:not([hidden])){max-width:calc(100% - 145px)}
+ .demoActions{display:none}
+ nav .guide{color:var(--blue)}
+ .assurance{margin-top:15px;font-size:12px}
+ .art .p2{top:81%}
+ .art .p0{top:57%}
+ .resume .sheet{padding-bottom:95px}
+ .task{padding:12px 14px 4px}
+ .task .row button,.idea>button{padding:9px;font-size:13px}
+}
+@media(max-width:405px){
+ header:has(nav:not(:empty)) .brand{display:none}
+ header{padding-inline:6px}
+ .task .row{gap:0}
+}
+@media(max-width:335px){
+ nav button{width:35px}
+ nav [data-op=insights],nav [data-op=resume]{width:46px}
+ header #actions .only{width:30px}
+ .tools button{padding:8px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
