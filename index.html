@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>Thread · Map my day</title>
+<link rel="stylesheet" href="./apps/day/day.css">
+<script type="module" src="./apps/day/day.mjs"></script>
+</head><body>
+<header><div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 14C6 2 27 2 27 12S9 24 9 15C9 7 31 11 31 21S8 36 6 23" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>Thread</div>
+<nav id="views" aria-label="Workspace"></nav><div id="actions"></div></header>
+<main id="main"></main>
+<aside hidden aria-label="Details"></aside>
+<dialog aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+<input type="file" hidden accept=".json,application/json" id="file">
+</body></html>

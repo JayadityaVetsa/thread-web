@@ -1,0 +1,615 @@
+import {archive,library,recall,discard} from './library.mjs';
+import {linksFromText,mapFile,restoreMap} from '../../packages/core/map-file.mjs';
+import {icon,motif} from './icons.mjs';
+import {chromeVisits} from './history.mjs';
+import {sample} from './sample.mjs';
+import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
+import {label} from '../../packages/core/merge.mjs';
+
+const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const btn=(op,text,ico='',id='',cls='')=>'<button type="button" class="'+cls+'" data-op="'+op+'" data-id="'+esc(id)+'" title="'+esc(text)+'" aria-label="'+esc(text)+'">'+(ico?icon(ico):'')+(cls.includes('only')?'':'<span>'+esc(text)+'</span>')+'</button>';
+const mini=(op,text,ico,id)=>btn(op,text,ico,id,'only');
+const captureKey='thread.day.capture';
+async function exclusions(){
+ if(!ext)return [];
+ const r=await chrome.runtime.sendMessage({type:'projects:status'});
+ if(!r?.ok)throw Error('Could not check your excluded sites. Reload Thread.');
+ return r.value.excludedHosts;
+}
+const key='thread.day.v1',ext=location.protocol==='chrome-extension:';
+const fmt=time=>new Date(time).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+const clock=time=>new Date(time).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+const limit=(n,a,b)=>Math.min(Math.max(n,a),b);
+let captured=false;
+let state,byId=new Map(),previous,view='map',focus='',pending,worker,noticeTimer,linkFrom='',zoom=1,x=0,y=0,drag,layout=[],review,loading=false;
+const group=id=>state.groups.find(g=>g.id===id);
+const node=id=>group(id)||state.notes.find(n=>n.id===id)||byId.get(id);
+const name=id=>node(id)?.titleOverride|| (byId.has(id)?label(node(id)):node(id)?.title) || 'Untitled';
+const countText=(n,s)=>n+' '+s+(n===1?'':s==='search'?'es':'s');
+const title=g=>g.titleOverride||g.title;
+const pairKey=(a,b)=>[a,b].sort().join(':');
+const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
+function modal(heading,body){
+ dialog.innerHTML=frame(heading,body);
+ if(!dialog.open)dialog.showModal();
+ dialog.querySelector('input:not([type=checkbox]),textarea')?.focus();
+}
+function toast(text,undo=false){
+ clearTimeout(noticeTimer);
+ $('#toast').innerHTML=esc(text)+(undo?btn('undo','Undo','back'):'');
+ $('#toast').hidden=false;noticeTimer=setTimeout(()=>$('#toast').hidden=true,5000);
+}
+function save(){
+ state.uid??=crypto.randomUUID();
+ state.updated??=Date.now();
+ try{
+   if(ext&&!state.demo){
+     localStorage.removeItem(key);
+     chrome.runtime.sendMessage({type:'day:save',map:state}).then(r=>{
+       if(!r?.ok){toast('Your source data changed. Reloading the saved map.');location.reload()}
+     }).catch(()=>toast('Storage unavailable. Download visits before leaving.'));
+   }else localStorage.setItem(key,JSON.stringify(state));
+   return true;
+ }
+ catch{toast('Browser storage full. Download a copy before leaving.');return false}
+}
+function change(fn,msg){
+ previous=structuredClone(state);fn();const ok=save();draw();
+ if(ok&&msg)toast(msg,true);
+}
+function run(events,pair){
+ if(loading)return Promise.reject(Error('Still analyzing this day.'));
+ loading=true;
+ worker??=new Worker(new URL('./analysis.mjs',import.meta.url),{type:'module'});
+ return new Promise((resolve,reject)=>{
+   worker.onmessage=({data})=>{loading=false;data.error?reject(Error(data.error)):resolve(data.result)};
+   worker.onerror=()=>{loading=false;worker.terminate();worker=null;reject(Error('Could not start local analysis. Reload and try again.'))};
+   worker.postMessage({events,pair});
+ });
+}
+function home(){
+ $('#views').innerHTML='';
+ $('#actions').innerHTML=ext?btn('projects','Projects and privacy','layers'):btn('library','My maps','layers')+'<small>'+icon('lock')+' On this device</small>';
+ panel.hidden=true;
+ main.innerHTML='<section class="welcome"><div class="intro"><div class="eyebrow">MAP MY DAY</div><h1>Where did your<br>curiosity take you?</h1><p>Turn a day of browsing into a map of the questions you explored.</p>'+btn('sample','Explore a sample day','arrow','','primary hero')+'<div class="import">'+(ext?'':btn('paste','Paste links','link'))+btn('open','Open a file','upload')+(ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search'):'')+'</div></div><div class="art" aria-hidden="true">'+illustration()+'</div></section>';
+}
+function illustration(){
+ let paths='';
+ for(let i=0;i<26;i++){
+   const r=55+i*10;
+   let d='';
+   for(let n=0;n<=180;n++){
+     const a=n*Math.PI/90,t=r*(1+.11*Math.sin(3*a+i*.065)+.06*Math.cos(5*a)+.025*Math.sin(9*a));
+     d+=(n?'L':'M')+(330+t*Math.cos(a)).toFixed(1)+' '+(308+t*.85*Math.sin(a)).toFixed(1);
+   }
+   paths+='<path d="'+d+'Z" opacity="'+(.52-i*.017)+'"/>';
+ }
+ return '<svg viewBox="0 0 680 630" fill="none"><g stroke="#849dea">'+paths+'</g><path d="M110 380C275 411 201 145 345 213S360 481 498 420S439 222 563 149" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>'+[[110,380],[345,213],[498,420],[563,149]].map(([a,b])=>'<circle cx="'+a+'" cy="'+b+'" r="10" fill="white" stroke="currentColor" stroke-width="5"/>').join('')+'</svg>'+['Milky Way photography','Joshua Tree camping','Desert hiking trails'].map((t,i)=>'<div class="pin p'+i+'">'+icon(motif(t))+t+'</div>').join('');
+}
+function openFile(){
+ modal('Open a day','<p>Choose a Thread map or Chrome’s Browser History.json from a Google Takeout export. Your file stays in this browser.</p><p>Review visits before saving. '+(ext?'Saving replaces the current extension map.':'Your previous map stays in My maps.')+'</p>'+btn('file','Choose JSON file','upload','','primary'));
+}
+function preview(data,hosts=[],native=false,all=false,pasted=false){
+ const checked=readDay(data,hosts,native),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
+ const backup=!ext&&data.format==='thread-map'&&!skipped;
+ pending={events,skipped,excluded:new Set(),native,pasted,backup:backup?data:null};
+ if(backup)all=true;
+ const dates=events.map(e=>dayKey(e.time));
+ const first=all?dates[0]:dates.at(-1);
+ modal('Review visits','<p>'+skipped+' skipped by the privacy filter. Uncheck anything else you want to leave out. '+(backup?'Select every visit to restore the layout and notes.':ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p><div class="dates"><label>From<input id="start" type="date" value="'+first+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label><label>Through<input id="end" type="date" value="'+dates.at(-1)+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label></div><div id="visits"></div><div id="go"></div>');
+ filterVisits();
+}
+function filterVisits(){
+ const {events,excluded}=pending;
+ const selected=events.filter(e=>dayKey(e.time)>=$('#start').value&&dayKey(e.time)<=$('#end').value);
+ pending.range=selected;
+ $('#visits').innerHTML=selected.length>2000?'<p>Choose a smaller date range (2,000 visits maximum).</p>':selected.map(e=>'<label class="visit"><input type="checkbox" data-visit="'+e.id+'" '+(excluded.has(e.id)?'':'checked')+'><span>'+esc(label(e))+'<small>'+esc(new URL(e.reopenUrl).host)+' · '+fmt(e.time)+' · '+clock(e.time)+'</small></span></label>').join('');
+ updateCount();
+}
+function updateCount(){
+ const count=pending.range.filter(e=>!pending.excluded.has(e.id)).length;
+ $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+count+' visits','map','','primary'):'Choose 1–2,000 visits.';
+}
+const mapName=m=>m.name||(m.demo?'Sample day':m.groups.find(g=>g.id!=='loose')?.title||'Reading list');
+async function switchMap(next){
+ if(!ext&&state){
+   state.uid??=crypto.randomUUID();
+   await archive({...state,updated:Date.now()});
+ }
+ const last=state;state=next;
+ if(!save()){state=last;throw Error('This map is too large to save. Select fewer visits.')}
+ if(!ext)await discard(state.uid);
+ pending=null;previous=null;focus='';linkFrom='';view='map';panel.hidden=true;review=null;
+ dialog.close();main.scrollTop=0;
+ $('#toast').hidden=true;
+ draw(true);
+}
+async function showLibrary(){
+ const maps=(await library()).filter(m=>m.uid!==state?.uid);
+ const entry=(m,active)=>'<div class="entry"><button data-op="'+(active?'close':'recall')+'" data-id="'+esc(m.uid)+'">'+icon('map')+'<span>'+esc(mapName(m))+'<small>'+fmt(m.events[0].time)+' · '+countText(m.events.length,'visit')+(active?' · Open':'')+'</small></span></button>'+mini(active?'nameMap':'forget',active?'Rename map':'Delete saved map',active?'edit':'trash',m.uid)+'</div>';
+ modal('My maps','<div class="row">'+btn('paste','Paste links','link','','primary')+btn('open','Open file','upload')+btn('sample','Sample day','map')+'</div>'+(state?entry(state,true):'')+maps.map(m=>entry(m,false)).join('')+'<p>Saved in this browser. Download a map to keep a portable backup.</p>');
+}
+async function start(events,demo=false){
+ modal('Mapping your day','<p>Connecting '+events.length+' visits on this device…</p>');
+ const restore=pending?.backup&&events.length===pending.events.length;
+ const result=restore?restoreMap(pending.backup,events):await run(events);
+ // Choose the initial layout once. Adding a note, accepting or dismissing
+ // a link must not reshuffle the reader's mental map.
+ if(!restore){
+   const degree=new Map(),partners=new Map();
+   for(const {a,b} of result.links)for(const [id,peer] of [[a,b],[b,a]]){
+     degree.set(id,(degree.get(id)??0)+1);
+     if(!partners.has(id))partners.set(id,new Set());
+     partners.get(id).add(peer);
+   }
+   const ranked=result.groups.sort((a,b)=>(degree.get(b.id)||0)-(degree.get(a.id)||0));
+   const hub=ranked[0],direct=partners.get(hub.id)??new Set();
+   result.groups=[hub,...ranked.slice(1).sort((a,b)=>Number(direct.has(b.id))-Number(direct.has(a.id)))];
+ }
+ if(!restore&&result.groups.length===1&&result.groups[0].id==='loose'){
+   result.groups[0].title='Reading list';result.expanded=['loose'];
+ }
+ if(!dialog.open)return;
+ captured=!!pending?.native&&!demo;
+ if(ext&&demo){state=null;await chrome.storage.local.remove(captureKey)}
+ await switchMap({events,notes:[],positions:{},hidden:[],expanded:[],pasted:!!pending?.pasted,...result,sources:captured?events.map(e=>[e.captureId,e.reopenUrl]):[],demo});
+}
+function views(){
+ const actions=[['map','Map','map'],['list','List','list'],['insights','Insights','spark']];
+ $('#views').innerHTML=actions.map(([op,t,i])=>btn(op,t,i,'',view===op?'active':'')).join('');
+ $('#actions').innerHTML=(ext?'':btn('library','My maps','layers','','libraryBtn'))+mini('search','Find a page','search')+(previous?mini('undo','Undo','back'):'')+mini('menu','Map options','more');
+}
+function draw(fit=false){
+ if(!state)return home();
+ byId=new Map(state.events.map(e=>[e.id,e]));
+ views();
+ const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);
+ const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
+ main.className=view;
+ if(view==='map'){
+   main.innerHTML=heading+'<div class="canvas" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
+   renderMap();if(fit)fitMap();transform();
+ }else main.innerHTML='<div class="sheet">'+heading+(view==='list'?listView():insightView())+'</div>';
+ if(focus&&node(focus))details(focus,false);else panel.hidden=true;
+}
+const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
+const related=id=>visibleLinks().filter(l=>l.a===id||l.b===id);
+const other=(l,id)=>l.a===id?l.b:l.a;
+function place(){
+ const n=state.groups.length;
+ const compact=innerWidth<680,cols=compact?1:Math.max(2,Math.ceil(Math.sqrt(n*1.5)));
+ const pts=[[0,0],[-345,-115],[345,115],[0,-205],[345,-115],[-345,115],[0,205]];
+ let offset=0;
+ layout=[];
+ const add=(id,px,py,kind,parent)=>{
+   const pos=state.positions[id]??{x:px,y:py};
+   layout.push({id,...pos,kind,parent});
+ };
+ const radial=!compact&&n<=7&&!state.expanded.length;
+ state.groups.forEach((g,i)=>{
+   const [gx,gy]=radial?pts[i]:state.expanded.length?[0,offset]:[(i%cols)*330,Math.floor(i/cols)*(compact?116:150)];
+   add(g.id,gx,gy,'theme');
+   offset+=136;
+   if(state.expanded.includes(g.id)){
+     let parent=g.id;
+     for(const id of g.ids){
+       const e=byId.get(id);
+       if(e.query)parent=id;
+       add(id,e.query?80:145,offset-20,e.query?'question':'page',e.query?g.id:parent);
+       offset+=100;
+     }
+   }
+ });
+ state.notes.forEach((n,i)=>add(n.id,350,250+i*112,n.kind));
+}
+function renderMap(){
+ place();
+ $('#nodes').innerHTML=layout.map(({id,x,y,kind})=>{
+   const g=group(id),mark=g?motif(name(id)):kind==='question'?'search':kind==='page'?'page':'note';
+   const hub=g&&id===layout[0].id&&related(id).length>1;
+   const sub=g?countText(g.ids.length,'visit')+' · '+countText(g.ids.filter(v=>byId.get(v).query).length,'search'):byId.has(id)?new URL(byId.get(id).reopenUrl).hostname:kind;
+   return '<button class="node '+kind+(hub?' hub':'')+(id===focus?' selected':'')+'" style="left:'+x+'px;top:'+y+'px" data-node="'+id+'" data-op="select" data-id="'+id+'" title="'+esc(name(id))+'">'+icon(mark)+'<span><strong>'+esc(name(id))+'</strong><small>'+esc(sub)+'</small></span></button>';
+ }).join('');
+ edges();
+}
+let redrawEdges=new Map();
+function edges(){
+ const points=new Map(layout.map(p=>[p.id,p]));
+ const owners=new Map(state.groups.flatMap(g=>g.ids.map(id=>[id,g.id])));
+ const anchor=id=>points.has(id)?id:owners.get(id);
+ const lines=[...visibleLinks().map(l=>({...l,a:anchor(l.a),b:anchor(l.b)})),...layout.filter(p=>p.parent).map(p=>({a:p.parent,b:p.id,branch:true}))];
+ const svg=$('.lines');
+ redrawEdges=new Map();svg.replaceChildren();
+ const create=(tag,parent=svg)=>{
+   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+   parent.append(el);return el;
+ };
+ for(const l of lines){
+   const a=points.get(l.a),b=points.get(l.b);
+   if(!a||!b||a===b)continue;
+   const path=create('path');path.setAttribute('class',l.branch?'branch':l.user?'manual':'suggest');
+   let tag;
+   if(!l.branch){
+     tag=create('g');
+     const rect=create('rect',tag);
+     for(const [k,v] of Object.entries({x:-64,y:-12,width:128,height:24,rx:12}))rect.setAttribute(k,v);
+     const text=create('text',tag);
+     text.setAttribute('text-anchor','middle');text.setAttribute('y',4);
+     text.textContent=l.user?'Linked':l.reason.slice(0,22);
+   }
+   const refresh=()=>{
+   const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
+   const stacked=Math.abs(a.x-b.x)<10&&Math.abs(a.y-b.y)>175;
+   const side=a.x-155;
+   const d=stacked&&!l.branch?'M'+a.x+' '+a.y+' H'+side+' V'+b.y+' H'+b.x:l.branch?'M'+(a.x-117)+' '+a.y+' V'+b.y+' H'+b.x:'M'+a.x+' '+a.y+' C'+mx+' '+a.y+' '+mx+' '+b.y+' '+b.x+' '+b.y;
+   path.setAttribute('d',d);
+   if(tag){
+     tag.setAttribute('visibility',stacked?'hidden':'visible');
+     tag.setAttribute('transform','translate('+mx+' '+my+')');
+   }
+   };
+   refresh();
+   for(const id of [l.a,l.b]){
+     if(!redrawEdges.has(id))redrawEdges.set(id,[]);
+     redrawEdges.get(id).push(refresh);
+   }
+ }
+}
+function fitMap(){
+ const xs=layout.map(n=>n.x),ys=layout.map(n=>n.y),w=main.clientWidth,h=main.clientHeight;
+ const left=Math.min(...xs),top=Math.min(...ys),width=Math.max(...xs)-left,height=Math.max(...ys)-top;
+ zoom=limit(Math.min((w-44)/(width+265),(h-195)/(height+95)),innerWidth<680?.92:.8,1.12);
+ x=w/2-zoom*(left+width/2);y=h/2+15-zoom*(top+height/2);
+ if((height+95)*zoom>h-195)y=(innerWidth<680?130:158)-zoom*top;
+ if((width+265)*zoom>w-44)x=147-zoom*left;
+}
+function transform(){
+ if(!$('.world'))return;
+ $('.world').style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';
+ $('output').textContent=Math.round(zoom*100)+'%';
+}
+function scale(factor,cx=main.clientWidth/2,cy=main.clientHeight/2){
+ const next=limit(zoom*factor,.18,2);
+ x=cx-(cx-x)*next/zoom;y=cy-(cy-y)*next/zoom;zoom=next;transform();
+}
+function item(id){
+ const e=byId.get(id);
+ return '<button class="item" data-op="select" data-id="'+id+'">'+icon(e?(e.query?'search':'page'):group(id)?'layers':'note')+'<span>'+esc(name(id))+(e?'<small>'+esc(new URL(e.reopenUrl).host)+' · '+clock(e.time)+'</small>':'')+'</span></button>';
+}
+function listView(){
+ return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(item).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('');
+}
+function insightView(){
+ const s=insights(state.events,state.groups,visibleLinks());
+ const block=(title,html)=>'<section><h2>'+title+'</h2>'+(html||'<p>None in this selection.</p>')+'</section>';
+ return block('Questions you revisited',s.repeated.map(q=>'<b>'+q.ids.length+' searches</b>'+item(q.ids[0])).join(''))+
+ block('Searches without a saved source',s.open.map(q=>item(q.ids[0])).join(''))+
+ block('Frequent words',s.words.map(([w,n])=>'<span class="term">'+esc(w)+' <b>'+n+'</b></span>').join(''))+
+ block('Longest ungrouped stretch',s.detour.map(item).join(''))+
+ block('Questions to explore',s.prompts.map(q=>'<p>'+esc(q)+'</p>').join(''));
+}
+function citations(ids){
+ return [...new Set(ids)].filter(id=>byId.has(id)).map(id=>new URL(byId.get(id).reopenUrl).hostname.endsWith('.example.org')&&/^field\d+\./.test(new URL(byId.get(id).reopenUrl).hostname)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(byId.get(id).reopenUrl)+'">'+esc(name(id))+' ↗</a>').join('');
+}
+function details(id,move=true){
+ const g=group(id),e=byId.get(id);
+ focus=id;panel.hidden=false;
+ document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
+ const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
+ const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids)+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
+ panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
+ (g&&!ext?'<div class="row">'+btn('append','Add pages','plus',id)+'</div>':'')+
+ (e&&!ext?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
+ (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
+ (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+links+
+ (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(item).join('')+'</section>':'');
+ if(move){panel.scrollTop=0;panel.querySelector('button').focus({preventScroll:true})}
+}
+function detach(id,erase=false){
+ const home=state.groups.find(g=>g.ids.includes(id));
+ home.ids=home.ids.filter(v=>v!==id);
+ const removed=new Set();
+ if(!home.ids.length){removed.add(home.id);state.groups=state.groups.filter(g=>g!==home)}
+ if(erase){
+   removed.add(id);state.events=state.events.filter(v=>v.id!==id);
+   for(const e of state.events)for(const prop of ['linkParentId','sameTabParentId'])if(e[prop]===id)delete e[prop];
+ }
+ for(const g of state.groups){
+   if(g.sources?.includes(id)){delete g.goal;delete g.sources;delete g.facts}
+   else if(g.facts)g.facts=g.facts.filter(f=>!f.ids.includes(id));
+ }
+ for(const gone of removed)delete state.positions[gone];
+ state.expanded=state.expanded.filter(k=>!removed.has(k));
+ state.links=state.links.filter(l=>!removed.has(l.a)&&!removed.has(l.b)&&!l.ids?.includes(id));
+ state.hidden=state.hidden.filter(k=>!k.split(':').some(n=>removed.has(n)));
+}
+function link(a,b){
+ if(!a||!b||a===b)return;
+ const k=pairKey(a,b);
+ linkFrom='';
+ change(()=>{state.hidden=state.hidden.filter(h=>h!==k);state.links=state.links.filter(l=>pairKey(l.a,l.b)!==k);state.links.push({a,b,user:true})},'Link added');
+}
+function edit(kind,id){
+ const edit=kind==='rename';
+ modal(edit?'Edit text':kind==='word'?'Add a word':'Add a note','<label>Text<textarea maxlength="600" id="text">'+(edit?esc(name(id)):'')+'</textarea></label>'+btn('saveText',edit?'Save':'Add','plus',id,'primary'));
+ dialog.dataset.kind=kind;
+}
+function saveText(id){
+ const value=$('#text').value.trim(),kind=dialog.dataset.kind;
+ if(!value)return;
+ dialog.close();
+ change(()=>{
+   if(kind==='rename'){node(id).titleOverride=value;return}
+   const uid='n'+crypto.randomUUID();
+   state.notes.push({id:uid,kind,title:value});
+   const base=layout.find(p=>p.id===id);
+   const cx=(main.clientWidth/2-x)/zoom,cy=(main.clientHeight/2-y)/zoom;
+   const point={x:base?base.x+40:cx,y:base?base.y+106:cy};
+   for(let i=0;layout.some(p=>Math.abs(p.x-point.x)<258&&Math.abs(p.y-point.y)<93);i++){
+     point.x=cx+(i%3-1)*285;point.y=cy+Math.ceil((i+1)/6)*104*(i%6>2?-1:1);
+   }
+   state.positions[uid]=point;
+   if(view==='map'&&(point.x*zoom+x<120||point.x*zoom+x>main.clientWidth-120||point.y*zoom+y>main.clientHeight-120||point.y*zoom+y<120)){
+     x=main.clientWidth/2-point.x*zoom;y=main.clientHeight/2-point.y*zoom;
+   }
+   focus='';
+   if(id)state.links.push({a:id,b:uid,user:true});
+ },'Saved');
+}
+async function merge(a,b){
+ if(!group(a)||!group(b)||a===b)return;
+ modal('Comparing themes','<p>Checking sources on this device…</p>');
+ const m=await run(state.events,[group(a),group(b)].map(g=>({...g,title:title(g)})));
+ if(!dialog.open)return;
+ review={a,b,m};
+ modal('Review merge','<label>Suggested name<input id="mergeName" maxlength="130" value="'+esc(m.title)+'"></label><label>Suggested goal<textarea id="goal" maxlength="500">'+esc(m.goal)+'</textarea></label>'+citations(m.ids)+m.facts.map(f=>'<section><p>'+esc(f.text)+'</p>'+citations(f.ids)+'</section>').join('')+(!m.facts.length?'<p>No strong shared terms or conflicting measurements found.</p>':'')+btn('confirm','Merge themes','merge','','primary'));
+}
+function confirm(){
+ const {a,b,m}=review,goal=$('#goal').value.trim(),titleOverride=$('#mergeName').value.trim();
+ if(!titleOverride||!goal)return;
+ dialog.close();focus=a;
+ change(()=>{
+   const left=group(a),right=group(b);
+   Object.assign(left,{titleOverride,goal,sources:m.ids,facts:m.facts,ids:[...left.ids,...right.ids].sort((a,b)=>byId.get(a).time-byId.get(b).time)});
+   state.groups=state.groups.filter(g=>g.id!==b);
+   const mapped=id=>id===b?a:id;
+   state.hidden=state.hidden.map(k=>pairKey(...k.split(':').map(mapped)));
+   state.links=[...new Map(state.links.map(l=>({...l,a:mapped(l.a),b:mapped(l.b)})).filter(l=>l.a!==l.b).sort((a,b)=>Number(!!a.user)-Number(!!b.user)).map(l=>[pairKey(l.a,l.b),l])).values()];
+   state.expanded=state.expanded.filter(i=>i!==b);
+   delete state.positions[b];
+ },'Themes merged');
+}
+function search(){
+ modal('Find a page','<label>Search your map<input autocomplete="off" type="search" id="find" placeholder="Title, word, address or note"></label><div id="matches"></div>');
+ matches();
+}
+function matches(){
+ const q=$('#find').value.toLowerCase();
+ $('#matches').innerHTML=[...state.groups,...state.notes,...state.events].filter(n=>[name(n.id),n.reopenUrl,n.description,n.goal].join(' ').toLowerCase().includes(q)).slice(0,70).map(n=>item(n.id)).join('')||'<p>No results.</p>';
+}
+function menu(){
+ modal('Map options','<p>Shift-click a theme, then select another to link them. Press N for a note, / to search, or arrow keys to move a focused item.</p><div class="menu">'+(ext?'':btn('nameMap','Rename map','edit')+btn('backup','Download complete map','download')+btn('paste','Paste links','link'))+btn('open','Open another file','upload')+(ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search')+btn('projects','Projects and privacy','layers'):'')+btn('download','Download visits as JSON','download')+btn('erase','Erase this map','trash')+'</div><p>Downloads can include searches, notes and addresses. Keep them private.</p>');
+}
+async function act(op,id){
+ if(loading){if(op==='close')dialog.close();return}
+ switch(op){
+ case 'map':case 'list':case 'insights':view=op;focus='';draw(op==='map');break;
+ case 'library':await showLibrary();break;
+ case 'append':case 'paste':
+   modal(op==='append'?'Add to '+name(id):'Paste links','<p>One HTTPS address per line. Add a title after each link for better grouping. Thread won’t visit the pages.</p><label>Links<textarea id="paste" spellcheck="false" autocomplete="off" placeholder="https://example.org/guide A trail guide&#10;https://example.org/maps Hiking maps"></textarea></label>'+btn('reviewLinks','Review links','arrow',id,'primary'));
+   break;
+ case 'reviewLinks':{
+   const raw=linksFromText($('#paste').value);
+   preview(raw,[],false,true,true);
+   if(id){pending.target=id;updateCount()}
+   break;
+ }
+ case 'move':{
+   const options=state.groups.filter(g=>!g.ids.includes(id));
+   modal('Move this page','<div class="menu">'+options.map(g=>btn('place',title(g),'layers',g.id)).join('')+'</div><label>New theme<input id="newTheme" maxlength="96"></label>'+btn('place','Create and move','plus','','primary'));
+   break;
+ }
+ case 'place':{
+   const text=$('#newTheme').value.trim();
+   if(!id&&!text)return;
+   const target=id||'g'+crypto.randomUUID();
+   dialog.close();
+   change(()=>{
+     detach(focus);
+     if(!id)state.groups.push({id:target,title:text,ids:[]});
+     group(target).ids.push(focus);
+     group(target).ids.sort((a,b)=>byId.get(a).time-byId.get(b).time);
+     focus=target;
+   },'Page moved');
+   break;
+ }
+ case 'deletePage':{
+   if(state.events.length===1)return act('erase');
+   focus='';
+   change(()=>detach(id,true),'Page removed');break;
+ }
+ case 'recall':{
+   const old=await recall(id);
+   if(!old)throw Error('This saved map is no longer available.');
+   await switchMap(old);break;
+ }
+ case 'nameMap':modal('Name this map','<label>Map name<input id="mapName" maxlength="100" value="'+esc(mapName(state))+'"></label>'+btn('saveName','Save name','edit','','primary'));break;
+ case 'saveName':{
+   const value=$('#mapName').value.trim();if(!value)return;
+   dialog.close();change(()=>state.name=value,'Map renamed');break;
+ }
+ case 'forget':{
+   const old=await recall(id);if(!old)return showLibrary();
+   modal('Delete “'+mapName(old)+'”?','<p>Deletes this saved map and its notes from this browser.</p>'+btn('confirmForget','Delete map','trash',id,'primary'));break;
+ }
+ case 'confirmForget':await discard(id);await showLibrary();break;
+ case 'open':openFile();break;
+ case 'file':$('#file').click();break;
+ case 'history':{
+   const today=dayKey(Date.now());
+   modal('Import Chrome history','<p>Chrome asks for read and change access. Thread only reads visits for these dates, then gives up access. You can review the filtered visits before saving.</p><div class="dates"><label>From<input type="date" id="histFrom" value="'+today+'" max="'+today+'"></label><label>Through<input type="date" id="histTo" value="'+today+'" max="'+today+'"></label></div>'+btn('readHistory','Read selected days','clock','','primary'));
+   break;
+ }
+ case 'readHistory':{
+   const start=new Date($('#histFrom').value+'T00:00:00'),end=new Date($('#histTo').value+'T00:00:00');
+   end.setDate(end.getDate()+1);
+   const request=chromeVisits(chrome,start.getTime(),end.getTime());
+   modal('Reading visits','<p>Waiting for Chrome. Nothing has been saved.</p>');
+   const rows=await request;if(dialog.open)preview(rows,await exclusions(),false,true);break;
+ }
+ case 'captured':{
+   const r=await chrome.runtime.sendMessage({type:'projects:snapshot'});
+   if(!r?.ok)throw Error('Could not read saved visits.');
+   preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true);break;
+ }
+ case 'projects':location.href=chrome.runtime.getURL('apps/web/projects.html');break;
+ case 'sample':await start(readDay(sample()).events,true);break;
+ case 'analyze':{
+   const visits=pending.range.filter(e=>!pending.excluded.has(e.id));
+   const target=pending.target;
+   if(!target){await start(visits);break}
+   if(visits.length+state.events.length>2000)throw Error('This map would exceed 2,000 visits.');
+   dialog.close();
+   change(()=>{
+     const g=group(target);
+     for(const e of visits){
+       const added={...e,id:'v'+crypto.randomUUID()};
+       state.events.push(added);g.ids.push(added.id);
+     }
+     state.events.sort((a,b)=>a.time-b.time);
+   },countText(visits.length,'page')+' added');
+   break;
+ }
+ case 'close':
+   if(dialog.open)dialog.close();
+   else{const last=focus;focus='';panel.hidden=true;$('.selected')?.classList.remove('selected');$('[data-node="'+last+'"]')?.focus({preventScroll:true})}
+   break;
+ case 'select':
+   dialog.close();
+   if(linkFrom){if(linkFrom===id){linkFrom='';toast('Link canceled')}else link(linkFrom,id);return}
+   details(id);break;
+ case 'expand':
+   state.expanded=state.expanded.includes(id)?state.expanded.filter(i=>i!==id):[id];
+   view='map';focus='';save();draw(true);break;
+ case 'fit':fitMap();transform();break;
+ case 'minus':scale(.85);break;
+ case 'plus':scale(1.18);break;
+ case 'menu':menu();break;
+ case 'note':case 'word':case 'rename':edit(op,id||focus);break;
+ case 'saveText':saveText(id);break;
+ case 'link':
+   id=id||focus;
+   if(id){linkFrom=id;focus='';panel.hidden=true;toast('Choose another item to connect. Esc cancels.')}
+   else modal('Start a link',[...state.groups,...state.notes].map(n=>btn('from',name(n.id),'link',n.id)).join(''));
+   break;
+ case 'from':dialog.close();return act('link',id);
+ case 'dismiss':change(()=>state.hidden.push(id),'Link removed');break;
+ case 'accept':change(()=>state.links.find(l=>pairKey(l.a,l.b)===id).user=true,'Link kept');break;
+ case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);delete state.positions[id]},'Removed');break;
+ case 'merge':modal('Combine with',state.groups.filter(g=>g.id!==id&&g.id!=='loose').map(g=>btn('compare',title(g),'merge',g.id)).join(''));break;
+ case 'compare':await merge(focus,id);break;
+ case 'confirm':confirm();break;
+ case 'undo':if(previous){state=previous;previous=null;focus='';linkFrom='';save();draw();toast('Change undone')}break;
+ case 'search':search();break;
+ case 'backup':case 'download':{
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([JSON.stringify(op==='backup'?mapFile(state):{events:state.events})],{type:'application/json'}));
+   a.download=op==='backup'?'thread-map.json':'thread-visits.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);dialog.close();break;
+ }
+ case 'erase':modal('Erase this map?','<p>This removes the saved map, notes, links and local undo history. Original files and extension captures stay separate.</p>'+btn('clear','Erase map','trash','','primary'));break;
+ case 'clear':
+   if(!ext&&state.uid)await discard(state.uid);
+   captured=false;state=null;if(ext)await chrome.storage.local.remove(captureKey);localStorage.removeItem(key);dialog.close();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
+ }
+}
+function fail(err){loading=false;modal('Could not open this day','<p>'+esc(err.message)+'</p>'+btn('open','Try another file','upload'))}
+dialog.addEventListener('close',()=>{
+ if(!dialog.open){pending=null;review=null;dialog.replaceChildren()}
+});
+window.addEventListener('storage',e=>{
+ if(e.key===key&&e.newValue===null&&(!ext||state?.demo))location.reload();
+});
+document.addEventListener('click',e=>{
+ if(e.target.closest('.canvas')&&!e.target.closest('[data-node]')&&!panel.hidden)act('close');
+ const b=e.target.closest('[data-op]');
+ if(b)act(e.shiftKey&&b.dataset.node?'link':b.dataset.op,b.dataset.id).catch(fail);
+});
+document.addEventListener('input',e=>{
+ const el=e.target;
+ if(el.id==='find')matches();
+ if(el.id==='start'||el.id==='end')filterVisits();
+ if(el.dataset.visit){pending.excluded[el.checked?'delete':'add'](el.dataset.visit);updateCount()}
+});
+$('#file').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';
+ if(!file)return;
+ try{
+   if(file.size>64*1024*1024)throw Error('Choose a JSON file under 64 MB.');
+   const data=JSON.parse(await file.text());if(dialog.open)preview(data,await exclusions());
+ }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err)}
+};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&e.target.id==='mapName'){act('saveName');return}
+ if(e.key==='Enter'&&e.target.id==='text'&&!e.shiftKey){e.preventDefault();dialog.querySelector('[data-op=saveText]').click();return}
+ if(!state||dialog.open||e.target.matches('input,textarea'))return;
+ if(e.key==='Escape'){linkFrom='';$('#toast').hidden=true;act('close')}
+ if(e.key==='/'&&!e.ctrlKey){e.preventDefault();search()}
+ if(e.key.toLowerCase()==='n'&&!e.ctrlKey&&!e.metaKey){e.preventDefault();edit('note',e.target.dataset.node||focus)}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();act('undo')}
+ const p=layout.find(p=>p.id===e.target.dataset.node);
+ if(p&&e.key.startsWith('Arrow')){
+   e.preventDefault();
+   const dx=Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft'),dy=Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp');
+   change(()=>state.positions[p.id]={x:p.x+dx*16,y:p.y+dy*16});
+   $('[data-node="'+p.id+'"]').focus();
+ }
+});
+main.addEventListener('wheel',e=>{
+ if(!e.target.closest('.canvas'))return;
+ e.preventDefault();scale(Math.exp(-e.deltaY*.001),e.clientX,e.clientY-main.offsetTop);
+},{passive:false});
+main.addEventListener('pointerdown',e=>{
+ const canvas=e.target.closest('.canvas');
+ if(!canvas||e.button!==0||!e.isPrimary)return;
+ const el=e.target.closest('[data-node]'),p=layout.find(p=>p.id===el?.dataset.node);
+ drag={id:e.pointerId,el,p,x:e.clientX,y:e.clientY,sx:p?.x??x,sy:p?.y??y};
+});
+main.addEventListener('pointermove',e=>{
+ if(!drag||e.pointerId!==drag.id)return;
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(!drag.moved&&Math.hypot(dx,dy)<5)return;
+ if(!drag.moved){drag.moved=true;main.setPointerCapture(e.pointerId)}
+ const {el,p,sx,sy}=drag;
+ if(!p){x=sx+dx;y=sy+dy;transform();return}
+ p.x=sx+dx/zoom;p.y=sy+dy/zoom;
+ el.style.left=p.x+'px';el.style.top=p.y+'px';
+ for(const refresh of redrawEdges.get(p.id)??[])refresh();
+});
+function drop(e){
+ if(!drag||drag.id!==e.pointerId)return;
+ const {p,moved}=drag;drag=null;
+ if(p&&moved){
+   previous=structuredClone(state);state.positions[p.id]={x:p.x,y:p.y};save();views();
+ }
+}
+main.onpointerup=main.onpointercancel=drop;
+main.addEventListener('focusin',e=>{
+ if(view!=='map'||!e.target.matches('.node:focus-visible'))return;
+ const p=layout.find(p=>p.id===e.target.dataset.node);
+ if(!p)return;
+ const cx=p.x*zoom+x,cy=p.y*zoom+y;
+ if(cx<125||cx>main.clientWidth-125||cy<145||cy>main.clientHeight-110){
+   x=main.clientWidth/2-p.x*zoom;y=main.clientHeight/2-p.y*zoom;transform();
+ }
+});
+window.addEventListener('resize',()=>{if(state&&view==='map')draw(true)});
+if(ext){
+ await exclusions();
+ const data=await chrome.storage.local.get(captureKey);
+ state=data[captureKey];captured=!!state?.sources?.length;
+ chrome.storage.onChanged.addListener((changes,area)=>{
+   if(area==='local'&&state&&!state.demo&&changes[captureKey]&&!changes[captureKey].newValue)location.reload();
+ });
+}
+try{state??=JSON.parse(localStorage.getItem(key));draw(true)}catch{home()}
