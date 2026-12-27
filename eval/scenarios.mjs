@@ -166,4 +166,18 @@ add('japan-trip-visa-flight-rail', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
 ], 3);
 
+// development: choose a hearing-accessible venue for a student event based on floor plans and accommodation policies
+add('hearing-accessible-student-event-venue', [
+  S('https://www.university.edu/campus-maps/student-union-floor-plan', 'Student Union floor plan — Level 1', 'venue', 'floor plan accessibility', 0),
+  S('https://www.university.edu/campus-maps/student-union-floor-plan-level2', 'Student Union floor plan — Level 2', 'venue', 'floor plan seating', M*4),
+  S('https://www.university.edu/accessibility/assistive-listening', 'Assistive listening systems in Student Union', 'venue', 'hearing loop coverage', M*8),
+  S('https://www.university.edu/accessibility/quiet-rooms', 'Quiet rooms and sensory spaces', 'venue', 'sensory accommodation', M*12),
+  S('https://www.university.edu/policies/event-accessibility', 'Event accessibility policy', 'policy', 'accommodation requirements', M*20),
+  S('https://www.university.edu/policies/sign-language-interpreting', 'Sign language interpreting request policy', 'policy', 'interpreting services', M*25),
+  S('https://www.university.edu/policies/captioning', 'Live captioning and CART services policy', 'policy', 'captioning services', M*30),
+  S('https://www.university.edu/events/room-booking', 'Student event room booking guide', 'policy', 'booking process', M*35),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
+], 2);
+
 export default scenarios;
