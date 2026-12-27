@@ -103,4 +103,16 @@ add('community-college-transfer', [
   S('https://en.wikipedia.org/wiki/Community_college', 'Community college — Wikipedia', null, 'distraction', M*45, true),
 ], 1);
 
+// development: diagnose python memory leak vs plan cloud hosting
+add('python-memory-leak-hosting', [
+  S('https://docs.python.org/3/library/tracemalloc.html', 'tracemalloc — Python docs', 'memory', 'profiler documentation', 0),
+  S('https://aws.amazon.com/ec2/pricing/', 'EC2 pricing — AWS', 'hosting', 'compute pricing', M*2),
+  S('https://github.com/python/cpython/issues/99999', 'cpython issue 99999 memory leak', 'memory', 'issue thread', M*4),
+  S('https://cloud.google.com/run/docs/quickstarts', 'Cloud Run quickstart', 'hosting', 'serverless hosting', M*6),
+  S('https://stackoverflow.com/q/python-memory-leak-repro', 'Minimal repro: Python memory leak', 'memory', 'minimal reproduction', M*8),
+  S('https://vercel.com/docs/deployments', 'Vercel deployments', 'hosting', 'platform hosting', M*10),
+  S('https://docs.python.org/3/library/gc.html', 'gc — Python docs', 'memory', 'garbage collector docs', M*12),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*40, true),
+], 2);
+
 export default scenarios;
