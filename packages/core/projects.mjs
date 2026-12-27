@@ -105,7 +105,11 @@ export function inferProjects(events = [], corrections = {}, encode) {
   }
   const research=inferResearch(allRows.map(r=>known.get(r.id)),assignments,titles,notes,encode,{visitOnly,points,branches});
   const semanticIds=new Set(research.flatMap(p=>p.sourceIds));
-  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(!known.get(r.id).rich||assignments[r.id]));
+  // Normal captured visits (rich) are not reserved for search-anchored threads:
+  // a person often navigates to known addresses directly, so let topic rules
+  // group them into projects too. Search-anchored visits are already taken by
+  // `semanticIds`, and manual assignments always win.
+  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(assignments[r.id]||!known.get(r.id).rich||!known.get(r.id).query));
   const assigned = new Set();
   const inferred = new Map(rules.map(rule=>[rule.id,rows.filter(r=>direct(r,rule))]));
   const nonLaptopIntent=new Set(['paper-reproduction','technical-debugging'].flatMap(id=>(inferred.get(id)??[]).map(r=>r.id)));
