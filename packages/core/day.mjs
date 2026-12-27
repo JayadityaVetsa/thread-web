@@ -161,7 +161,13 @@ export function analyzeDay(events,encode,pasted=false){
  groups.push(...extra.values());
  groups.sort((a,b)=>b.ids.length-a.ids.length);
  const links=suggestLinks(groups,byId,encode);
- if(loose.size)groups.push({id:'loose',title:'Other pages',ids:events.filter(e=>loose.has(e.id)).map(e=>e.id)});
+ const seenUrls=new Set();
+ const looseIds=events.filter(e=>loose.has(e.id)).filter(e=>{
+   const key=e.reopenUrl||e.url;
+   if(seenUrls.has(key))return false;
+   seenUrls.add(key);return true;
+ }).map(e=>e.id);
+ if(looseIds.length)groups.push({id:'loose',title:'Other pages',ids:looseIds});
  return {groups,links};
 }
 
