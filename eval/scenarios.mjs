@@ -362,4 +362,14 @@ add('db-migration-latency-password-reset', [
   S('https://news.ycombinator.com/item?id=12345678', 'Postgres migration postmortem: latency spike after cutover', 'latency', 'incident read and follow-up', M*30),
 ], 2);
 
+add('conflicting-historical-interpretations', [
+  S('https://www.loc.gov/item/2025000123/contemporary-chronicle-410/', 'Contemporary chronicle: the sack of Rome, 410 CE', 'primary-sources', 'eye-witness account written shortly after the event', 0),
+  S('https://www.jstor.org/stable/10.7890/jlateantiquity.2024.0017', 'Recent scholarship: climate stress on the Danube frontier', 'scholarly-commentary', 'reinterprets barbarian migration as climate-driven', M*12),
+  S('https://www.archives.gov/historical-documents/theodosian-code-408', 'Excerpt from the Theodosian Code, 408 CE', 'primary-sources', 'tax and military recruitment provisions', M*28),
+  S('https://www.cambridge.org/core/journals/past-and-present/article/late-antique-environment/', 'Journal article: environmental change in late antiquity', 'scholarly-commentary', 'pollen sequences and ice-core data', M*45),
+  S('https://www.britishlibrary.org/collection-items/letters-of-sidonius-apollinaris', 'Letters of Sidonius Apollinaris, 5th century CE', 'primary-sources', 'correspondence on Gothic settlement in Aquitaine', M*60),
+  S('https://doi.org/10.1017/S0035880324000456', 'Review essay: toward a new consensus on the fall of Rome', 'scholarly-commentary', 'surveys monographs of the last decade', M*60*24),
+  S('https://www.university.edu/parking/permits/fall-2026', 'Campus parking permit application — fall term', null, 'unrelated: student parking registration', M*60*24 + M*90, true),
+], 2);
+
 export default scenarios;
