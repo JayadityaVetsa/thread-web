@@ -92,4 +92,15 @@ for (const e of extra) {
   const rows = e.rows.map(r => ({ ...r, expectedGroup: r.detour ? null : e.eg, detour: r.detour }));
   add(e.name, rows, 1);
 }
+// community-college-transfer: compare transfer pathways, prerequisite equivalencies, scholarship deadlines across institutions
+add('community-college-transfer', [
+  S('https://www.assist.org/transfer', 'ASSIST transfer agreements', 'transfer', 'articulation search', 0),
+  S('https://www.smc.edu/transfer/uc-transfer', 'SMC to UC transfer pathway', 'transfer', 'pathway', M*4),
+  S('https://www.smc.edu/counseling/prereq-equiv', 'SMC prerequisite equivalencies', 'transfer', 'prereq', M*8),
+  S('https://www.csun.edu/transfer/scholarships', 'CSUN transfer scholarship deadlines', 'transfer', 'scholarship', M*12),
+  S('https://www.calstate.edu/apply/transfer', 'Cal State transfer requirements', 'transfer', 'requirements', M*16),
+  S('https://www.collegeboard.org/scholarships', 'College Board scholarship finder', 'transfer', 'scholarship', M*20),
+  S('https://en.wikipedia.org/wiki/Community_college', 'Community college — Wikipedia', null, 'distraction', M*45, true),
+], 1);
+
 export default scenarios;
