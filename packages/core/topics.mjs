@@ -88,7 +88,10 @@ export function phraseCandidates(rows) {
   for(const [phrase,set] of [...phrases].sort((a,b)=>b[1].size-a[1].size||a[0].localeCompare(b[0],'en'))){
     const members=[...set].filter(r=>!used.has(r.id));
     const sources=new Set(members.map(r=>r.key));
-    if(sources.size<2 || (sources.size<3&&new Set(members.map(r=>r.host)).size<2&&!members.some(r=>members.some(x=>x.id===r.parent))))continue;
+    const hostSet=new Set(members.map(r=>r.host));
+    const parentSet=new Set(members.map(r=>r.id));
+    const hasParent=members.some(r=>parentSet.has(r.parent));
+    if(sources.size<2 || (sources.size<3&&hostSet.size<2&&!hasParent))continue;
     members.forEach(r=>used.add(r.id));
     out.push({id:'topic-'+phrase.replace(' ','-'),title:phrase[0].toUpperCase()+phrase.slice(1),members});
   }
