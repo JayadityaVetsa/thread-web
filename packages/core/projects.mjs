@@ -20,7 +20,7 @@ function normalize(e) {
       if (!u.search && !u.hash && (path !== '/'||e.reopenUrl===u.href)) key = u.origin + u.pathname;
     }
   } catch {}
-  const title = typeof e.title === 'string' ? e.title.slice(0,300).replace(/https?:\/\/\S+/gi,' ') : '';
+  const title = typeof (e.pageTitle||e.title) === 'string' ? String(e.pageTitle||e.title).slice(0,300).replace(/https?:\/\/\S+/gi,' ') : '';
   const topics = Array.isArray(e.topics) ? e.topics.filter(t=>typeof t==='string').slice(0,12).map(t=>t.slice(0,64).replace(/https?:\/\/\S+/gi,' ')) : [];
   const time = stamp(e.time);
   const phrase = [title,...topics,path.replaceAll(/[-_/.]/g,' ')].join(' ');

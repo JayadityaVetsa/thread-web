@@ -1,10 +1,16 @@
 #!/usr/bin/env node
+// Portable evaluation runner. No machine-specific paths.
 import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {dirname, join} from 'node:path';
 import {createEncoder} from '../packages/core/embeddings.mjs';
 import {readDay, analyzeDay} from '../packages/core/day.mjs';
 
-const vocab = JSON.parse(await readFile('C:/Jayaditya/Projects/Thread-FCC/models/potion/vocab.json', 'utf8'));
-const buf = await readFile('C:/Jayaditya/Projects/Thread-FCC/models/potion/weights.i8');
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..');
+const modelDir = join(root, 'models', 'potion');
+const vocab = JSON.parse(await readFile(join(modelDir, 'vocab.json'), 'utf8'));
+const buf = await readFile(join(modelDir, 'weights.i8'));
 const encode = createEncoder(vocab, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
 
 const scenarios = (await import('./scenarios.mjs')).default;
@@ -17,37 +23,92 @@ for (const sc of scenarios) {
     id: 'r' + i, url: r.url, pageTitle: r.title, description: r.description || '', time: clock + (r.timeOffset || i * 60000),
   }));
   let data;
-  try { data = readDay(rows); } catch (e) { console.error(sc.name, 'readDay error', e.message); failed++; continue; }
+  try { data = readDay(rows); } catch (e) { console.error(sc.name, 'readDay error', e.message); failed++; results.push({name:sc.name,error:e.message}); continue; }
   const out = analyzeDay(data.events, encode, false);
+
+  // placement: eventId -> group id (or 'loose')
   const placement = new Map();
   for (const g of out.groups) for (const id of g.ids) placement.set(id, g.id);
-  const looseGroup = out.groups.find(g => g.id === 'loose');
-  const looseIds = new Set(looseGroup ? looseGroup.ids : []);
 
-  const detours = new Set(sc.detours || []);
-  const detourTotal = sc.rows.filter(r => detours.has(r.title)).length;
-  let detourRejected = 0;
-  for (const r of sc.rows) {
-    if (!detours.has(r.title)) continue;
-    const ev = data.events.find(e => e.pageTitle === r.title);
-    if (ev && looseIds.has(ev.id)) detourRejected++;
-  }
-  const nonDetourTotal = sc.rows.length - detourTotal;
-  let nonDetourLoose = 0;
-  for (const r of sc.rows) {
-    if (detours.has(r.title)) continue;
-    const ev = data.events.find(e => e.pageTitle === r.title);
-    if (ev && looseIds.has(ev.id)) nonDetourLoose++;
-  }
-  const coverage = nonDetourTotal ? (nonDetourTotal - nonDetourLoose) / nonDetourTotal : 1;
-  const detourRej = detourTotal ? detourRejected / detourTotal : 1;
-  const actualGroups = out.groups.filter(g => g.id !== 'loose').length;
-  const groupCountOk = sc.expectedGroupCount == null || actualGroups === sc.expectedGroupCount;
+  // Track missing pages (expected relevant but not in events)
+  const missing = [];
+  const looseRelevant = [];
+  const contaminated = []; // detour in group
+  const misclassified = []; // relevant in wrong group
+  let tp = 0, fp = 0, fn = 0;
 
-  const pass = coverage >= 0.8 && detourRej >= 0.8 && groupCountOk;
+  const groupsById = new Map(); // eventId -> group id
+
+  for (let i = 0; i < sc.rows.length; i++) {
+    const r = sc.rows[i];
+    const ev = data.events.find(e => e.pageTitle === r.title);
+    const expectedGroup = r.expectedGroup; // string label or null (detour) or 'loose'
+    const isDetour = r.detour === true || expectedGroup === null;
+    if (!ev) {
+      if (!isDetour) { missing.push(r.title); fn++; }
+      continue;
+    }
+    const gid = placement.get(ev.id);
+    const inGroup = gid && gid !== 'loose';
+    if (isDetour) {
+      if (inGroup) { contaminated.push(r.title); fp++; }
+    } else {
+      if (!inGroup) { looseRelevant.push(r.title); fn++; }
+      else {
+        // check group label matches expected
+        const g = out.groups.find(x => x.id === gid);
+        // store for merge/fragment check
+        tp++;
+      }
+    }
+  }
+
+  // Fragmentation & false merge: group pages by expectedGroup
+  const byExpected = new Map();
+  for (let i = 0; i < sc.rows.length; i++) {
+    const r = sc.rows[i];
+    if (r.expectedGroup == null || r.detour) continue;
+    const ev = data.events.find(e => e.pageTitle === r.title);
+    if (!ev) continue;
+    const gid = placement.get(ev.id);
+    if (!gid || gid === 'loose') continue;
+    if (!byExpected.has(r.expectedGroup)) byExpected.set(r.expectedGroup, new Set());
+    byExpected.get(r.expectedGroup).add(gid);
+  }
+  let fragmented = 0;
+  for (const [eg, gids] of byExpected) if (gids.size > 1) fragmented++;
+
+  // false merge: same group contains different expectedGroups
+  const groupToExpected = new Map();
+  let falseMerge = 0;
+  for (let i = 0; i < sc.rows.length; i++) {
+    const r = sc.rows[i];
+    if (r.expectedGroup == null || r.detour) continue;
+    const ev = data.events.find(e => e.pageTitle === r.title);
+    if (!ev) continue;
+    const gid = placement.get(ev.id);
+    if (!gid || gid === 'loose') continue;
+    if (!groupToExpected.has(gid)) groupToExpected.set(gid, new Set());
+    groupToExpected.get(gid).add(r.expectedGroup);
+  }
+  for (const [gid, egs] of groupToExpected) if (egs.size > 1) falseMerge++;
+
+  const precision = (tp + fp) ? tp / (tp + fp) : 1;
+  const recall = (tp + fn) ? tp / (tp + fn) : 1;
+  const f1 = (precision + recall) ? 2 * precision * recall / (precision + recall) : 1;
+
+  const pass = missing.length === 0 && looseRelevant.length === 0 && contaminated.length === 0 && falseMerge === 0;
+
   if (!pass) failed++;
-  results.push({ name: sc.name, coverage, detourRej, actualGroups, expectedGroups: sc.expectedGroupCount, pass });
+  results.push({
+    name: sc.name,
+    tp, fp, fn, missing: missing.length, looseRelevant: looseRelevant.length,
+    contaminated: contaminated.length, fragmented, falseMerge,
+    precision, recall, f1, pass,
+    missingTitles: missing, looseTitles: looseRelevant, contaminatedTitles: contaminated,
+  });
 }
 
-console.log(JSON.stringify({ total: scenarios.length, failed, results }, null, 2));
+const summary = { total: scenarios.length, failed, results };
+console.log(JSON.stringify(summary, null, 2));
 if (failed > 0) process.exit(1);
