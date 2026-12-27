@@ -275,4 +275,21 @@ add('school-garden-water-conservation-seasonal-restrictions', [
   S('https://www.sports-reference.com/schools/garden-track', 'School track meet results', null, 'unrelated sports data', M*60*24*3, true),
 ], 4);
 
+// development: investigate why a numerical solver diverges, contrasting step size and boundary condition hypotheses
+add('numerical-solver-divergence-step-size-vs-boundary', [
+  S('https://docs.scipy.org/doc/scipy/reference/integrate.solve_ivp.html', 'scipy solve_ivp documentation', 'step-size', 'ODE solver API and step control', 0),
+  S('https://en.wikipedia.org/wiki/Numerical_stability', 'Numerical stability — Wikipedia', 'step-size', 'stability regions and step size limits', M*4),
+  S('https://math.stackexchange.com/q/stiff-ode-step-size-divergence', 'StackExchange: solver diverges when step size too large', 'step-size', 'large step size hypothesis', M*9),
+  S('https://www.mathworks.com/help/matlab/ref/ode45.html', 'MATLAB ode45 step size control', 'step-size', 'adaptive step size behavior', M*15),
+  S('https://scicomp.stackexchange.com/q/cfl-condition-explained', 'SciComp: CFL condition and stability', 'step-size', 'CFL stability limit', M*22),
+  S('https://fenicsproject.org/docs/dolfin/latest/python/demos/poisson.html', 'FEniCS Poisson demo', 'boundary-condition', 'Dirichlet/Neumann boundary setup', M*60*24),
+  S('https://www.comsol.com/blogs/setting-boundary-conditions', 'COMSOL: setting boundary conditions', 'boundary-condition', 'boundary condition types', M*60*24 + M*10),
+  S('https://math.stackexchange.com/q/neumann-bc-instability', 'StackExchange: Neumann BC causing solver blow-up', 'boundary-condition', 'boundary condition hypothesis', M*60*24 + M*20),
+  S('https://docs.fenicsproject.org/dolfinx/latest/python/demos/demo_poisson.html', 'DOLFINx Poisson with Neumann BC', 'boundary-condition', 'Neumann implementation details', M*60*24 + M*35),
+  S('https://www.sciencedirect.com/science/article/pii/S002199912030001', 'Discrete boundary condition consistency analysis', 'boundary-condition', 'consistency and convergence proof', M*60*24*2),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+  S('https://www.sports-reference.com/numerical-methods/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
+], 2);
+
 export default scenarios;
