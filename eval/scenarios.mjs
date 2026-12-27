@@ -55,4 +55,41 @@ for (const d of domains) {
   }
 }
 
+// --- Additional distinct scenarios (Phase 2 expansion) ---
+const extra = [
+  { name: 'multi-day-research', rows: [
+    S('https://arxiv.org/abs/2301.00001', 'Transformer scaling paper', 'ml', 'paper', 0),
+    S('https://huggingface.co/models', 'HF model hub', 'ml', 'models', M*5),
+    S('https://pytorch.org/docs', 'PyTorch docs', 'ml', 'framework', M*60*24),
+  ], detours: [], eg: 'ml' },
+  { name: 'shopping-comparison', rows: [
+    S('https://www.google.com/search?q=best+laptop+2026', 'best laptop 2026', 'shop', 'search', 0),
+    S('https://www.apple.com/macbook', 'MacBook Pro', 'shop', 'product', M*2),
+    S('https://www.dell.com/xps', 'Dell XPS', 'shop', 'product', M*4),
+    S('https://www.lenovo.com/thinkpad', 'ThinkPad X1', 'shop', 'product', M*6),
+    S('https://en.wikipedia.org/wiki/Laptop', 'Laptop Wikipedia', null, 'distraction', M*30, true),
+  ], detours: ['Laptop Wikipedia'], eg: 'shop' },
+  { name: 'troubleshooting-python', rows: [
+    S('https://stackoverflow.com/q/importerror', 'ImportError numpy', 'debug', 'error', 0),
+    S('https://docs.python.org/3/installing', 'Installing packages', 'debug', 'docs', M*3),
+    S('https://github.com/numpy/numpy/issues/123', 'numpy issue 123', 'debug', 'issue', M*6),
+  ], detours: [], eg: 'debug' },
+  { name: 'travel-itinerary', rows: [
+    S('https://www.google.com/search?q=tokyo+itinerary', 'tokyo itinerary', 'travel', 'search', 0),
+    S('https://tripadvisor.com/tokyo', 'Tokyo attractions', 'travel', 'things', M*2),
+    S('https://booking.com/tokyo', 'Tokyo hotels', 'travel', 'lodging', M*5),
+    S('https://www.jrailpass.com', 'JR Pass', 'travel', 'transport', M*8),
+    S('https://en.wikipedia.org/wiki/Tokyo', 'Tokyo Wikipedia', null, 'distraction', M*30, true),
+  ], detours: ['Tokyo Wikipedia'], eg: 'travel' },
+  { name: 'academic-research', rows: [
+    S('https://scholar.google.com/scholar?q=transformers', 'transformer papers', 'academic', 'search', 0),
+    S('https://arxiv.org/abs/1706.03762', 'Attention is all you need', 'academic', 'paper', M*2),
+    S('https://arxiv.org/abs/2005.14165', 'GPT-3 paper', 'academic', 'paper', M*5),
+    S('https://distill.pub/2021/understanding', 'Distill article', 'academic', 'article', M*8),
+  ], detours: [], eg: 'academic' },
+];
+for (const e of extra) {
+  const rows = e.rows.map(r => ({ ...r, expectedGroup: r.detour ? null : e.eg, detour: r.detour }));
+  add(e.name, rows, 1);
+}
 export default scenarios;
