@@ -206,8 +206,9 @@ export function insights(events,groups,links=[]){
  for(let i=0;i<qEvents.length;i++)for(let j=i+1;j<qEvents.length;j++){
    const a=threadText(qEvents[i].query).words,b=threadText(qEvents[j].query).words;
    const shared=[...a.keys()].filter(w=>b.has(w)&&w.length>=3);
-   if(shared.length<2||qEvents[j].time-qEvents[i].time<60000)continue;
-   pivots.push({from:qEvents[i].query,to:qEvents[j].query,shared});
+   const added=[...b.keys()].filter(w=>!a.has(w)&&w.length>=3);
+   if(shared.length<2||added.length<1||qEvents[j].time-qEvents[i].time<60000)continue;
+   pivots.push({from:qEvents[i].query,to:qEvents[j].query,shared,added});
  }
  const questionsById=new Set(events.filter(e=>e.query).map(e=>e.id));
  const covered=new Set(),last=new Map();
