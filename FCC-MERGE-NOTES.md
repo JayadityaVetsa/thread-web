@@ -1,6 +1,6 @@
 # FCC Merge Notes
 
-- Branch: `fcc-improvements` at `977f1c166e8e61bfcc77c1a707ab8f23b81a62a9`
+- Branch: `fcc-improvements` at `eb27984`
 - Base: `b33b814` on `main`
 - Pushed to: https://github.com/JayadityaVetsa/thread-web/tree/fcc-improvements
 
