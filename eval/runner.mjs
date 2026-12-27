@@ -97,6 +97,7 @@ for (const sc of scenarios) {
   const recall = (tp + fn) ? tp / (tp + fn) : 1;
   const f1 = (precision + recall) ? 2 * precision * recall / (precision + recall) : 1;
 
+  const groupCountOk = (sc.expectedGroupCount == null) || (out.groups.length === sc.expectedGroupCount);
   const pass = missing.length === 0 && looseRelevant.length === 0 && contaminated.length === 0 && falseMerge === 0;
 
   if (!pass) failed++;
