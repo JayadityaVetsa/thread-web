@@ -180,4 +180,25 @@ add('hearing-accessible-student-event-venue', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
 ], 2);
 
+// development: investigate home router outage, distinguish DNS failure from Wi-Fi interference, track abandoned fixes
+add('home-router-outage-dns-vs-wifi', [
+  S('https://www.cloudflare.com/learning/dns/what-is-dns/', 'What is DNS — Cloudflare', 'dns', 'DNS basics', 0),
+  S('https://1.1.1.1/help/', 'Cloudflare 1.1.1.1 DNS resolver help', 'dns', 'public resolver check', M*4),
+  S('https://support.google.com/domains/answer/3290309', 'Flush DNS cache — Google', 'dns', 'flush DNS cache', M*8),
+  S('https://www.isp.example/support/dns-outage', 'ISP DNS outage status page', 'dns', 'ISP status', M*12),
+  S('https://superuser.com/q/router-dns-not-resolving', 'Router DNS not resolving for clients', 'dns', 'troubleshooting thread', M*16),
+  S('https://www.tp-link.com/support/faq/607/', 'Change DNS server on TP-Link router', 'dns', 'router DNS settings', M*20),
+  S('https://www.metageek.com/training/resources/wifi-channels/', 'Wi-Fi channels and interference', 'wifi', 'channel overlap basics', M*25),
+  S('https://www.netspotapp.com/wifi-interference/', 'Diagnose Wi-Fi interference sources', 'wifi', 'interference diagnosis', M*30),
+  S('https://www.extremetech.com/computing/wifi-2-4ghz-congestion', '2.4GHz congestion and neighboring APs', 'wifi', 'band congestion', M*35),
+  S('https://www.howtogeek.com/microwave-wifi-interference/', 'Microwave ovens disrupting Wi-Fi', 'wifi', 'microwave interference', M*40),
+  S('https://www.wi-fi.org/discover-wi-fi/wi-fi-6', 'Wi-Fi 6 and coexistence', 'wifi', 'standard coexistence', M*45),
+  S('https://www.smallnetbuilder.com/wifi-analyzer-tools', 'Wi-Fi analyzer tools comparison', 'wifi', 'analyzer tools', M*50),
+  S('https://www.reddit.com/r/HomeNetworking/comments/abc123/reboot-modem-fixed-nothing', 'Rebooted modem, no change (abandoned)', 'abandoned-fixes', 'reboot attempt', M*5),
+  S('https://www.reddit.com/r/HomeNetworking/comments/def456/factory-reset-router', 'Factory reset router (abandoned)', 'abandoned-fixes', 'factory reset attempt', M*15),
+  S('https://www.reddit.com/r/HomeNetworking/comments/ghi789/firmware-update-rollback', 'Firmware update then rollback (abandoned)', 'abandoned-fixes', 'firmware attempt', M*35),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
+], 3);
+
 export default scenarios;
