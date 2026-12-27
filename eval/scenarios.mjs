@@ -233,4 +233,23 @@ add('archival-newspaper-conflicting-dates-family-history', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
 ], 3);
 
+// development: choose a used bicycle based on frame fit, repair cost, inspection advice and local commuting needs
+add('used-bicycle-frame-fit-repair-commute', [
+  S('https://www.bikecalc.com/frame_size.html', 'Bicycle frame size calculator', 'frame-fit', 'reach and standover sizing', 0),
+  S('https://www.rei.com/learn/expert-advice/bike-fit.html', 'How to fit a bike — REI', 'frame-fit', 'fit basics for commuters', M*5),
+  S('https://www.bikeforums.net/fitting-your-bike/', 'Bike fit thread: sizing a used frame', 'frame-fit', 'community sizing advice', M*12),
+  S('https://www.sheldonbrown.com/frame-sizing.html', 'Frame sizing — Sheldon Brown', 'frame-fit', 'geometry and top tube', M*20),
+  S('https://www.parktool.com/blog/repair-cost-guide', 'Bicycle repair cost guide', 'repair-cost', 'typical shop labor rates', M*30),
+  S('https://www.bikeradar.com/advice/workshop/bike-service-costs/', 'Bike service costs explained', 'repair-cost', 'annual service pricing', M*45),
+  S('https://www.reddit.com/r/bikewrench/comments/abc123/used-bike-repair-estimate', 'Used bike repair estimate thread', 'repair-cost', 'estimate for drivetrain rebuild', M*60),
+  S('https://www.consumeraffairs.com/bicycle-inspection-checklist', 'Used bicycle inspection checklist', 'inspection', 'pre-purchase inspection steps', M*90),
+  S('https://www.parktool.com/blog/pre-purchase-inspection', 'Pre-purchase bike inspection — Park Tool', 'inspection', 'frame and fork checks', M*105),
+  S('https://www.bikeradar.com/advice/buyers-guide/used-bike-buying-guide/', 'Used bike buying guide', 'inspection', 'red flags and test ride', M*120),
+  S('https://www.nyc.gov/dot/bike-maps', 'NYC bike lane map', 'commute', 'local route planning', M*60*24),
+  S('https://www.transalt.org/commute-tips', 'Transportation Alternatives commute tips', 'commute', 'local commuting advice', M*60*24 + M*30),
+  S('https://www.reddit.com/r/bikecommuting/comments/xyz789/best-commuter-bike-for-city', 'Best commuter bike for city', 'commute', 'local commuter discussion', M*60*24 + M*60),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+], 4);
+
 export default scenarios;
