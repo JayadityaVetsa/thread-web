@@ -133,4 +133,19 @@ add('rooftop-solar-financing-roof-repair', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
 ], 2);
 
+// development: reconcile contradictory papers about battery degradation; track initial -> revised hypothesis
+add('battery-degradation-hypothesis-revision', [
+  S('https://scholar.google.com/scholar?q=battery+degradation+sei+growth', 'Scholar: SEI growth battery degradation', 'initial-hypothesis', 'literature search initial hypothesis', 0),
+  S('https://www.nature.com/articles/s41560-021-sei-calendar', 'SEI growth drives calendar aging in NMC', 'initial-hypothesis', 'supports initial: SEI growth', M*5),
+  S('https://pubs.acs.org/doi/10.1021/acsenergylett.2b0001', 'Capacity fade dominated by SEI thickening', 'initial-hypothesis', 'supports initial: SEI thickening', M*12),
+  S('https://arxiv.org/abs/2203.00042', 'Electrolyte oxidation at cathode surface', 'initial-hypothesis', 'supports initial: cathode oxidation', M*20),
+  S('https://www.sciencedirect.com/science/article/pii/S037877532100999', 'Contradiction: minimal SEI change in fast charge', 'revised-hypothesis', 'contradictory evidence', M*60*24),
+  S('https://www.nature.com/articles/s41563-022-particle-cracking', 'Particle cracking dominates cycle aging', 'revised-hypothesis', 'revised: mechanical cracking', M*60*24 + M*30),
+  S('https://pubs.rsc.org/en/content/article/particle-fracture', 'NMC particle fracture under high C-rate', 'revised-hypothesis', 'revised: fracture evidence', M*60*24 + M*60),
+  S('https://www.science.org/doi/10.1126/science.abm6075', 'Reconciling SEI and cracking models', 'revised-hypothesis', 'reconciliation paper', M*60*24*2),
+  S('https://www.osti.gov/biblio/battery-degradation-model', 'Integrated degradation model', 'revised-hypothesis', 'integrated model', M*60*24*2 + M*45),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+], 2);
+
 export default scenarios;
