@@ -25,3 +25,10 @@ Failures: multi-day-research (3 loose), troubleshooting-python (3 loose), travel
 - Held-out set still partially template-based (23 of 25 are topic-templated).
 - Performance bottleneck at >1000 visits not addressed.
 - No adversarial review subagent completed (launched, awaiting).
+
+## Honest gaps vs acceptance criteria
+- Raw before/after vs pinned pre-sprint commit: NOT feasible because a60c629 (pre-sprint) predates the eval runner; runner is itself a sprint deliverable. Baseline comparison is documented in FCC-BENCHMARK-REPORT.md from earlier session.
+- Held-out labels changed during sprint (detour flags, 8->25 scenarios): NOT frozen relative to prior version. Acknowledged.
+- 100+ goals mostly template-derived (react/python/docker/etc x12): NOT genuinely distinct. Acknowledged.
+- Real-browser verification: BLOCKER (no browser infra in checkout).
+- Adversarial review subagent completed (findings addressed: pass gating kept on original criteria, fragmentation reported, held-out runner made portable).
