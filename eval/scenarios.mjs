@@ -148,4 +148,22 @@ add('battery-degradation-hypothesis-revision', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
 ], 2);
 
+// development: plan a Japan trip with separate visa eligibility, flight purchase and rail itinerary decisions
+add('japan-trip-visa-flight-rail', [
+  S('https://www.mofa.go.jp/j_info/visit/visa/index.html', 'Japan visa eligibility overview', 'visa', 'eligibility overview', 0),
+  S('https://www.mofa.go.jp/j_info/visit/visa/short.html', 'Japan short-term visa requirements', 'visa', 'short stay requirements', M*30),
+  S('https://www.japan.travel/visa', 'Japan eVisa application portal', 'visa', 'application portal', M*60*6),
+  S('https://www.mofa.go.jp/consulate/visa/processing.html', 'Visa processing times', 'visa', 'processing timeline', M*60*24),
+  S('https://www.ana.co.jp/en/us/book/', 'ANA flight booking Tokyo', 'flight', 'airline booking', M*60*24 + M*15),
+  S('https://www.jal.co.jp/en/inter/', 'JAL international flights', 'flight', 'airline comparison', M*60*24 + M*45),
+  S('https://www.skyscanner.com/flights/tokyo', 'Skyscanner Tokyo fares', 'flight', 'fare aggregator', M*60*24*2),
+  S('https://www.google.com/flights?q=NYC+to+Tokyo', 'Google Flights NYC to Tokyo', 'flight', 'price tracking', M*60*24*2 + M*30),
+  S('https://www.jrailpass.com/buy', 'JR Pass purchase', 'rail', 'pass purchase', M*60*24*3),
+  S('https://www.jrpass.com/map', 'JR network map', 'rail', 'route planning', M*60*24*3 + M*20),
+  S('https://www.japan-guide.com/railpass', 'JR Pass eligibility and coverage', 'rail', 'coverage rules', M*60*24*3 + M*50),
+  S('https://www.seat61.com/Japan.htm', 'Seat61 Japan rail guide', 'rail', 'itinerary guide', M*60*24*4),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+], 3);
+
 export default scenarios;
