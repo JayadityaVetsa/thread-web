@@ -292,4 +292,23 @@ add('numerical-solver-divergence-step-size-vs-boundary', [
   S('https://www.sports-reference.com/numerical-methods/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
 ], 2);
 
+// development: plan an accessible museum visit with transit and temporary exhibition ticket decisions
+add('accessible-museum-visit-transit-tickets', [
+  S('https://www.citytransit.gov/museum-line-schedule', 'CityTransit museum line schedule', 'transit', 'line frequency and stops', 0),
+  S('https://www.citytransit.gov/accessibility/elevators', 'Station elevator status — CityTransit', 'transit', 'elevator outages at museum stop', M*5),
+  S('https://www.citytransit.gov/fares/day-pass', 'Transit day pass and reduced fare info', 'transit', 'fare options and accessibility discount', M*10),
+  S('https://www.citytransit.gov/trip-planner?to=museum', 'Trip planner to museum district', 'transit', 'route planning with step-free path', M*15),
+  S('https://www.museum.org/visit/accessibility', 'Museum accessibility overview', 'accessibility', 'wheelchair and companion policies', M*25),
+  S('https://www.museum.org/visit/accessibility/sensory-friendly', 'Sensory-friendly hours and quiet spaces', 'accessibility', 'sensory accommodations', M*30),
+  S('https://www.museum.org/visit/accessibility/assistive-listening', 'Assistive listening and audio description', 'accessibility', 'hearing and vision supports', M*35),
+  S('https://www.museum.org/visit/accessibility/parking-dropoff', 'Accessible parking and drop-off', 'accessibility', 'arrival accessibility', M*40),
+  S('https://www.museum.org/exhibitions/temporary/tickets', 'Temporary exhibition ticket tiers', 'tickets', 'timed entry and pricing', M*60*24),
+  S('https://www.museum.org/exhibitions/temporary/member-preview', 'Member preview day for temporary exhibition', 'tickets', 'member early access', M*60*24 + M*20),
+  S('https://www.museum.org/exhibitions/temporary/accessibility-accommodations', 'Accessibility accommodations for ticketed exhibition', 'tickets', 'companion tickets and priority entry', M*60*24 + M*40),
+  S('https://www.museum.org/exhibitions/temporary/group-booking', 'Group and education booking for temporary exhibition', 'tickets', 'group rates and scheduling', M*60*24 + M*60),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
+  S('https://www.sports-reference.com/museums/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24 + M*200, true),
+], 3);
+
 export default scenarios;
