@@ -1,3 +1,4 @@
+// FROZEN: held-out labels. Do not modify.
 const M = 60000;
 const S = (url, title, eg, desc = '', off = 0, detour = false) => ({ url, title, description: desc, timeOffset: off, expectedGroup: detour ? null : (eg||'heldout'), detour });
 const scenarios = [];
