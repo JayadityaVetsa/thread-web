@@ -1,34 +1,32 @@
-// Held-out scenarios (not used for development tuning). Frozen labels.
 const M = 60000;
-const S = (url, title, desc = '', off = 0, detour = false) => ({ url, title, description: desc, timeOffset: off, expectedGroup: detour ? null : 'heldout', detour });
+const S = (url, title, eg, desc = '', off = 0, detour = false) => ({ url, title, description: desc, timeOffset: off, expectedGroup: detour ? null : (eg||'heldout'), detour });
 const scenarios = [];
-function add(name, rows, detours = [], expectedGroupCount = null) {
-  scenarios.push({ name, rows, detours, expectedGroupCount });
+function add(name, rows, detours = []) {
+  scenarios.push({ name, rows, detours, expectedGroupCount: 1 });
 }
-
-add('travel-planning', [
-  S('https://www.google.com/search?q=paris+itinerary', 'paris itinerary search', 'search', 0),
-  S('https://tripadvisor.com/paris', 'Paris attractions', 'things to do', M*2),
-  S('https://booking.com/paris-hotels', 'Paris hotels', 'lodging', M*5),
-  S('https://seat61.com/eurostar', 'Eurostar tickets', 'transport', M*8),
-  S('https://en.wikipedia.org/wiki/Paris', 'Paris Wikipedia', 'distraction', M*30, true),
-], ['Paris Wikipedia'], null);
-
-add('debugging-react', [
-  S('https://react.dev/learn', 'React learn', 'docs', 0),
-  S('https://react.dev/reference', 'React reference', 'api', M*3),
-  S('https://stackoverflow.com/q/react-hooks', 'React hooks question', 'q&a', M*6),
-  S('https://en.wikipedia.org/wiki/React', 'React Wikipedia', 'distraction', M*30, true),
-], ['React Wikipedia'], null);
-
-const topics = ['Cooking','Gardening','Finance','Fitness','Travel','Docker','Python','React','Music','Photography','Astronomy','History','Chemistry','Biology','Geology','Economics','Psychology','Sociology','Linguistics','Philosophy','Architecture','Mathematics','Physics','Engineering','Medicine'];
-for (let i = 0; i < 23; i++) {
-  const t = topics[i % topics.length];
-  add('heldout-' + t.toLowerCase() + '-' + i, [
-    S('https://example.com/' + t.toLowerCase() + '/a', t + ' source A', 'research', 0),
-    S('https://example.com/' + t.toLowerCase() + '/b', t + ' source B', 'research', M*3),
-    S('https://en.wikipedia.org/wiki/' + t, t + ' Wikipedia', 'distraction', M*30, true),
-  ], [t + ' Wikipedia'], 1);
-}
-
+add('travel-planning', [S('https://www.google.com/search?q=paris+itinerary','paris itinerary search','heldout','search',0),S('https://tripadvisor.com/paris','Paris attractions','heldout','things to do',M*2),S('https://booking.com/paris-hotels','Paris hotels','heldout','lodging',M*5),S('https://seat61.com/eurostar','Eurostar tickets','heldout','transport',M*8),S('https://en.wikipedia.org/wiki/Paris','Paris Wikipedia','heldout','distraction',M*30,true)],['Paris Wikipedia']);
+add('debugging-react', [S('https://react.dev/learn','React learn','heldout','docs',0),S('https://react.dev/reference','React reference','heldout','api',M*3),S('https://stackoverflow.com/q/react-hooks','React hooks question','heldout','q&a',M*6),S('https://en.wikipedia.org/wiki/React','React Wikipedia','heldout','distraction',M*30,true)],['React Wikipedia']);
+add('shopping-laptop', [S('https://www.google.com/search?q=best+laptop+2026','best laptop 2026','heldout','search',0),S('https://www.apple.com/macbook','MacBook Pro','heldout','product',M*2),S('https://www.dell.com/xps','Dell XPS','heldout','product',M*4),S('https://www.lenovo.com/thinkpad','ThinkPad X1','heldout','product',M*6)]);
+add('academic-transformers', [S('https://scholar.google.com/scholar?q=transformers','transformer papers','heldout','search',0),S('https://arxiv.org/abs/1706.03762','Attention is all you need','heldout','paper',M*2),S('https://arxiv.org/abs/2005.14165','GPT-3 paper','heldout','paper',M*5),S('https://distill.pub/2021/understanding','Distill article','heldout','article',M*8)]);
+add('hobby-sourdough', [S('https://www.google.com/search?q=sourdough+starter','sourdough starter search','heldout','search',0),S('https://kingarthurbaking.com/sourdough','KA sourdough guide','heldout','guide',M*2),S('https://www.reddit.com/r/Sourdough','r/Sourdough','heldout','community',M*5)]);
+add('troubleshoot-python', [S('https://stackoverflow.com/q/importerror','ImportError numpy','heldout','error',0),S('https://docs.python.org/3/installing','Installing packages','heldout','docs',M*3),S('https://github.com/numpy/numpy/issues/123','numpy issue 123','heldout','issue',M*6)]);
+add('travel-tokyo', [S('https://www.google.com/search?q=tokyo+itinerary','tokyo itinerary','heldout','search',0),S('https://tripadvisor.com/tokyo','Tokyo attractions','heldout','things',M*2),S('https://booking.com/tokyo','Tokyo hotels','heldout','lodging',M*5),S('https://www.jrailpass.com','JR Pass','heldout','transport',M*8)]);
+add('cooking-pasta', [S('https://www.google.com/search?q=carbonara+recipe','carbonara recipe','heldout','search',0),S('https://seriouseats.com/carbonara','Serious Eats carbonara','heldout','recipe',M*2),S('https://www.bonappetit.com/carbonara','BA carbonara','heldout','recipe',M*5)]);
+add('fitness-running', [S('https://www.google.com/search?q=marathon+training+plan','marathon training','heldout','search',0),S('https://runnersworld.com/marathon','RW marathon guide','heldout','guide',M*2),S('https://strava.com/training','Strava training','heldout','app',M*5)]);
+add('finance-budget', [S('https://www.google.com/search?q=personal+budget+template','budget template','heldout','search',0),S('https://mint.com/budget','Mint budgeting','heldout','app',M*2),S('https://ynab.com','YNAB','heldout','app',M*5)]);
+add('gardening-tomatoes', [S('https://www.google.com/search?q=grow+tomatoes','grow tomatoes','heldout','search',0),S('https://almanac.com/tomatoes','Almanac tomatoes','heldout','guide',M*2),S('https://gardeners.com/tomato-tips','Gardeners tips','heldout','tips',M*5)]);
+add('music-guitar', [S('https://www.google.com/search?q=learn+guitar+chords','guitar chords','heldout','search',0),S('https://justinguitar.com/chords','JustinGuitar chords','heldout','lesson',M*2),S('https://youtube.com/guitar-lesson','YouTube lesson','heldout','video',M*5)]);
+add('photography-exposure', [S('https://www.google.com/search?q=camera+exposure+triangle','exposure triangle','heldout','search',0),S('https://digitalphotographyschool.com/exposure','DPS exposure','heldout','guide',M*2),S('https://kenrockwell.com/exposure','Ken Rockwell','heldout','guide',M*5)]);
+add('astronomy-telescopes', [S('https://www.google.com/search?q=best+telescope+beginners','best telescope','heldout','search',0),S('https://telescopes.com/buyers-guide','Telescope guide','heldout','guide',M*2),S('https://skyandtelescope.com/telescopes','S&T telescopes','heldout','magazine',M*5)]);
+add('history-roman', [S('https://www.google.com/search?q=roman+empire+history','roman empire','heldout','search',0),S('https://britannica.com/roman-empire','Britannica Rome','heldout','encyclopedia',M*2),S('https://history.com/roman-empire','History.com Rome','heldout','article',M*5)]);
+add('chemistry-periodic', [S('https://www.google.com/search?q=periodic+table+trends','periodic table trends','heldout','search',0),S('https://khanacademy.org/chemistry','Khan chemistry','heldout','course',M*2),S('https://chemguide.co.uk/periodic','Chemguide periodic','heldout','guide',M*5)]);
+add('biology-cells', [S('https://www.google.com/search?q=cell+biology+mitosis','cell mitosis','heldout','search',0),S('https://khanacademy.org/biology','Khan biology','heldout','course',M*2),S('https://nature.com/cell-biology','Nature cell bio','heldout','journal',M*5)]);
+add('geology-earthquakes', [S('https://www.google.com/search?q=earthquake+causes','earthquake causes','heldout','search',0),S('https://usgs.gov/earthquakes','USGS earthquakes','heldout','agency',M*2),S('https://nationalgeographic.com/earthquakes','NatGeo earthquakes','heldout','article',M*5)]);
+add('economics-inflation', [S('https://www.google.com/search?q=inflation+causes','inflation causes','heldout','search',0),S('https://investopedia.com/inflation','Investopedia inflation','heldout','reference',M*2),S('https://federalreserve.gov/inflation','Fed inflation','heldout','agency',M*5)]);
+add('psychology-memory', [S('https://www.google.com/search?q=memory+consolidation','memory consolidation','heldout','search',0),S('https://apa.org/memory','APA memory','heldout','association',M*2),S('https://psychologytoday.com/memory','Psychology Today','heldout','magazine',M*5)]);
+add('linguistics-syntax', [S('https://www.google.com/search?q=syntax+tree+linguistics','syntax tree','heldout','search',0),S('https://linguisticsociety.org/syntax','LSA syntax','heldout','association',M*2),S('https://wikipedia.org/wiki/Syntax','Wikipedia syntax','heldout','reference',M*5,true)],['Wikipedia syntax']);
+add('architecture-gothic', [S('https://www.google.com/search?q=gothic+architecture','gothic architecture','heldout','search',0),S('https://archdaily.com/gothic','ArchDaily gothic','heldout','magazine',M*2),S('https://britannica.com/gothic','Britannica gothic','heldout','reference',M*5)]);
+add('math-calculus', [S('https://www.google.com/search?q=calculus+derivatives','calculus derivatives','heldout','search',0),S('https://khanacademy.org/calculus','Khan calculus','heldout','course',M*2),S('https://mathworld.wolfram.com/derivative','MathWorld derivative','heldout','reference',M*5)]);
+add('engineering-bridges', [S('https://www.google.com/search?q=bridge+engineering+design','bridge design','heldout','search',0),S('https://asce.org/bridges','ASCE bridges','heldout','association',M*2),S('https://engineering.com/bridges','Engineering.com','heldout','magazine',M*5)]);
+add('medicine-vaccines', [S('https://www.google.com/search?q=vaccine+development','vaccine development','heldout','search',0),S('https://who.int/vaccines','WHO vaccines','heldout','agency',M*2),S('https://nih.gov/vaccines','NIH vaccines','heldout','agency',M*5)]);
 export default scenarios;

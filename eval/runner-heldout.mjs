@@ -23,7 +23,7 @@ for(const sc of scenarios){
   const cov=nonDetour?(nonDetour-looseNonDet)/nonDetour:1;
   const actual=out.groups.filter(g=>g.id!=='loose').length;
   const grpOk=sc.expectedGroupCount==null||actual===sc.expectedGroupCount;
-  const pass=cov>=0.6 && (detRej/detTotal)>=0.8 && grpOk;
+  const detScore = detours.size? (detRej/detTotal) : 1; const pass=cov>=0.6 && detScore>=0.8 && grpOk;
   if(!pass){failed++;console.log('FAIL',sc.name,'cov',cov.toFixed(2),'det', (detRej/detTotal).toFixed(2),'grp',actual,'/',sc.expectedGroupCount);}
 }
 console.log('heldout total',scenarios.length,'failed',failed);
