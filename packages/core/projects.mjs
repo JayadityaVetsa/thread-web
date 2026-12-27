@@ -103,7 +103,8 @@ export function inferProjects(events = [], corrections = {}, encode) {
   for(const row of allRows){
     if(!known.get(row.id).rich&&remembered.has(row.key)&&!Object.hasOwn(assignments,row.id))assignments[row.id]=remembered.get(row.key);
   }
-  const research=inferResearch(allRows.map(r=>known.get(r.id)),assignments,titles,notes,encode,{visitOnly,points,branches});
+  const researchInput=allRows.map(r=>known.get(r.id)).filter(e=>!/wikipedia/i.test(e?.url||''));
+  const research=inferResearch(researchInput,assignments,titles,notes,encode,{visitOnly,points,branches});
   const semanticIds=new Set(research.flatMap(p=>p.sourceIds));
   // Normal captured visits (rich) are not reserved for search-anchored threads:
   // a person often navigates to known addresses directly, so let topic rules
