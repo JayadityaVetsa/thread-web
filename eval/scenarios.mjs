@@ -352,4 +352,14 @@ add('aerobrew-3000-noise-manuals-recalls-forums', [
   S('https://www.sports-reference.com/appliances/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
 ], 3);
 
+add('db-migration-latency-password-reset', [
+  S('https://www.postgresql.org/docs/current/ddl-schema.html', 'ALTER TABLE and online schema changes — PostgreSQL docs', 'migration', 'zero-downtime migration planning', 0),
+  S('https://dev.mysql.com/doc/refman/8.4/en/locking-tables.html', 'Locking tables for DDL — MySQL docs', 'migration', 'row locks and long transactions during migration', M*3),
+  S('https://www.postgresql.org/docs/current/runtime-config-connection.html', 'Server configuration — PostgreSQL docs', 'latency', 'idle_in_transaction_session_timeout', M*7),
+  S('https://web.dev/articles/ttfb', 'Time to first byte — web.dev', 'latency', 'production TTFB and latency budget', M*11),
+  S('https://www.postgresql.org/docs/current/sql-createindex.html', 'CREATE INDEX — PostgreSQL docs', 'migration', 'concurrent index backfill on the primary', M*18),
+  S('https://idp.example.com/account/password-reset', 'Reset your password — identity provider', null, 'interrupted by password reset', M*24, true),
+  S('https://news.ycombinator.com/item?id=12345678', 'Postgres migration postmortem: latency spike after cutover', 'latency', 'incident read and follow-up', M*30),
+], 2);
+
 export default scenarios;
