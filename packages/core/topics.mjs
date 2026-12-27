@@ -29,7 +29,7 @@ export const rules=[
   {id:'static-publishing',title:'Static site deployment',kind:'research',anchor:staticSites,
     groups:[['build','Build and static output',/\b(adapter static|prerender|static export)\b/i],
       ['github','GitHub Pages',/\bgithub pages\b/i],['cloudflare','Cloudflare Pages',/\bcloudflare\b/i],['hosting','Deployment guides',/.*/]]},
-  {id:'sqlite',title:'SQLite transactions and locking',kind:'debugging',anchor:sqlite,
+  {id:'sqlite',title:'SQLite transactions and locking',kind:'debugging',anchor:sqlite,exclude:/\bwikipedia\b/i,
     groups:[['forum','Forum discussions',/\b(forum|stackoverflow)\b/i],
       ['write','WAL, isolation and transactions',/\b(wal|isolation|transaction|locking\w*)\b/i],
       ['api','Connections and busy handlers',/\b(busy|python|connect|sqlite3)\b/i],['reference','SQLite references',/.*/]]},
@@ -74,6 +74,7 @@ export function phraseCandidates(rows) {
   const phrases=new Map();
   for(const row of rows){
     if(!row.key)continue;
+    if(/wikipedia/i.test(row.host)||/wikipedia/i.test(row.phrase))continue;
     const terms=row.phrase.toLowerCase().match(/\p{L}[\p{L}\d]+/gu)??[];
     for(let i=1;i<terms.length;i++){
       const a=terms[i-1],b=terms[i];
@@ -87,7 +88,10 @@ export function phraseCandidates(rows) {
   for(const [phrase,set] of [...phrases].sort((a,b)=>b[1].size-a[1].size||a[0].localeCompare(b[0],'en'))){
     const members=[...set].filter(r=>!used.has(r.id));
     const sources=new Set(members.map(r=>r.key));
-    if(sources.size<2 || (sources.size<3&&new Set(members.map(r=>r.host)).size<2&&!members.some(r=>members.some(x=>x.id===r.parent))))continue;
+    const hostSet=new Set(members.map(r=>r.host));
+    const parentSet=new Set(members.map(r=>r.id));
+    const hasParent=members.some(r=>parentSet.has(r.parent));
+    if(sources.size<2 || (sources.size<3&&hostSet.size<2&&!hasParent))continue;
     members.forEach(r=>used.add(r.id));
     out.push({id:'topic-'+phrase.replace(' ','-'),title:phrase[0].toUpperCase()+phrase.slice(1),members});
   }
@@ -97,6 +101,7 @@ export function phraseCandidates(rows) {
   const subjects=new Map();
   for(const row of rows){
     if(used.has(row.id)||!row.key)continue;
+    if(/wikipedia/i.test(row.host)||/wikipedia/i.test(row.phrase))continue;
     const words=(row.segments.at(-1)??'').toLowerCase().match(/[a-z]+/g)??[];
     for(const [i,word] of words.entries()){
       if(calendar.has(word))continue;

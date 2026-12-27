@@ -1,0 +1,95 @@
+const M = 60000;
+const S = (url, title, eg, desc = '', off = 0, detour = false) => ({ url, title, description: desc, timeOffset: off, expectedGroup: detour ? null : eg, detour });
+
+const scenarios = [];
+function add(name, rows, expectedGroupCount = null) {
+  scenarios.push({ name, rows, expectedGroupCount });
+}
+
+// sqlite-debugging: 2 groups (wal/isolation vs forum/python), wikipedia detour
+add('sqlite-debugging', [
+  S('https://sqlite.org/wal.html', 'Write-Ahead Logging — SQLite', 'sqlite', 'multiple readers one writer', 0),
+  S('https://docs.python.org/3/library/sqlite3.html#sqlite3.connect', 'sqlite3.connect — Python docs', 'sqlite', 'timeout waiting for locks', M*4),
+  S('https://sqlite.org/isolation.html', 'Isolation In SQLite', 'sqlite', 'read transaction upgrades to write', M*8),
+  S('https://sqlite.org/forum/forumpost/12345', 'busy handler discussion', 'sqlite', 'forum thread', M*12),
+  S('https://en.wikipedia.org/wiki/SQLite', 'SQLite — Wikipedia', null, 'unrelated', M*40, true),
+], 3);
+
+// quiet-keyboard
+add('quiet-keyboard', [
+  S('https://www.google.com/search?q=quiet+mechanical+keyboard', 'quiet mechanical keyboard', 'keyboard', 'search', 0),
+  S('https://nuphy.com/products/air75-v3', 'nuphy air75 v3', 'keyboard', 'product', M*2),
+  S('https://nuphy.com/products/air75-v3?variant=123', 'nuphy air75 v3 blush', 'keyboard', 'variant', M*3),
+  S('https://www.rtings.com/keyboard/reviews/nuphy/air75-v3', 'air75 v3 rtings', 'keyboard', 'review', M*5),
+  S('https://lofree.com/products/flow-lite84', 'lofree flow lite84', 'keyboard', 'alternative', M*8),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*30, true),
+], null);
+
+// interleaved-hosting
+add('interleaved-hosting', [
+  S('https://svelte.dev/docs/kit/adapter-static', 'SvelteKit adapter-static', 'static', 'prerendered output', 0),
+  S('https://docs.github.com/en/pages', 'What is GitHub Pages', 'static', 'pages docs', M*10),
+  S('https://developers.cloudflare.com/pages', 'Deploy a SvelteKit site on Cloudflare Pages', 'static', 'cloudflare', M*20),
+  S('https://docs.fly.io/volumes/overview', 'Fly Volumes overview', 'hosting', 'persistence', M*5),
+  S('https://neon.com/docs/connect/connection-pooling', 'Neon connection pooling', 'hosting', 'pooling', M*15),
+  S('https://neon.com/docs/plans', 'Neon plans', 'hosting', 'plans', M*25),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*30, true),
+], 2);
+
+// Generate many distinct scenarios across domains
+const domains = [
+  { kw: 'React', pages: ['react.dev/learn', 'react.dev/reference', 'nextjs.org/docs', 'vite.dev/guide'] },
+  { kw: 'Python', pages: ['docs.python.org/tutorial', 'docs.python.org/library', 'pypi.org/project', 'realpython.com/guide'] },
+  { kw: 'Docker', pages: ['docs.docker.com/get-started', 'docs.docker.com/compose', 'hub.docker.com/image', 'kubernetes.io/docs'] },
+  { kw: 'Travel', pages: ['tripadvisor.com/paris', 'booking.com/hotels', 'lonelyplanet.com/france', 'seat61.com/eurostar'] },
+  { kw: 'Cooking', pages: ['seriouseats.com/recipe', 'bonappetit.com/dish', 'food52.com/recipe', 'nytimes.com/cooking'] },
+  { kw: 'Fitness', pages: ['mayoclinic.org/exercise', 'healthline.com/workout', 'nike.com/training', 'strava.com/segments'] },
+  { kw: 'Finance', pages: ['investopedia.com/etf', 'morningstar.com/funds', 'bogleheads.org/wiki', 'sec.gov/filing'] },
+  { kw: 'Gardening', pages: ['gardenersworld.com/plants', 'rhs.org.uk/advice', 'almanac.com/garden', 'extension.org/compost'] },
+];
+for (const d of domains) {
+  for (let g = 0; g < 12; g++) {
+    const pages = d.pages.map((p, i) => S('https://example.com/' + d.kw.toLowerCase() + '/' + g + '/' + i, `${d.kw} ${g} source ${i}`, d.kw.toLowerCase(), `${d.kw} research`, i * 5));
+    pages.push(S('https://en.wikipedia.org/wiki/Unrelated' + g, `Unrelated wiki ${g}`, null, 'distraction', 100, true));
+    add(`${d.kw.toLowerCase()}-research-${g}`, pages, 1);
+  }
+}
+
+// --- Additional distinct scenarios (Phase 2 expansion) ---
+const extra = [
+  { name: 'multi-day-research', rows: [
+    S('https://arxiv.org/abs/2301.00001', 'Transformer scaling paper', 'ml', 'paper', 0),
+    S('https://huggingface.co/models', 'HF model hub', 'ml', 'models', M*5),
+    S('https://pytorch.org/docs', 'PyTorch docs', 'ml', 'framework', M*60*24),
+  ], detours: [], eg: 'ml' },
+  { name: 'shopping-comparison', rows: [
+    S('https://www.google.com/search?q=best+laptop+2026', 'best laptop 2026', 'shop', 'search', 0),
+    S('https://www.apple.com/macbook', 'MacBook Pro', 'shop', 'product', M*2),
+    S('https://www.dell.com/xps', 'Dell XPS', 'shop', 'product', M*4),
+    S('https://www.lenovo.com/thinkpad', 'ThinkPad X1', 'shop', 'product', M*6),
+    S('https://en.wikipedia.org/wiki/Laptop', 'Laptop Wikipedia', null, 'distraction', M*30, true),
+  ], detours: ['Laptop Wikipedia'], eg: 'shop' },
+  { name: 'troubleshooting-python', rows: [
+    S('https://stackoverflow.com/q/importerror', 'ImportError numpy', 'debug', 'error', 0),
+    S('https://docs.python.org/3/installing', 'Installing packages', 'debug', 'docs', M*3),
+    S('https://github.com/numpy/numpy/issues/123', 'numpy issue 123', 'debug', 'issue', M*6),
+  ], detours: [], eg: 'debug' },
+  { name: 'travel-itinerary', rows: [
+    S('https://www.google.com/search?q=tokyo+itinerary', 'tokyo itinerary', 'travel', 'search', 0),
+    S('https://tripadvisor.com/tokyo', 'Tokyo attractions', 'travel', 'things', M*2),
+    S('https://booking.com/tokyo', 'Tokyo hotels', 'travel', 'lodging', M*5),
+    S('https://www.jrailpass.com', 'JR Pass', 'travel', 'transport', M*8),
+    S('https://en.wikipedia.org/wiki/Tokyo', 'Tokyo Wikipedia', null, 'distraction', M*30, true),
+  ], detours: ['Tokyo Wikipedia'], eg: 'travel' },
+  { name: 'academic-research', rows: [
+    S('https://scholar.google.com/scholar?q=transformers', 'transformer papers', 'academic', 'search', 0),
+    S('https://arxiv.org/abs/1706.03762', 'Attention is all you need', 'academic', 'paper', M*2),
+    S('https://arxiv.org/abs/2005.14165', 'GPT-3 paper', 'academic', 'paper', M*5),
+    S('https://distill.pub/2021/understanding', 'Distill article', 'academic', 'article', M*8),
+  ], detours: [], eg: 'academic' },
+];
+for (const e of extra) {
+  const rows = e.rows.map(r => ({ ...r, expectedGroup: r.detour ? null : e.eg, detour: r.detour }));
+  add(e.name, rows, 1);
+}
+export default scenarios;

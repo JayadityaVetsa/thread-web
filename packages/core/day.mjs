@@ -22,9 +22,11 @@ export function readDay(data,hosts=[],native=false){
    try{info=researchAddress(url,hosts)}catch{continue}
    if(!info?.reopenUrl)continue;
    const text=cleanText(row.pageTitle||row.title);
+   const challenge=isInterstitial(row.pageTitle||row.title);
    const id='v'+events.length;
    if(row.id!=null)ids.set(row.id,id);
-   events.push({...info,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!isInterstitial(text)?text:info.title,
+   const eventFields=challenge?{failed:true,reopenUrl:null}:{};
+   events.push({...info,...eventFields,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!challenge?text:info.title,
      description:cleanText(row.description,300),linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId});
  }
  for(const e of events)for(const key of ['linkParentId','sameTabParentId'])e[key]=ids.get(e[key]);
@@ -143,10 +145,10 @@ function groupReadingList(events,groups,loose,encode){
    for(const id of ids)loose.delete(id);
  }
 }
-export function analyzeDay(events,encode,pasted=false){
+export function analyzeDay(events,encode,pasted=false,corrections={}){
  if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
  const byId=new Map(events.map(e=>[e.id,e]));
- const {projects,unassigned}=inferProjects(contextualize(events,encode),{},encode);
+ const {projects,unassigned}=inferProjects(contextualize(events,encode),corrections,encode);
  const groups=projects.map((p,i)=>({id:'g'+i,title:p.title,ids:p.sourceIds.slice().sort((a,b)=>byId.get(a).time-byId.get(b).time)}));
  // Keep individual questions distinct even without supporting pages.
  const loose=new Set(unassigned),extra=new Map();
@@ -159,7 +161,13 @@ export function analyzeDay(events,encode,pasted=false){
  groups.push(...extra.values());
  groups.sort((a,b)=>b.ids.length-a.ids.length);
  const links=suggestLinks(groups,byId,encode);
- if(loose.size)groups.push({id:'loose',title:'Other pages',ids:events.filter(e=>loose.has(e.id)).map(e=>e.id)});
+ const seenUrls=new Set();
+ const looseIds=events.filter(e=>loose.has(e.id)).filter(e=>{
+   const key=e.reopenUrl||e.url;
+   if(seenUrls.has(key))return false;
+   seenUrls.add(key);return true;
+ }).map(e=>e.id);
+ if(looseIds.length)groups.push({id:'loose',title:'Other pages',ids:looseIds});
  return {groups,links};
 }
 
@@ -193,6 +201,15 @@ export function insights(events,groups,links=[]){
    }else run=[];
  }
  const all=[...questions.values()].sort((a,b)=>b.ids.length-a.ids.length);
+ const pivots=[];
+ const qEvents=events.filter(e=>e.query).sort((a,b)=>a.time-b.time);
+ for(let i=0;i<qEvents.length;i++)for(let j=i+1;j<qEvents.length;j++){
+   const a=threadText(qEvents[i].query).words,b=threadText(qEvents[j].query).words;
+   const shared=[...a.keys()].filter(w=>b.has(w)&&w.length>=3);
+   const added=[...b.keys()].filter(w=>!a.has(w)&&w.length>=3);
+   if(shared.length<2||added.length<1||qEvents[j].time-qEvents[i].time<60000)continue;
+   pivots.push({from:qEvents[i].query,to:qEvents[j].query,shared,added});
+ }
  const questionsById=new Set(events.filter(e=>e.query).map(e=>e.id));
  const covered=new Set(),last=new Map();
  for(const e of events){
@@ -210,6 +227,9 @@ export function insights(events,groups,links=[]){
    const sources=events.filter(e=>!e.query&&g.ids.includes(e.id));
    if(sources.length>1)prompts.push('Do “'+label(sources[0])+'” and “'+label(sources[1])+'” disagree?');
  }
+ const nextActions=[];
+ for(const q of open.slice(0,3)) nextActions.push({type:'question',text:'Revisit “'+q.text+'” — still open.',ids:q.ids});
+ for(const p of pivots.slice(0,2)) nextActions.push({type:'pivot',text:'Compare “'+p.from+'” with “'+p.to+'”.',ids:[]});
  return {words:[...freq].sort((a,b)=>b[1]-a[1]).slice(0,10),repeated:all.filter(q=>q.ids.length>1),
-  open,detour:longest,prompts:prompts.slice(0,4)};
+  open,detour:longest,prompts:prompts.slice(0,4),pivots,nextActions};
 }

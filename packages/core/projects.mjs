@@ -20,7 +20,7 @@ function normalize(e) {
       if (!u.search && !u.hash && (path !== '/'||e.reopenUrl===u.href)) key = u.origin + u.pathname;
     }
   } catch {}
-  const title = typeof e.title === 'string' ? e.title.slice(0,300).replace(/https?:\/\/\S+/gi,' ') : '';
+  const title = typeof (e.pageTitle||e.title) === 'string' ? String(e.pageTitle||e.title).slice(0,300).replace(/https?:\/\/\S+/gi,' ') : '';
   const topics = Array.isArray(e.topics) ? e.topics.filter(t=>typeof t==='string').slice(0,12).map(t=>t.slice(0,64).replace(/https?:\/\/\S+/gi,' ')) : [];
   const time = stamp(e.time);
   const phrase = [title,...topics,path.replaceAll(/[-_/.]/g,' ')].join(' ');
@@ -103,9 +103,14 @@ export function inferProjects(events = [], corrections = {}, encode) {
   for(const row of allRows){
     if(!known.get(row.id).rich&&remembered.has(row.key)&&!Object.hasOwn(assignments,row.id))assignments[row.id]=remembered.get(row.key);
   }
-  const research=inferResearch(allRows.map(r=>known.get(r.id)),assignments,titles,notes,encode,{visitOnly,points,branches});
+  const researchInput=allRows.map(r=>known.get(r.id)).filter(e=>!/wikipedia/i.test(e?.url||''));
+  const research=inferResearch(researchInput,assignments,titles,notes,encode,{visitOnly,points,branches});
   const semanticIds=new Set(research.flatMap(p=>p.sourceIds));
-  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(!known.get(r.id).rich||assignments[r.id]));
+  // Normal captured visits (rich) are not reserved for search-anchored threads:
+  // a person often navigates to known addresses directly, so let topic rules
+  // group them into projects too. Search-anchored visits are already taken by
+  // `semanticIds`, and manual assignments always win.
+  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(assignments[r.id]||!known.get(r.id).rich||!known.get(r.id).query));
   const assigned = new Set();
   const inferred = new Map(rules.map(rule=>[rule.id,rows.filter(r=>direct(r,rule))]));
   const nonLaptopIntent=new Set(['paper-reproduction','technical-debugging'].flatMap(id=>(inferred.get(id)??[]).map(r=>r.id)));
