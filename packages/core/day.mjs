@@ -22,9 +22,11 @@ export function readDay(data,hosts=[],native=false){
    try{info=researchAddress(url,hosts)}catch{continue}
    if(!info?.reopenUrl)continue;
    const text=cleanText(row.pageTitle||row.title);
+   const challenge=isInterstitial(row.pageTitle||row.title);
    const id='v'+events.length;
    if(row.id!=null)ids.set(row.id,id);
-   events.push({...info,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!isInterstitial(text)?text:info.title,
+   const eventFields=challenge?{failed:true,reopenUrl:null}:{};
+   events.push({...info,...eventFields,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!challenge?text:info.title,
      description:cleanText(row.description,300),linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId});
  }
  for(const e of events)for(const key of ['linkParentId','sameTabParentId'])e[key]=ids.get(e[key]);
