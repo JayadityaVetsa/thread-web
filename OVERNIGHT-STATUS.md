@@ -32,3 +32,7 @@ Failures: multi-day-research (3 loose), troubleshooting-python (3 loose), travel
 - 100+ goals mostly template-derived (react/python/docker/etc x12): NOT genuinely distinct. Acknowledged.
 - Real-browser verification: BLOCKER (no browser infra in checkout).
 - Adversarial review subagent completed (findings addressed: pass gating kept on original criteria, fragmentation reported, held-out runner made portable).
+
+## Raw before/after
+- Pre-sprint (a60c629): 6 failures
+- Current: 5 failures
