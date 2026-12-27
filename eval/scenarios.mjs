@@ -311,4 +311,26 @@ add('accessible-museum-visit-transit-tickets', [
   S('https://www.sports-reference.com/museums/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24 + M*200, true),
 ], 3);
 
+// development: compare citation managers for collaborative literature screening and duplicate detection
+add('citation-managers-collaborative-screening-dedup', [
+  S('https://www.zotero.org/support/collections_and_tags', 'Zotero collections and tags', 'managers', 'organizing references collaboratively', 0),
+  S('https://www.zotero.org/support/groups', 'Zotero group libraries', 'managers', 'shared group library setup', M*5),
+  S('https://www.mendeley.com/reference-management/mendeley-desktop', 'Mendeley Desktop reference management', 'managers', 'desktop reference manager features', M*12),
+  S('https://www.mendeley.com/features/collaborate', 'Mendeley collaborative groups', 'managers', 'collaboration and sharing', M*18),
+  S('https://endnote.com/product-details/basic/', 'EndNote basic features', 'managers', 'citation manager comparison baseline', M*25),
+  S('https://endnote.com/product-details/collaborate/', 'EndNote shared libraries and groups', 'managers', 'team collaboration features', M*32),
+  S('https://www.zotero.org/support/duplicate_items', 'Zotero duplicate item detection', 'dedup', 'automatic duplicate detection', M*40),
+  S('https://www.mendeley.com/guides/desktop/06-deduplication', 'Mendeley deduplication guide', 'dedup', 'merge duplicate records', M*48),
+  S('https://endnote.com/support/faqs/duplicate-references/', 'EndNote find duplicates tool', 'dedup', 'reference duplicate finder', M*55),
+  S('https://www.crossref.org/documentation/retrieve-metadata/', 'CrossRef metadata retrieval for matching', 'dedup', 'DOI-based duplicate matching', M*62),
+  S('https://rayyan.ai/users/sign_in', 'Rayyan systematic review screening', 'screening', 'collaborative title/abstract screening', M*60*24),
+  S('https://www.covidence.org/reviews/screening', 'Covidence screening workflow', 'screening', 'team screening and conflict resolution', M*60*24 + M*20),
+  S('https://www.rayyan.ai/blog/blinding', 'Rayyan blinding and conflict resolution', 'screening', 'blinded screening and consensus', M*60*24 + M*40),
+  S('https://www.covidence.org/reviews/deduplication', 'Covidence automatic deduplication', 'screening', 'integrated duplicate removal', M*60*24 + M*60),
+  S('https://www.zotero.org/support/kb/duplicate_library_merge', 'Merging duplicate Zotero libraries', 'dedup', 'library merge and dedup tips', M*60*24*2),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
+  S('https://www.sports-reference.com/citation-managers/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
+], 3);
+
 export default scenarios;
