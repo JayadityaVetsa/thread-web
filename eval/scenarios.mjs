@@ -217,4 +217,20 @@ add('open-source-license-third-party-dataset', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
 ], 2);
 
+// development: research archival newspaper sources to resolve conflicting dates in a family history without using actual personal data
+add('archival-newspaper-conflicting-dates-family-history', [
+  S('https://www.newspapers.com/clip/1000001/1880-census-enumeration-notice/', '1880 Census Enumeration Notice — Newark Daily Advertiser', 'birth-date', 'census listing gives birth year 1847', 0),
+  S('https://www.newspapers.com/clip/1000002/birth-announcement-john-doe/', 'Birth announcement — Newark Daily Advertiser', 'birth-date', 'announces birth 14 Mar 1847', M*6),
+  S('https://www.chroniclingamerica.loc.gov/lccn/sn83030214/1892-06-01/ed-1/seq-3/', 'Chronicling America: 1 Jun 1892 Newark Evening News', 'birth-date', 'obituary lists born 1846', M*60*24),
+  S('https://www.newspapers.com/clip/1000003/1850-census-household/', '1850 Census Household Listing', 'birth-date', 'age implies birth 1846', M*60*24 + M*30),
+  S('https://www.findagrave.com/memorial/12345678', 'Find a Grave memorial (synthetic)', 'death-date', 'death date 3 Sep 1891', M*60*24*2),
+  S('https://www.newspapers.com/clip/1000004/obituary-john-doe-1891/', 'Obituary — Newark Evening News', 'death-date', 'death reported 4 Sep 1891', M*60*24*2 + M*15),
+  S('https://www.chroniclingamerica.loc.gov/lccn/sn83030214/1891-09-05/ed-1/seq-2/', 'Chronicling America: 5 Sep 1891 notice', 'death-date', 'funeral notice 6 Sep 1891', M*60*24*2 + M*45),
+  S('https://www.ancestry.com/search/collections/1880usfedcen/', '1880 U.S. Federal Census search', 'newspaper-archive', 'census index methodology', M*60*24*3),
+  S('https://www.loc.gov/collections/chronicling-america/', 'Chronicling America collection guide', 'newspaper-archive', 'searching historic newspapers', M*60*24*3 + M*20),
+  S('https://www.newspapers.com/help/search-tips/', 'Newspapers.com search tips', 'newspaper-archive', 'OCR and keyword tips', M*60*24*3 + M*40),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+], 3);
+
 export default scenarios;
