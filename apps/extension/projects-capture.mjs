@@ -58,7 +58,8 @@ function publicParameter(u){
   return one&&/^\?(?:page|p)=\d{1,5}$/.test(u.search)?u.search:'';
 }
 export function isInterstitial(title){
-  return /^(?:just a moment|checking your browser(?: before accessing .+)?|verify (?:that )?you are human|attention required!?\s*\|\s*cloudflare|performing security verification)[.!…\s]*$/i.test(String(title??'').trim());
+  const t=String(title??'').trim();
+  return /^(?:just a moment|checking your browser(?: before accessing .+)?|verify (?:that )?you are human|attention required!?\s*\|\s*cloudflare|performing security verification|access denied|403 forbidden|page not found)[.!…\s]*$/i.test(t);
 }
 export function sanitizeProjectUrl(raw, hosts = []) {
   try {
