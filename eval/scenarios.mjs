@@ -333,4 +333,23 @@ add('citation-managers-collaborative-screening-dedup', [
   S('https://www.sports-reference.com/citation-managers/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
 ], 3);
 
+// development: investigate noise from a fictional appliance (AeroBrew 3000) using manuals, recall notices and troubleshooting forums
+add('aerobrew-3000-noise-manuals-recalls-forums', [
+  S('https://www.aerobrew.example/manuals/ab3000-user-guide', 'AeroBrew 3000 User Guide — official manual', 'manual', 'noise section and normal operating sounds', 0),
+  S('https://www.aerobrew.example/manuals/ab3000-service-manual', 'AeroBrew 3000 Service Manual — disassembly', 'manual', 'blower housing and fan blade inspection', M*8),
+  S('https://www.aerobrew.example/manuals/ab3000-parts-diagram', 'AeroBrew 3000 parts diagram and exploded view', 'manual', 'exploded view of drive assembly', M*16),
+  S('https://www.aerobrew.example/manuals/ab3000-maintenance-schedule', 'AeroBrew 3000 maintenance schedule', 'manual', 'lubrication and filter replacement intervals', M*24),
+  S('https://www.cpsc.gov/recalls/aerobrew-3000-blower-housing', 'CPSC recall: AeroBrew 3000 blower housing crack', 'recall', 'recall notice for cracked housing', M*60*24),
+  S('https://www.cpsc.gov/recalls/aerobrew-3000-fan-blade', 'CPSC recall: AeroBrew 3000 fan blade detachment', 'recall', 'recall notice for blade detachment', M*60*24 + M*30),
+  S('https://www.aerobrew.example/recalls/ab3000-serial-check', 'AeroBrew 3000 recall serial number checker', 'recall', 'check if unit is affected', M*60*24 + M*60),
+  S('https://www.aerobrew.example/recalls/ab3000-remedy', 'AeroBrew 3000 recall remedy and repair program', 'recall', 'free repair and replacement parts', M*60*24*2),
+  S('https://www.reddit.com/r/appliances/comments/abc123/aerobrew-3000-loud-rattle-fix', 'AeroBrew 3000 loud rattle — troubleshooting thread', 'forum', 'rattle diagnosis and fixes', M*60*24*3),
+  S('https://www.ifixit.com/answers/aerobrew-3000-grinding-noise', 'iFixit: AeroBrew 3000 grinding noise answer', 'forum', 'grinding bearing replacement', M*60*24*3 + M*20),
+  S('https://www.doityourself.com/forum/aerobrew-3000-vibration', 'DIY forum: AeroBrew 3000 vibration at startup', 'forum', 'vibration isolation tips', M*60*24*3 + M*45),
+  S('https://www.appliancepartspros.com/aerobrew-3000-blower-motor', 'AeroBrew 3000 replacement blower motor', 'forum', 'parts sourcing for repair', M*60*24*4),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+  S('https://www.sports-reference.com/appliances/league-stats', 'Sports stats database', null, 'unrelated sports data', M*60*24*3, true),
+], 3);
+
 export default scenarios;
