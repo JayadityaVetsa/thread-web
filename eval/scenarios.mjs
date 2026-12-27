@@ -115,4 +115,22 @@ add('python-memory-leak-hosting', [
   S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*40, true),
 ], 2);
 
+// development: rooftop solar financing, net metering, installer warranties over four days, separate roof repair thread
+add('rooftop-solar-financing-roof-repair', [
+  S('https://www.energysage.com/solar/financing/', 'Rooftop solar financing options', 'solar', 'loan vs lease vs PPA', 0),
+  S('https://www.dsireusa.org/', 'DSIRE solar incentives database', 'solar', 'rebates and tax credits', M*60*6),
+  S('https://www.seia.org/net-metering', 'Net metering policy explainer', 'solar', 'export credit rules', M*60*24),
+  S('https://www.energy.gov/eere/solar/homeowners-guide', 'Homeowners guide to going solar', 'solar', 'overview', M*60*24 + M*30),
+  S('https://www.solarreviews.com/installers', 'Solar installer reviews', 'solar', 'installer comparison', M*60*24*2),
+  S('https://www.tesla.com/solar', 'Tesla Solar panels', 'solar', 'equipment quote', M*60*24*2 + M*45),
+  S('https://www.enphase.com/warranty', 'Enphase microinverter warranty', 'solar', 'inverter warranty terms', M*60*24*2 + M*90),
+  S('https://www.sunpower.com/warranty', 'SunPower installer warranty', 'solar', 'system warranty coverage', M*60*24*3),
+  S('https://www.angieslist.com/roof-repair', 'Roof repair cost guide', 'roof', 'repair pricing', M*60*4),
+  S('https://www.homeadvisor.com/roof-leak', 'Roof leak inspection checklist', 'roof', 'leak diagnosis', M*60*24 + M*120),
+  S('https://www.gaf.com/shingles', 'GAF shingle replacement', 'roof', 'materials', M*60*24*2 + M*15),
+  S('https://www.owenscorning.com/roofing', 'Owens Corning roofing systems', 'roof', 'roofing systems', M*60*24*3 + M*10),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24*1 + M*200, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
+], 2);
+
 export default scenarios;
