@@ -252,4 +252,27 @@ add('used-bicycle-frame-fit-repair-commute', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24*2 + M*200, true),
 ], 4);
 
+// development: compare water conservation options for a school garden under seasonal restrictions
+add('school-garden-water-conservation-seasonal-restrictions', [
+  S('https://www.epa.gov/watersense/water-efficient-landscaping', 'Water-efficient landscaping guide — EPA', 'drip-irrigation', 'overview of efficient irrigation', 0),
+  S('https://www.dripworks.com/blog/drip-irrigation-for-school-gardens', 'Drip irrigation for school gardens', 'drip-irrigation', 'school-specific drip setup', M*5),
+  S('https://www.irrigationtutorials.com/drip/scheduling', 'Drip scheduling and emitter sizing', 'drip-irrigation', 'emitter flow rates', M*12),
+  S('https://extension.org/drip-maintenance', 'Maintaining drip lines in raised beds', 'drip-irrigation', 'maintenance and flushing', M*20),
+  S('https://www.rainbarrelguide.com/collection/school-garden', 'Rain barrel collection for school gardens', 'rainwater-harvesting', 'barrel sizing and placement', M*30),
+  S('https://www.epa.gov/soakuptherain/rainwater-harvesting', 'Rainwater harvesting systems', 'rainwater-harvesting', 'system design', M*45),
+  S('https://www.gardeners.com/how-to/rainwater-collection/8740.html', 'Rainwater collection tanks and gutters', 'rainwater-harvesting', 'storage and filtration', M*60),
+  S('https://www.permaculturenews.org/rain-garden-school', 'Rain garden runoff management', 'rainwater-harvesting', 'runoff reuse', M*75),
+  S('https://www.gardenersworld.com/how-to/mulch-for-water-conservation/', 'Mulching to conserve soil moisture', 'mulching', 'mulch depth and materials', M*90),
+  S('https://www.rhs.org.uk/garden-jobs/mulching', 'RHS mulching advice', 'mulching', 'organic mulch options', M*105),
+  S('https://www.extension.org/straw-mulch-vegetable-garden', 'Straw mulch in vegetable beds', 'mulching', 'straw vs wood chips', M*120),
+  S('https://www.almanac.com/content/mulching-guide', 'Mulching guide for hot climates', 'mulching', 'heat and evaporation control', M*135),
+  S('https://www.waterdistrict.gov/seasonal-restrictions/school-gardens', 'Seasonal watering restrictions for school gardens', 'seasonal-restrictions', 'allowed days and hours', M*60*24),
+  S('https://www.city.gov/water/ordinance/outdoor-watering', 'Outdoor watering ordinance', 'seasonal-restrictions', 'municipal rules', M*60*24 + M*20),
+  S('https://www.extension.org/drought-tolerant-vegetables', 'Drought-tolerant vegetables for restricted watering', 'seasonal-restrictions', 'crop selection under limits', M*60*24 + M*40),
+  S('https://www.garden.org/learn/articles/water-budget-school-garden', 'Building a water budget for a school garden', 'seasonal-restrictions', 'budgeting and compliance', M*60*24 + M*60),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*60*24 + M*200, true),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60*24*2 + M*200, true),
+  S('https://www.sports-reference.com/schools/garden-track', 'School track meet results', null, 'unrelated sports data', M*60*24*3, true),
+], 4);
+
 export default scenarios;
