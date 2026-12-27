@@ -201,4 +201,20 @@ add('home-router-outage-dns-vs-wifi', [
   S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
 ], 3);
 
+// development: compare open-source licenses for a project that incorporates a third-party dataset
+add('open-source-license-third-party-dataset', [
+  S('https://opensource.org/licenses', 'Open Source Initiative approved licenses', 'project-license', 'license catalog overview', 0),
+  S('https://choosealicense.com/licenses/mit/', 'MIT License — choosealicense.com', 'project-license', 'permissive license option', M*4),
+  S('https://choosealicense.com/licenses/apache-2.0/', 'Apache 2.0 — choosealicense.com', 'project-license', 'patent grant option', M*8),
+  S('https://choosealicense.com/licenses/gpl-3.0/', 'GPL-3.0 — choosealicense.com', 'project-license', 'copyleft option', M*12),
+  S('https://www.apache.org/licenses/LICENSE-2.0', 'Apache License 2.0 full text', 'project-license', 'full license text', M*16),
+  S('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0 — Creative Commons', 'dataset-license', 'dataset attribution license', M*30),
+  S('https://creativecommons.org/licenses/by-sa/4.0/', 'CC BY-SA 4.0 — Creative Commons', 'dataset-license', 'share-alike dataset license', M*35),
+  S('https://opendatacommons.org/licenses/odbl/', 'Open Data Commons Open Database License', 'dataset-license', 'database-specific terms', M*40),
+  S('https://www.kaggle.com/datasets/example/third-party-dataset', 'Third-party dataset listing and terms', 'dataset-license', 'dataset provenance and terms', M*45),
+  S('https://tldrlegal.com/license/mit-license', 'MIT License summary — TL;DR Legal', 'project-license', 'plain-language summary', M*50),
+  S('https://en.wikipedia.org/wiki/Sourdough', 'Sourdough', null, 'distraction', M*60, true),
+  S('https://www.allrecipes.com/recipe/pizza', 'Homemade Pizza', null, 'distraction', M*90, true),
+], 2);
+
 export default scenarios;
