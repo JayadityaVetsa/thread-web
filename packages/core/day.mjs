@@ -227,6 +227,9 @@ export function insights(events,groups,links=[]){
    const sources=events.filter(e=>!e.query&&g.ids.includes(e.id));
    if(sources.length>1)prompts.push('Do “'+label(sources[0])+'” and “'+label(sources[1])+'” disagree?');
  }
+ const nextActions=[];
+ for(const q of open.slice(0,3)) nextActions.push({type:'question',text:'Revisit “'+q.text+'” — still open.',ids:q.ids});
+ for(const p of pivots.slice(0,2)) nextActions.push({type:'pivot',text:'Compare “'+p.from+'” with “'+p.to+'”.',ids:[]});
  return {words:[...freq].sort((a,b)=>b[1]-a[1]).slice(0,10),repeated:all.filter(q=>q.ids.length>1),
-  open,detour:longest,prompts:prompts.slice(0,4),pivots};
+  open,detour:longest,prompts:prompts.slice(0,4),pivots,nextActions};
 }
