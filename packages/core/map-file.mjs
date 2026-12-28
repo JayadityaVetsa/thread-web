@@ -23,6 +23,23 @@ function cleanPastedUrl(raw){
  }
  return url;
 }
+// Remove leftover title wrappers after the URL is stripped. Return an empty
+// string for punctuation-only leftovers so the slug or host becomes the title.
+function cleanPastedTitle(value){
+ let title=String(value??'').trim().replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,'');
+ title=title.replace(/^\[/,'').replace(/\]\(\s*$/,'');
+ title=title.replace(/^[<"'`]+/u,'').replace(/[>"'`]+$/u,'');
+ let changed=true;
+ while(changed){
+   changed=false;
+   for(const [open,close] of [['(',')'],['[',']'],['{','}']]){
+     if(title.startsWith(open)&&!title.includes(close)){title=title.slice(1).trim();changed=true;}
+     if(title.endsWith(close)&&!title.includes(open)){title=title.slice(0,-1).trim();changed=true;}
+   }
+ }
+ title=title.replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,'');
+ return /[\p{L}\p{N}]/u.test(title)?title:'';
+}
 // Parse pasted URLs and optional titles without visiting any of the addresses.
 export function linksFromText(text,now=Date.now()){
  const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -36,8 +53,8 @@ export function linksFromText(text,now=Date.now()){
    try{info=researchAddress(url)}catch{}
    if(!info?.reopenUrl){skipped++;continue}
    const u=new URL(info.reopenUrl);
-   const pastedTitle=line.replace(match[0],'').replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,'');
-   const title=cleanText(pastedTitle.replace(/^\s*\[|\]\(\s*$/g,'').replace(/^[[\]()]+$/,''))||
+   const pastedTitle=line.replace(match[0],'');
+   const title=cleanText(cleanPastedTitle(pastedTitle))||
      cleanText(u.pathname.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g,' '))||u.hostname;
    events.push({url:info.reopenUrl,title,time:now-lines.length+events.length});
  }
@@ -185,6 +202,10 @@ export function restoreMap(file,events){
        if(c.other!==undefined)out.other=ref(c.other);
        if(c.sourceIds!==undefined)out.sourceIds=list(c.sourceIds,events.length).map(visit);
        return out;
+     });
+     if(r.options!==undefined)recap.options=list(r.options,MAP_LIMITS.options).map(option=>{
+       if(typeof option!=='string')invalid();
+       return text(option,MAP_LIMITS.optionTitle);
      });
      result.recap=recap;
    }

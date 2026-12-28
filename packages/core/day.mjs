@@ -3,7 +3,7 @@ import {similarity} from './embeddings.mjs';
 import {inferProjects} from './projects.mjs';
 import {compareGroups,label} from './merge.mjs';
 import {threadText,isAmbiguous} from './relate.mjs';
-import {MAP_LIMITS} from './limits.mjs';
+import {MAP_LIMITS,SAFE_MAP_ID} from './limits.mjs';
 
 export function dayKey(time){
  const d=new Date(time);
@@ -206,33 +206,45 @@ export function remapConnections(groups,projectGroupIds,usableIds){
        const mapped=projectGroupIds.get(c._otherProject);
        if(mapped!==group.id)out.other=mapped;
      }
-     if(c._sourceIds?.length){
-       const sourceIds=[...new Set(c._sourceIds.filter(id=>usableIds.has(id)))];
-       if(sourceIds.length)out.sourceIds=sourceIds;
-     }
-           return out;
-    }).slice(0,Math.min(3,MAP_LIMITS.recapConnections));
-  }
+         if(c._sourceIds?.length){
+      const sourceIds=[...new Set(c._sourceIds.filter(id=>usableIds.has(id)))].slice(0,MAP_LIMITS.events);
+      if(sourceIds.length)out.sourceIds=sourceIds;
+    }
+    return out;
+   }).slice(0,Math.min(3,MAP_LIMITS.recapConnections));
+ }
 }
-function validPageAddress(value){
- if(typeof value!=='string'||!value)return false;
+function canonicalPageAddress(value,{failed=false}={}){
+ if(typeof value!=='string'||!/^https:\/\//i.test(value))return false;
  try{
-   const u=new URL(value);
-   return u.protocol==='https:'||u.protocol==='http:';
+   const info=researchAddress(value,[]);
+   if(!info)return false;
+   if(failed)return sanitizeProjectUrl(value,[])?.url===value;
+   return info.reopenUrl===value;
  }catch{return false}
 }
 function normalizeAnalyzeEvents(events){
  if(!Array.isArray(events)||!events.length||events.length>MAP_LIMITS.events)throw Error('Select between 1 and 2,000 visits.');
  const normalized=[],seen=new Set();
  for(const e of events){
-   if(!e||typeof e!=='object'||Array.isArray(e)||typeof e.id!=='string'||!e.id||!Number.isFinite(Number(e.time))){
+   if(!e||typeof e!=='object'||Array.isArray(e)||typeof e.id!=='string'||!SAFE_MAP_ID.test(e.id)||
+     typeof e.time!=='number'||!Number.isFinite(e.time)||e.time<=0||e.time>=8640000000000000){
      throw Error('Each visit needs a valid id, time, and page address.');
    }
    if(seen.has(e.id))throw Error('Each visit needs a unique id.');
    seen.add(e.id);
-   if(e.failed){normalized.push(e);continue;}
-   const url=validPageAddress(e.url)?e.url:null;
-   const reopen=validPageAddress(e.reopenUrl)?e.reopenUrl:null;
+   if(e.failed!==undefined&&typeof e.failed!=='boolean')throw Error('Each visit needs a valid failed flag.');
+   for(const key of ['pageTitle','title','description','query'])if(e[key]!=null&&typeof e[key]!=='string')throw Error('Each visit needs valid text fields.');
+   if(e.headings!==undefined&&(!Array.isArray(e.headings)||!e.headings.every(h=>typeof h==='string')))throw Error('Each visit needs valid text fields.');
+   if(e.failed===true){
+     if(!canonicalPageAddress(e.url,{failed:true})||(e.reopenUrl!==undefined&&e.reopenUrl!==null)){
+       throw Error('Each visit needs a valid HTTPS page address.');
+     }
+     normalized.push({...e,reopenUrl:null});
+     continue;
+   }
+   const url=e.url===undefined?null:canonicalPageAddress(e.url)?e.url:null;
+   const reopen=e.reopenUrl===undefined?null:canonicalPageAddress(e.reopenUrl)?e.reopenUrl:null;
    if((e.url!==undefined&&!url)||(e.reopenUrl!==undefined&&!reopen)||(!url&&!reopen)){
      throw Error('Each visit needs a valid HTTPS page address.');
    }
@@ -242,12 +254,136 @@ function normalizeAnalyzeEvents(events){
  }
  return normalized;
 }
+// Cap and reference-check every field analyzeDay returns so its output can be
+// normalized, saved, backed up, and restored without losing data or failing.
+function cleanAnalysis(groups,links,usableIds,byId){
+ const groupIds=new Set(groups.map(g=>g.id));
+ const cleanGroups=groups.map(g=>{
+   const out={id:g.id,title:typeof g.title==='string'?g.title.slice(0,MAP_LIMITS.groupTitle):'Untitled',ids:[...new Set(g.ids??[])].filter(id=>usableIds.has(id))};
+   if(typeof g.titleOverride==='string')out.titleOverride=g.titleOverride.slice(0,MAP_LIMITS.groupTitleOverride);
+   if(typeof g.kind==='string'&&/^[a-z][a-z0-9-]*$/.test(g.kind))out.kind=g.kind.slice(0,MAP_LIMITS.groupKind);
+   if(typeof g.reason==='string')out.reason=g.reason.slice(0,MAP_LIMITS.groupReason);
+   if(typeof g.goal==='string')out.goal=g.goal.slice(0,MAP_LIMITS.groupGoal);
+   if(Array.isArray(g.days)){
+     const days=[...new Set(g.days.filter(day=>typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)))].slice(0,MAP_LIMITS.days);
+     if(days.length)out.days=days;
+   }
+   if(Array.isArray(g.sources)){
+     const sources=[...new Set(g.sources.filter(id=>usableIds.has(id)))];
+     if(sources.length)out.sources=sources;
+   }
+   if(Array.isArray(g.facts)){
+     const facts=[];
+     for(const f of g.facts){
+       if(!f||typeof f!=='object'||typeof f.text!=='string')continue;
+       const ids=[...new Set((Array.isArray(f.ids)?f.ids:[]).filter(id=>usableIds.has(id)))];
+       if(!ids.length)continue;
+       facts.push({text:f.text.slice(0,MAP_LIMITS.factText),ids});
+       if(facts.length>=MAP_LIMITS.facts)break;
+     }
+     if(facts.length)out.facts=facts;
+   }
+   if(Array.isArray(g.sections)){
+     const sections=[];
+     for(const s of g.sections){
+       if(!s||typeof s!=='object')continue;
+       const ids=[...new Set((Array.isArray(s.ids)?s.ids:[]).filter(id=>usableIds.has(id)))];
+       if(!ids.length)continue;
+       const section={id:typeof s.id==='string'?s.id.slice(0,MAP_LIMITS.sectionId):'',title:typeof s.title==='string'?s.title.slice(0,MAP_LIMITS.sectionTitle):'',ids};
+       if(typeof s.detail==='string')section.detail=s.detail.slice(0,MAP_LIMITS.sectionDetail);
+       if(typeof s.query==='boolean')section.query=s.query;
+       else if(typeof s.query==='string')section.query=s.query.slice(0,MAP_LIMITS.sectionQuery);
+       sections.push(section);
+       if(sections.length>=MAP_LIMITS.sections)break;
+     }
+     if(sections.length)out.sections=sections;
+   }
+   if(Array.isArray(g.options)){
+     const options=[];
+     for(const o of g.options){
+       if(!o||typeof o!=='object'||Array.isArray(o))continue;
+       const id=typeof o.id==='string'?o.id.slice(0,MAP_LIMITS.optionId):'';
+       const title=typeof o.title==='string'?o.title.slice(0,MAP_LIMITS.optionTitle):'';
+       const sourceIds=[...new Set((Array.isArray(o.sourceIds)?o.sourceIds:[]).filter(id=>usableIds.has(id)))];
+       if(!id||!title||!sourceIds.length)continue;
+       options.push({id,title,sourceIds});
+       if(options.length>=MAP_LIMITS.options)break;
+     }
+     if(options.length)out.options=options;
+   }
+   if(g.nextQuestion&&typeof g.nextQuestion==='object'){
+     const q=g.nextQuestion;
+     if(typeof q.text==='string'&&q.text){
+       const next={text:q.text.slice(0,MAP_LIMITS.nextQuestion),ids:[...new Set((Array.isArray(q.ids)?q.ids:[]).filter(id=>usableIds.has(id)))]};
+       if(typeof q.from==='string')next.from=q.from.slice(0,MAP_LIMITS.nextQuestionFrom);
+       out.nextQuestion=next;
+     }
+   }
+   if(g.recap&&typeof g.recap==='object'){
+     const r=g.recap,recap={};
+     for(const key of ['goal','statusText','question','shift'])if(typeof r[key]==='string'&&r[key])recap[key]=r[key].slice(0,MAP_LIMITS.recapText);
+     if(typeof r.status==='string'&&r.status)recap.status=r.status.slice(0,MAP_LIMITS.recapStatus);
+     const found=[];
+     for(const f of Array.isArray(r.found)?r.found:[]){
+       if(!f||typeof f!=='object'||typeof f.text!=='string'||!usableIds.has(f.sourceId))continue;
+       found.push({text:f.text.slice(0,MAP_LIMITS.recapText),sourceId:f.sourceId});
+       if(found.length>=MAP_LIMITS.recapFound)break;
+     }
+     if(found.length)recap.found=found;
+     const connections=[];
+     for(const c of Array.isArray(r.connections)?r.connections:[]){
+       if(typeof c==='string'){
+         if(c)connections.push({text:c.slice(0,MAP_LIMITS.connectionText)});
+       }else if(c&&typeof c==='object'){
+         const text=typeof c.text==='string'?c.text.slice(0,MAP_LIMITS.connectionText):'';
+         if(!text)continue;
+         const connection={text};
+         if(typeof c.kind==='string'&&c.kind)connection.kind=c.kind.slice(0,MAP_LIMITS.connectionKind);
+         if(typeof c.other==='string'&&groupIds.has(c.other)&&c.other!==g.id)connection.other=c.other;
+         const sourceIds=[...new Set((Array.isArray(c.sourceIds)?c.sourceIds:[]).filter(id=>usableIds.has(id)))];
+         if(sourceIds.length)connection.sourceIds=sourceIds;
+         connections.push(connection);
+       }
+       if(connections.length>=Math.min(3,MAP_LIMITS.recapConnections))break;
+     }
+     if(connections.length)recap.connections=connections;
+     if(Array.isArray(r.options)){
+       const options=[...new Set(r.options.filter(o=>typeof o==='string'&&o).map(o=>o.slice(0,MAP_LIMITS.optionTitle)))].slice(0,MAP_LIMITS.options);
+       if(options.length)recap.options=options;
+     }
+     if(Object.keys(recap).length)out.recap=recap;
+   }
+   return out;
+ }).filter(g=>g.ids.length);
+ const cleanLinks=[];
+ for(const l of links){
+   if(!l||typeof l!=='object'||!groupIds.has(l.a)||!groupIds.has(l.b)||l.a===l.b)continue;
+   const link={a:l.a,b:l.b,reason:typeof l.reason==='string'?l.reason.slice(0,MAP_LIMITS.linkReason):'',ids:[...new Set((Array.isArray(l.ids)?l.ids:[]).filter(id=>usableIds.has(id)))]};
+   if(typeof l.score==='number'&&Number.isFinite(l.score)&&Math.abs(l.score)<=1000000)link.score=l.score;
+   cleanLinks.push(link);
+   if(cleanLinks.length>=MAP_LIMITS.links)break;
+ }
+ return {groups:cleanGroups,links:cleanLinks};
+}
 export function analyzeDay(events,encode,pasted=false,corrections={}){
  const usableEvents=normalizeAnalyzeEvents(events);
  const byId=new Map(usableEvents.map(e=>[e.id,e]));
  // A map needs at least one usable page. Failed rows stay in backups, but an
  // all-failed map cannot satisfy the save and restore invariants.
  if(!usableEvents.some(e=>e&&!e.failed))throw Error('No usable pages to map. Blocked pages stay in backups, but this day needs at least one usable page.');
+ const usableIds=new Set(usableEvents.filter(e=>!e.failed).map(e=>e.id));
+ const usedGroupIds=new Set(usableEvents.map(e=>e.id));
+ const newGroupId=base=>{
+   let id=String(base||'g').slice(0,MAP_LIMITS.idLength);
+   if(!SAFE_MAP_ID.test(id))id='g';
+   let candidate=id,index=1;
+   while(usedGroupIds.has(candidate)){
+     const suffix='-'+(++index);
+     candidate=id.slice(0,MAP_LIMITS.idLength-suffix.length)+suffix;
+   }
+   usedGroupIds.add(candidate);
+   return candidate;
+ };
  const {projects}=inferProjects(contextualize(usableEvents,encode),corrections,encode);
  // Enforce one owner per usable event even if an upstream rule or merge
  // returns overlapping source ids. Empty groups are dropped.
@@ -256,7 +392,7 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
    const ids=[...new Set((p.sourceIds??[]).filter(id=>byId.has(id)&&!byId.get(id).failed&&!claimed.has(id)))].sort((a,b)=>byId.get(a).time-byId.get(b).time);
    if(!ids.length)continue;
    const idSet=new Set(ids);
-   const group={id:'g'+groups.length,title:String(p.title??'').slice(0,MAP_LIMITS.groupTitle),ids};
+   const group={id:newGroupId('g'+groups.length),title:String(p.title??'').slice(0,MAP_LIMITS.groupTitle),ids};
    projectGroupIds.set(p.id,group.id);
    if(p.kind)group.kind=p.kind;
    if(p.reason)group.reason=p.reason;
@@ -308,7 +444,7 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  if(pasted&&loose.size&&!usableEvents.some(e=>e.query))groupReadingList(usableEvents,groups,loose,encode);
  for(const e of usableEvents)if(loose.has(e.id)&&e.query){
    const key=e.query.toLowerCase();
-   if(!extra.has(key))extra.set(key,{id:'q'+e.id,title:String(e.query).slice(0,MAP_LIMITS.groupTitle),ids:[]});
+   if(!extra.has(key))extra.set(key,{id:newGroupId('q'+e.id),title:String(e.query).slice(0,MAP_LIMITS.groupTitle),ids:[]});
    extra.get(key).ids.push(e.id);loose.delete(e.id);
  }
  groups.push(...extra.values());
@@ -317,8 +453,8 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  // Keep every loose visit in the map. Dropping duplicate addresses here left
  // events with no group, so backup restore rejected the map.
  const looseIds=usableEvents.filter(e=>loose.has(e.id)&&!claimed.has(e.id)).map(e=>e.id);
- if(looseIds.length)groups.push({id:'loose',title:'Other pages',ids:looseIds});
- return {groups,links};
+ if(looseIds.length)groups.push({id:newGroupId('loose'),title:'Other pages',ids:looseIds});
+ return cleanAnalysis(groups,links,usableIds,byId);
 }
 
 // Rank distinct destinations, leaving exact title and URL matching to the

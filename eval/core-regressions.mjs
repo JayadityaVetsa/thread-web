@@ -303,6 +303,68 @@ check('Wikipedia pages join a strongly supported topic but unrelated pages stay 
   assert.equal(broadClusters.some(c => c.sourceIds.includes('x3')), false);
 });
 
+function assertOutputLimits(out) {
+  for (const g of out.groups) {
+    assert.ok(g.title.length <= MAP_LIMITS.groupTitle, 'group title cap');
+    if (g.kind !== undefined) assert.ok(g.kind.length <= MAP_LIMITS.groupKind && /^[a-z][a-z0-9-]*$/.test(g.kind), 'group kind cap');
+    if (g.reason !== undefined) assert.ok(g.reason.length <= MAP_LIMITS.groupReason, 'group reason cap');
+    if (g.goal !== undefined) assert.ok(g.goal.length <= MAP_LIMITS.groupGoal, 'group goal cap');
+    if (g.days !== undefined) assert.ok(g.days.length <= MAP_LIMITS.days && g.days.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'group days cap');
+    if (g.facts !== undefined) {
+      assert.ok(g.facts.length <= MAP_LIMITS.facts, 'facts cap');
+      for (const f of g.facts) assert.ok(f.text.length <= MAP_LIMITS.factText, 'fact text cap');
+    }
+    if (g.sections !== undefined) {
+      assert.ok(g.sections.length <= MAP_LIMITS.sections, 'sections cap');
+      for (const s of g.sections) {
+        assert.ok(s.id.length <= MAP_LIMITS.sectionId, 'section id cap');
+        assert.ok(s.title.length <= MAP_LIMITS.sectionTitle, 'section title cap');
+        if (s.detail !== undefined) assert.ok(s.detail.length <= MAP_LIMITS.sectionDetail, 'section detail cap');
+        if (typeof s.query === 'string') assert.ok(s.query.length <= MAP_LIMITS.sectionQuery, 'section query cap');
+      }
+    }
+    if (g.options !== undefined) {
+      assert.ok(g.options.length <= MAP_LIMITS.options, 'options cap');
+      for (const o of g.options) {
+        assert.ok(o.id.length <= MAP_LIMITS.optionId, 'option id cap');
+        assert.ok(o.title.length <= MAP_LIMITS.optionTitle, 'option title cap');
+      }
+    }
+    if (g.nextQuestion !== undefined) {
+      assert.ok(g.nextQuestion.text.length <= MAP_LIMITS.nextQuestion, 'next question cap');
+      if (g.nextQuestion.from !== undefined) assert.ok(g.nextQuestion.from.length <= MAP_LIMITS.nextQuestionFrom, 'next question from cap');
+    }
+    if (g.recap !== undefined) {
+      for (const key of ['goal', 'statusText', 'question', 'shift']) {
+        if (g.recap[key] !== undefined) assert.ok(g.recap[key].length <= MAP_LIMITS.recapText, 'recap text cap');
+      }
+      if (g.recap.status !== undefined) assert.ok(g.recap.status.length <= MAP_LIMITS.recapStatus, 'recap status cap');
+      if (g.recap.found !== undefined) {
+        assert.ok(g.recap.found.length <= MAP_LIMITS.recapFound, 'recap found cap');
+        for (const f of g.recap.found) assert.ok(f.text.length <= MAP_LIMITS.recapText, 'recap found text cap');
+      }
+      if (g.recap.connections !== undefined) {
+        assert.ok(g.recap.connections.length <= MAP_LIMITS.recapConnections, 'connection cap');
+        for (const c of g.recap.connections) {
+          if (typeof c === 'string') assert.ok(c.length <= MAP_LIMITS.connectionText, 'connection text cap');
+          else {
+            assert.ok(c.text.length <= MAP_LIMITS.connectionText, 'connection text cap');
+            if (c.kind !== undefined) assert.ok(c.kind.length <= MAP_LIMITS.connectionKind, 'connection kind cap');
+          }
+        }
+      }
+      if (g.recap.options !== undefined) {
+        assert.ok(g.recap.options.length <= MAP_LIMITS.options && g.recap.options.every(o => typeof o === 'string' && o.length <= MAP_LIMITS.optionTitle), 'recap options cap');
+      }
+    }
+  }
+  for (const l of out.links) {
+    assert.ok(l.reason.length <= MAP_LIMITS.linkReason, 'link reason cap');
+    assert.ok(l.ids.length <= MAP_LIMITS.linkIds, 'link ids cap');
+    assert.ok(l.score === undefined || (Number.isFinite(l.score) && Math.abs(l.score) <= 1000000), 'link score cap');
+  }
+}
+
 function assertPartitionAndRestore(events, out, pasted = false) {
   const byId = new Map(events.map(e => [e.id, e]));
   const seen = new Map(), groupIds = new Set();
@@ -371,6 +433,7 @@ check('analyzeDay output is a partition and restores from its own backup', () =>
       const data = readDay(rows);
       const pasted = rand() < 0.3;
       const out = analyzeDay(data.events, encode, pasted);
+      assertOutputLimits(out);
       assertPartitionAndRestore(data.events, out, pasted);
     } catch (error) {
       error.message = 'fuzz case ' + c + ': ' + error.message;
@@ -679,6 +742,10 @@ check('linksFromText cleans pasted punctuation and keeps balanced parentheses', 
     '(https://example.org/c)',
     "'https://example.org/d'",
     'https://example.org/e.',
+    '<https://example.org/f>',
+    '(see https://example.org/g)',
+    'https://example.org/h;i',
+    'How to vote? https://example.org/how-to-vote',
     'https://en.wikipedia.org/wiki/Python_(programming_language)',
     'https://example.org/accounts/1',
   ].join('\n');
@@ -690,9 +757,122 @@ check('linksFromText cleans pasted punctuation and keeps balanced parentheses', 
     'https://example.org/c',
     'https://example.org/d',
     'https://example.org/e',
+    'https://example.org/f',
+    'https://example.org/g',
+    'https://example.org/h;i',
+    'https://example.org/how-to-vote',
     'https://en.wikipedia.org/wiki/Python_(programming_language)',
   ]);
   assert.equal(events[1].title, 'Guide', 'Markdown wrapper is not part of the title');
+  assert.equal(events[3].title, 'd', 'quoted link falls back to a clean slug');
+  assert.equal(events[5].title, 'f', 'angle-wrapped link falls back to a clean slug');
+  assert.equal(events[6].title, 'see', 'decorative leading parenthesis is removed');
+  assert.equal(events[7].title, 'h;i', 'semicolon path stays part of the URL and title');
+  assert.equal(events[8].title, 'How to vote?', 'normal title punctuation stays');
+  for (const event of events) assert.ok(/[\p{L}\p{N}]/u.test(event.title), 'title is not punctuation-only: ' + event.title);
+});
+
+check('restoreMap keeps legacy recap.options with shared limits', () => {
+  const data = readDay([{ id: 'a', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock }]);
+  const event = data.events[0];
+  const state = {
+    events: data.events,
+    groups: [{ id: 'g0', title: 'Legacy', ids: [event.id], recap: {
+      options: ['A'.repeat(MAP_LIMITS.optionTitle), 'Option B'],
+      connections: [{ text: 'Other', other: 'g0' }],
+    } }],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Legacy', pasted: false,
+  };
+  const file = mapFile(state);
+  const reread = f => readDay(JSON.parse(JSON.stringify(f)), []).events;
+  const restored = restoreMap(file, reread(file));
+  assert.deepEqual(restored.groups[0].recap.options, ['A'.repeat(MAP_LIMITS.optionTitle), 'Option B']);
+  assert.equal(restored.groups[0].recap.options[0].length, MAP_LIMITS.optionTitle);
+  for (const mutate of [
+    f => { f.groups[0].recap.options[0] += 'x'; },
+    f => { f.groups[0].recap.options = Array(MAP_LIMITS.options + 1).fill('x'); },
+    f => { f.groups[0].recap.options = [1]; },
+  ]) {
+    const bad = structuredClone(file);
+    mutate(bad);
+    assert.throws(() => restoreMap(bad, reread(bad)), /Thread map/);
+  }
+});
+
+check('analyzeDay rejects inputs that cannot save or restore', () => {
+  const good = 'https://example.org/a';
+  const reject = (event, pattern = /valid HTTPS page address/) =>
+    assert.throws(() => analyzeDay([event], encode, false), pattern);
+  reject({ id: 'v0', time: 1, url: 'http://example.org/a', reopenUrl: 'http://example.org/a' });
+  reject({ id: 'v0', time: 1, url: 'https://user:pass@example.org/a', reopenUrl: 'https://user:pass@example.org/a' });
+  reject({ id: 'v0', time: 1, url: 'https://gmail.com/inbox', reopenUrl: 'https://gmail.com/inbox' });
+  reject({ id: 'v0', time: 1, url: good, reopenUrl: 'https://example.org/a?utm_source=x' });
+  reject({ id: 'v0', time: 1, url: 'not-a-url', reopenUrl: null });
+  reject({ id: 'v0', time: null, url: good, reopenUrl: good }, /valid id, time, and page address/);
+  reject({ id: 'v0', time: true, url: good, reopenUrl: good }, /valid id, time, and page address/);
+  reject({ id: 'v0', time: 0, url: good, reopenUrl: good }, /valid id, time, and page address/);
+  reject({ id: 'bad_id', time: 1, url: good, reopenUrl: good }, /valid id, time, and page address/);
+  reject({ id: 'x'.repeat(MAP_LIMITS.idLength + 1), time: 1, url: good, reopenUrl: good }, /valid id, time, and page address/);
+  reject({ id: 'v0', time: 1, url: good, reopenUrl: good, failed: 'false' }, /valid failed flag/);
+  reject({ id: 'v0', time: 1, url: good, reopenUrl: good, query: 42 }, /valid text fields/);
+  reject({ id: 'v0', time: 1, failed: true, url: 'not-a-url', reopenUrl: null });
+  reject({ id: 'v0', time: 1, failed: true, url: good, reopenUrl: good });
+  assert.throws(() => analyzeDay([
+    { id: 'v0', time: 1, url: good, reopenUrl: good },
+    { id: 'v0', time: 2, url: good, reopenUrl: good },
+  ], encode, false), /unique id/);
+
+  const failed = { id: 'v1', time: 2, failed: true, url: 'https://example.org/b', reopenUrl: null };
+  const out = analyzeDay([{ id: 'v0', time: 1, url: good, reopenUrl: good }, failed], encode, false);
+  assert.deepEqual(out.groups.flatMap(g => g.ids), ['v0']);
+  assertOutputLimits(out);
+  const state = { events: [{ id: 'v0', time: 1, url: good, reopenUrl: good }, failed], ...out,
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Failed row', pasted: false };
+  const file = mapFile(state);
+  const restored = restoreMap(file, readDay(JSON.parse(JSON.stringify(file)), []).events);
+  assert.deepEqual(restored.groups.flatMap(g => g.ids), ['v0']);
+});
+
+check('analyzeDay caps all correction metadata and restores long outputs', () => {
+  const data = readDay([
+    { id: 'r0', url: 'https://www.google.com/search?q=best+laptop', pageTitle: 'best laptop', time: clock },
+    { id: 'r1', url: 'https://www.apple.com/macbook', pageTitle: 'MacBook Pro', time: clock + M },
+  ]);
+  const long = 'Q'.repeat(5000);
+  const corrections = [
+    { notes: { v1: { next: long, role: 'Chosen', updated: clock + 1 } } },
+    { points: { 'research-v0': [{ kind: 'Question', text: long, updated: clock + 1 }] } },
+    { points: { 'research-v0': [{ kind: 'Decision', text: long, updated: clock + 1 }] } },
+    { titles: { 'research-v0': long, sqlite: long } },
+  ];
+  for (const correction of corrections) {
+    const out = analyzeDay(data.events, encode, false, correction);
+    assertOutputLimits(out);
+    if (correction.titles) assert.ok(out.groups.some(g => g.title === 'Q'.repeat(MAP_LIMITS.groupTitle)), 'long title is capped');
+    const state = { events: data.events, ...out, notes: [], links: [], hidden: [], expanded: [],
+      positions: {}, steps: [], name: 'Long corrections', pasted: false };
+    const file = mapFile(state);
+    const restored = restoreMap(file, readDay(JSON.parse(JSON.stringify(file)), []).events);
+    assert.equal(restored.groups.length, out.groups.length);
+    for (const group of restored.groups) {
+      if (group.nextQuestion) assert.ok(group.nextQuestion.text.length <= MAP_LIMITS.nextQuestion);
+      for (const key of ['goal', 'statusText', 'question', 'shift']) {
+        if (group.recap?.[key] !== undefined) assert.ok(group.recap[key].length <= MAP_LIMITS.recapText);
+      }
+    }
+  }
+  const longText = 'T'.repeat(5000);
+  const direct = analyzeDay([{
+    id: 'v0', time: clock, url: 'https://www.google.com/search?q=laptop', reopenUrl: 'https://www.google.com/search?q=laptop',
+    pageTitle: longText, description: longText, query: longText + ' laptop', headings: [longText], rich: true,
+  }], encode, false);
+  assertOutputLimits(direct);
+  const directState = { events: [{ id: 'v0', time: clock, url: 'https://www.google.com/search?q=laptop',
+    reopenUrl: 'https://www.google.com/search?q=laptop', pageTitle: longText, description: longText, query: longText + ' laptop',
+    headings: [longText], rich: true }], ...direct, notes: [], links: [], hidden: [], expanded: [], positions: {},
+    steps: [], name: 'Long direct', pasted: false };
+  const directFile = mapFile(directState);
+  restoreMap(directFile, readDay(JSON.parse(JSON.stringify(directFile)), []).events);
 });
 
 console.log('core regressions passed:', passed);
