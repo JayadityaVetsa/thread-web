@@ -10,6 +10,67 @@ const dataset = /\b(data sets?|datasets?|benchmarks?)\b/i;
 const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 const unique = values => [...new Set(values)];
 const stamp = t => (typeof t === 'number' && Number.isFinite(t)) ? t : Date.parse(t) || 0;
+const plainRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
+function invalidCorrections() {
+  throw Error('Saved corrections are not valid. Check notes, titles, points, branches, assignments, ignore lists and visit-only flags.');
+}
+// Keep every public caller safe from malformed correction maps. Return fresh
+// containers so inference never mutates the caller's saved corrections.
+function sanitizeCorrections(corrections) {
+  const input = corrections ?? {};
+  if (!plainRecord(input)) invalidCorrections();
+  const record = (key) => {
+    const value = input[key];
+    if (value === undefined) return {};
+    if (!plainRecord(value)) invalidCorrections();
+    return value;
+  };
+  const stringList = (key) => {
+    const value = input[key];
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) invalidCorrections();
+    return [...value];
+  };
+  const rawAssignments = record('assignments'), assignments = {};
+  for (const [id, value] of Object.entries(rawAssignments)) {
+    if (value === null) assignments[id] = null;
+    else if (typeof value === 'string') assignments[id] = value;
+    else if (Array.isArray(value) && value.every(item => typeof item === 'string')) assignments[id] = [...value];
+    else invalidCorrections();
+  }
+  const rawTitles = record('titles'), titles = {};
+  for (const [id, value] of Object.entries(rawTitles)) {
+    if (typeof value !== 'string') invalidCorrections();
+    titles[id] = value;
+  }
+  const rawNotes = record('notes'), notes = {};
+  for (const [id, note] of Object.entries(rawNotes)) {
+    if (note === null) { notes[id] = null; continue; }
+    if (!plainRecord(note)) invalidCorrections();
+    if (note.role !== undefined && typeof note.role !== 'string') invalidCorrections();
+    if (note.next !== undefined && typeof note.next !== 'string') invalidCorrections();
+    if (note.updated !== undefined && (typeof note.updated !== 'number' || !Number.isFinite(note.updated))) invalidCorrections();
+    notes[id] = { ...note };
+  }
+  const rawPoints = record('points'), points = {};
+  for (const [id, entries] of Object.entries(rawPoints)) {
+    if (!Array.isArray(entries)) invalidCorrections();
+    points[id] = entries.map(point => {
+      if (!plainRecord(point) || typeof point.kind !== 'string' || typeof point.text !== 'string') invalidCorrections();
+      if (point.updated !== undefined && (typeof point.updated !== 'number' || !Number.isFinite(point.updated))) invalidCorrections();
+      return { ...point, updated: point.updated ?? 0 };
+    });
+  }
+  const rawBranches = record('branches'), branches = {};
+  for (const [id, value] of Object.entries(rawBranches)) {
+    if (typeof value === 'string') branches[id] = value;
+    else if (value !== null) invalidCorrections();
+  }
+  return {
+    assignments, titles, notes, points, branches,
+    ignoreIds: stringList('ignoreIds'), dismissedQuestionIds: stringList('dismissedQuestionIds'), visitOnly: stringList('visitOnly'),
+  };
+}
 function normalize(e) {
   let host = '', path = '', key = '';
   try {
@@ -30,9 +91,10 @@ function normalize(e) {
   const seen = new Date(time);
   const opaque=e.reopenUrl===null;
   const segments=opaque?[]:path.split('/').filter(Boolean).map(s=>s.replace(/\.(?:html?|aspx?|php|md|pdf)$/i,'').replace(/[-_+.]/g,' '));
-  return {id:e.id, parent:e.sameTabParentId, link:e.linkParentId, search:opaque&&title==='Google search (query not saved)', words:opaque?'':words, key:opaque?'':key, host, phrase, segments, time, day: time && Number.isFinite(+seen) ? seen.toISOString().slice(0,10) : null};
+  const wikipedia=/wikipedia/i.test(host)||/wikipedia/i.test(phrase);
+  return {id:e.id, parent:e.sameTabParentId, link:e.linkParentId, search:opaque&&title==='Google search (query not saved)', words:opaque?'':words, key:opaque?'':key, host, phrase, segments, wikipedia, time, day: time && Number.isFinite(+seen) ? seen.toISOString().slice(0,10) : null};
 }
-function direct(row, rule) { return !rule.exclude?.test(row.words) && rule.anchor.test(row.words) && (!rule.context || rule.context.test(row.words)); }
+function direct(row, rule) { return !row.wikipedia && !rule.exclude?.test(row.words) && rule.anchor.test(row.words) && (!rule.context || rule.context.test(row.words)); }
 function sectionsFor(rule, anchors, context) {
   const section = (id,title,rows) => ({id,title,sourceIds:unique(rows.map(r=>r.id))});
   const options = rule.options ? alternatives(rule,anchors) : [];
@@ -84,7 +146,7 @@ function question(rule, sections, leadIds) {
 
 /** Return only source identifiers and evidence-backed suggestions. Never opens URLs. */
 export function inferProjects(events = [], corrections = {}, encode) {
-  const {assignments: overrides={},ignoreIds=[],titles={},dismissedQuestionIds=[],notes={},points={},branches={}} = corrections ?? {};
+  const {assignments: overrides,ignoreIds,titles,dismissedQuestionIds,notes,points,branches,visitOnly: visitOnlyList}=sanitizeCorrections(corrections);
   const assignments={...overrides};
   const blocked=events.filter(e=>e && (e.failed||notes[e.id]?.role==='Blocked')&&!ignoreIds.includes(e.id));
   const ignored = new Set([...ignoreIds,...blocked.map(e=>e.id)]);
@@ -93,7 +155,7 @@ export function inferProjects(events = [], corrections = {}, encode) {
   const allRows = [...new Map(newest.slice().reverse().map(r=>[r.id,r])).values()].reverse();
   // Older basic collections remembered addresses. A single move must
   // never change the membership of another visit to that address.
-  const visitOnly=new Set(corrections?.visitOnly??[]);
+  const visitOnly=new Set(visitOnlyList);
   const known=new Map(events.filter(Boolean).map(e=>[e.id,e]));
   const byId = new Map(allRows.map(r=>[r.id,r]));
   const remembered=new Map();
@@ -123,7 +185,7 @@ export function inferProjects(events = [], corrections = {}, encode) {
     const eligible = r=>has(r,rule.id)!==false && !assigned.has(r.id);
     const anchorIds = new Set(anchors.map(r=>r.id));
     const context = rows.filter(r=>{
-      if (!eligible(r)) return false;
+      if (!eligible(r) || r.wikipedia) return false;
       const parent = byId.get(r.parent);
       const fromAnchor = parent && anchorIds.has(parent.id) && parent.day && parent.day===r.day && Math.abs(r.time-parent.time)<=30*60*1000;
       if (rule.constraint?.test(r.words)) {
@@ -160,7 +222,7 @@ export function inferProjects(events = [], corrections = {}, encode) {
   }
   // Direct visits with a clear shared subject become topic projects. Average
   // linkage keeps separate subjects apart even when they share one word.
-  for(const p of clusterTopics(rows.filter(r=>!assigned.has(r.id)),known,encode)){
+  for(const p of clusterTopics(rows.filter(r=>!assigned.has(r.id)&&!Object.hasOwn(assignments,r.id)),known,encode)){
     projects.push(p);
     p.sourceIds.forEach(id=>assigned.add(id));
   }

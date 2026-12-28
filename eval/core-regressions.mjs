@@ -9,6 +9,7 @@ import {mapFile, restoreMap, linksFromText} from '../packages/core/map-file.mjs'
 import {MAP_LIMITS} from '../packages/core/limits.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
 import {threadText} from '../packages/core/relate.mjs';
+import {scoreScenario} from './runner.mjs';
 
 const vocab = JSON.parse(await readFile(new URL('../models/potion/vocab.json', import.meta.url), 'utf8'));
 const buf = await readFile(new URL('../models/potion/weights.i8', import.meta.url));
@@ -882,6 +883,125 @@ check('analyzeDay caps all correction metadata and restores long outputs', () =>
     steps: [], name: 'Long direct', pasted: false };
   const directFile = mapFile(directState);
   restoreMap(directFile, readDay(JSON.parse(JSON.stringify(directFile)), []).events);
+});
+
+check('Wikipedia detours stay out of rule-based themes', () => {
+  const data = readDay([
+    {url: 'https://en.wikipedia.org/wiki/Laptop', pageTitle: 'Laptop — Wikipedia', time: clock},
+    {url: 'https://www.apple.com/macbook', pageTitle: 'MacBook Pro', time: clock + M},
+    {url: 'https://www.dell.com/xps', pageTitle: 'Dell XPS', time: clock + 2 * M},
+  ]);
+  const out = analyzeDay(data.events, encode);
+  const wiki = data.events.find(e => /wikipedia/i.test(e.url));
+  assert.ok(out.groups.some(g => g.id === 'loose' && g.ids.includes(wiki.id)));
+  const comparison = out.groups.find(g => g.kind === 'comparison');
+  assert.ok(comparison);
+  assert.equal(comparison.ids.includes(wiki.id), false);
+});
+
+check('pages visited shortly before a search join its research group', () => {
+  const laptop = readDay([
+    {url: 'https://www.apple.com/macbook', pageTitle: 'MacBook Pro', time: clock},
+    {url: 'https://www.google.com/search?q=best+laptop', pageTitle: 'best laptop', time: clock + M},
+    {url: 'https://www.dell.com/xps', pageTitle: 'Dell XPS', time: clock + 2 * M},
+  ]);
+  const laptopOut = analyzeDay(laptop.events, encode);
+  const laptopGroup = laptopOut.groups.find(g => g.id !== 'loose');
+  assert.deepEqual(laptopGroup?.ids, ['v0', 'v1', 'v2']);
+  assert.equal(laptopOut.groups.some(g => g.id === 'loose'), false);
+  const frameworks = readDay([
+    {url: 'https://fastapi.tiangolo.com/', pageTitle: 'FastAPI', time: clock},
+    {url: 'https://flask.palletsprojects.com/', pageTitle: 'Flask', time: clock + 30000},
+    {url: 'https://www.google.com/search?q=fastapi+vs+flask', pageTitle: 'fastapi vs flask', time: clock + M},
+    {url: 'https://fastapi.tiangolo.com/tutorial/', pageTitle: 'FastAPI Tutorial', time: clock + 2 * M},
+  ]);
+  const frameworkOut = analyzeDay(frameworks.events, encode);
+  assert.equal(frameworkOut.groups.length, 1);
+  assert.deepEqual(frameworkOut.groups[0].ids, ['v0', 'v1', 'v2', 'v3']);
+});
+
+check('manual custom assignments stay collections for rich and basic visits', () => {
+  const corrections = {assignments: {v0: 'custom-books', v1: 'custom-books'}, titles: {'custom-books': 'My books'}};
+  const rich = analyzeDay(readDay([
+    {url: 'https://example.org/a', pageTitle: 'Alpha', time: clock},
+    {url: 'https://example.org/b', pageTitle: 'Beta', time: clock + M},
+  ]).events, encode, false, corrections);
+  const richGroup = rich.groups.find(g => g.title === 'My books');
+  assert.equal(richGroup?.kind, 'collection');
+  assert.match(richGroup.reason, /grouped these visits/i);
+  assert.deepEqual(richGroup.ids, ['v0', 'v1']);
+  const basic = analyzeDay([
+    {id: 'v0', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Alpha'},
+    {id: 'v1', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b', pageTitle: 'Beta'},
+  ], encode, false, corrections);
+  const basicGroup = basic.groups.find(g => g.title === 'My books');
+  assert.equal(basicGroup?.kind, 'collection');
+  assert.deepEqual(basicGroup.ids, ['v0', 'v1']);
+});
+
+check('malformed corrections and partial helper inputs fail safely', () => {
+  const data = readDay([{url: 'https://example.org/a', pageTitle: 'Alpha', time: clock}]);
+  for (const bad of [
+    {notes: null}, {titles: null}, {points: null}, {branches: null}, {ignoreIds: null},
+    {visitOnly: {}}, {assignments: []}, {notes: {v0: 'bad'}}, {points: {research: [null]}},
+  ]) {
+    assert.throws(() => analyzeDay(data.events, encode, false, bad), /Saved corrections are not valid/);
+  }
+  assert.equal(analyzeDay(data.events, encode, false, null).groups.length >= 1, true);
+  assert.deepEqual(relatedPages([], undefined, encode), []);
+  assert.doesNotThrow(() => insights([{id: 'x', time: clock}], [{id: 'g0', ids: ['x']}], []));
+});
+
+check('relatedPages accepts URL-only events', () => {
+  const urlOnly = [
+    {id: 'a', time: clock, url: 'https://fastapi.tiangolo.com/', pageTitle: 'FastAPI'},
+    {id: 'b', time: clock + M, url: 'https://flask.palletsprojects.com/', pageTitle: 'Flask'},
+  ];
+  assert.deepEqual(relatedPages(urlOnly, 'FastAPI', encode), ['a']);
+});
+
+check('analyzeDay rejects the reserved loose event id', () => {
+  assert.throws(() => analyzeDay([{
+    id: 'loose', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Alpha',
+  }], encode), /reserved/);
+});
+
+check('readDay ignores malformed non-string titles and falls back to URL titles', () => {
+  const data = readDay([
+    {url: 'https://en.wikipedia.org/wiki/Alpha', pageTitle: {secret: 1}, time: clock},
+    {url: 'https://en.wikipedia.org/wiki/Beta', title: 42, time: clock + M},
+  ]);
+  assert.equal(data.events.length, 2);
+  assert.equal(data.events[0].pageTitle, 'Alpha');
+  assert.equal(data.events[1].pageTitle, 'Beta');
+});
+
+check('linksFromText captures every URL on a shared line', () => {
+  const multi = linksFromText('https://example.org/a https://example.org/b', clock);
+  assert.deepEqual(multi.events.map(e => e.url).sort(), ['https://example.org/a', 'https://example.org/b']);
+  assert.equal(multi.skipped, 0);
+  const mixed = linksFromText('https://example.org/a https://gmail.com/inbox', clock);
+  assert.deepEqual(mixed.events.map(e => e.url), ['https://example.org/a']);
+  assert.equal(mixed.skipped, 1);
+});
+
+check('benchmark scorer matches canonical URLs and duplicate titles', () => {
+  const sc = {rows: [
+    {title: 'Alpha old', url: 'https://example.org', expectedGroup: 'one', timeOffset: 0},
+    {title: 'Same', url: 'https://example.org/b', expectedGroup: 'one', timeOffset: 60000},
+    {title: 'Same', url: 'https://example.org/c', expectedGroup: 'one', timeOffset: 120000},
+  ]};
+  const events = [
+    {id: 'v0', time: clock, url: 'https://example.org/', reopenUrl: 'https://example.org/', pageTitle: 'Alpha'},
+    {id: 'v1', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b', pageTitle: 'Same'},
+    {id: 'v2', time: clock + 2 * M, url: 'https://example.org/c', reopenUrl: 'https://example.org/c', pageTitle: 'Same'},
+  ];
+  const scored = scoreScenario(sc, events, [{id: 'g0', title: 'Theme', ids: ['v0', 'v1', 'v2']}]);
+  assert.equal(scored.missing, 0);
+  assert.equal(scored.looseRelevant, 0);
+  assert.equal(scored.contaminated, 0);
+  assert.equal(scored.falseMerge, 0);
+  assert.equal(scored.tp, 3);
 });
 
 console.log('core regressions passed:', passed);

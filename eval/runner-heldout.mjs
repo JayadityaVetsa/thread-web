@@ -10,9 +10,18 @@ const scenarios = (await import('./heldout.mjs')).default;
 
 // Match by URL/time first so rewritten Google search titles still map to their
 // event. Title matching remains a fallback for older rows without a URL shape.
+const canonicalUrl = value => {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const u = new URL(value);
+    return u.origin + u.pathname + u.search + u.hash;
+  } catch { return value; }
+};
+
 export function heldoutEvent(row, index, events, clock) {
   const time = clock + (row.timeOffset || index * 60000);
-  const byUrl = events.filter(event => event.url === row.url || event.reopenUrl === row.url);
+  const target = canonicalUrl(row.url);
+  const byUrl = target ? events.filter(event => canonicalUrl(event.url) === target || canonicalUrl(event.reopenUrl) === target) : [];
   if (byUrl.length) return byUrl.sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time))[0];
   const byTitle = events.filter(event => event.pageTitle === row.title);
   return byTitle.length ? byTitle.sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time))[0] : null;

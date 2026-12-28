@@ -10,9 +10,29 @@ import {readDay, analyzeDay} from '../packages/core/day.mjs';
 // adversarial test can exercise the same scoring code as the benchmark.
 // `pass` keeps the documented baseline policy. `fragmented`, `groupCountOk`,
 // and `strictPass` expose extra quality signals without changing the baseline.
+const canonicalUrl = value => {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const u = new URL(value);
+    return u.origin + u.pathname + u.search + u.hash;
+  } catch { return value; }
+};
+function rowEvent(row, events, used) {
+  const target = canonicalUrl(row.url);
+  let candidates = target ? events.filter(e => canonicalUrl(e.url) === target || canonicalUrl(e.reopenUrl) === target) : [];
+  if (!candidates.length) candidates = events.filter(e => e.pageTitle === row.title);
+  return candidates.find(e => !used.has(e.id)) ?? candidates[0] ?? null;
+}
+
 export function scoreScenario(sc, events, groups) {
   const placement = new Map(); // eventId -> group id (or 'loose')
   for (const g of groups) for (const id of g.ids ?? []) placement.set(id, g.id);
+  const used = new Set();
+  const matched = sc.rows.map(row => {
+    const event = rowEvent(row, events, used);
+    if (event) used.add(event.id);
+    return event;
+  });
 
   // Track missing pages (expected relevant but not in events)
   const missing = [];
@@ -22,7 +42,7 @@ export function scoreScenario(sc, events, groups) {
 
   for (let i = 0; i < sc.rows.length; i++) {
     const r = sc.rows[i];
-    const ev = events.find(e => e.pageTitle === r.title);
+    const ev = matched[i];
     const expectedGroup = r.expectedGroup; // string label or null (detour) or 'loose'
     const isDetour = r.detour === true || expectedGroup === null;
     if (!ev) {
@@ -44,7 +64,7 @@ export function scoreScenario(sc, events, groups) {
   for (let i = 0; i < sc.rows.length; i++) {
     const r = sc.rows[i];
     if (r.expectedGroup == null || r.detour) continue;
-    const ev = events.find(e => e.pageTitle === r.title);
+    const ev = matched[i];
     if (!ev) continue;
     const gid = placement.get(ev.id);
     if (!gid || gid === 'loose') continue;
@@ -60,7 +80,7 @@ export function scoreScenario(sc, events, groups) {
   for (let i = 0; i < sc.rows.length; i++) {
     const r = sc.rows[i];
     if (r.expectedGroup == null || r.detour) continue;
-    const ev = events.find(e => e.pageTitle === r.title);
+    const ev = matched[i];
     if (!ev) continue;
     const gid = placement.get(ev.id);
     if (!gid || gid === 'loose') continue;

@@ -45,19 +45,23 @@ function cleanPastedTitle(value){
 export function linksFromText(text,now=Date.now()){
  const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
  if(lines.length>2000)throw Error('Paste up to 2,000 addresses at once.');
+ const parsed=lines.map(line=>({line,matches:[...line.matchAll(/https:\/\/[^\s<>"]+/gi)]}));
+ if(parsed.reduce((total,{matches})=>total+matches.length,0)>2000)throw Error('Paste up to 2,000 addresses at once.');
  const events=[];let skipped=0;
- for(const line of lines){
-   const match=line.match(/https:\/\/[^\s<>"]+/i);
-   if(!match){skipped++;continue}
-   const url=cleanPastedUrl(match[0]);
-   let info;
-   try{info=researchAddress(url)}catch{}
-   if(!info?.reopenUrl){skipped++;continue}
-   const u=new URL(info.reopenUrl);
-   const pastedTitle=line.replace(match[0],'');
-   const title=cleanText(cleanPastedTitle(pastedTitle))||
-     cleanText(u.pathname.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g,' '))||u.hostname;
-   events.push({url:info.reopenUrl,title,time:now-lines.length+events.length});
+ for(const {line,matches} of parsed){
+   if(!matches.length){skipped++;continue}
+   const leftover=matches.length===1?line.replace(matches[0][0],''):'';
+   for(const match of matches){
+     const url=cleanPastedUrl(match[0]);
+     let info;
+     try{info=researchAddress(url)}catch{}
+     if(!info?.reopenUrl){skipped++;continue}
+     const u=new URL(info.reopenUrl);
+     const pastedTitle=matches.length===1?leftover:'';
+     const title=cleanText(cleanPastedTitle(pastedTitle))||
+       cleanText(u.pathname.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g,' '))||u.hostname;
+     events.push({url:info.reopenUrl,title,time:now-lines.length+events.length});
+   }
  }
  if(!events.length)throw Error('Paste at least one eligible public HTTPS link. Private addresses and unknown parameters are skipped.');
  return {events,skipped};

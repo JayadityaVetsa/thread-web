@@ -9,6 +9,7 @@ const filler=new Set(('the and or for from how what who when where with have thi
 const terms=text=>new Set((text.toLowerCase().match(/\p{L}[\p{L}\p{N}]+/gu)??[]).filter(x=>!filler.has(x)&&x.length>2));
 const unique=xs=>[...new Set(xs)];
 const label=e=>e.query||e.pageTitle||e.headings?.[0]||e.title;
+const pageUrl=e=>e?.reopenUrl||e?.url||'';
 const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
 const minutes=60000;
 function describe(e,encode){
@@ -78,9 +79,9 @@ function summarize(group,titles,notes,semantic,points={}){
  const verdicts=new Map(),rank=new Map();
  for(const {e} of pages){
    const n=notes[e.id];
-   if(['Chosen','Rejected'].includes(n?.role)&&(verdicts.get(e.reopenUrl)?.updated??-1)<=(n.updated??e.time))
-     verdicts.set(e.reopenUrl,{role:n.role,updated:n.updated??e.time});
-   const earlier=rank.get(e.reopenUrl);
+   if(['Chosen','Rejected'].includes(n?.role)&&(verdicts.get(pageUrl(e))?.updated??-1)<=(n.updated??e.time))
+     verdicts.set(pageUrl(e),{role:n.role,updated:n.updated??e.time});
+   const earlier=rank.get(pageUrl(e));
    const attention=(earlier?.attention??0)+Math.min(4,(e.activeMs??0)/30000)+Math.min(2,e.switches??0)+(earlier?2:0);
    const row=byId.get(e.id),root=byId.get(row.branch);
    const relevance=root?Math.max(0,evidence(row,root).semantic):0;
@@ -89,11 +90,11 @@ function summarize(group,titles,notes,semantic,points={}){
    const topical=root&&[...row.primary].some(w=>root.primary.has(w));
    const score=(current?12:0)+Math.min(7,attention)+relevance*4+(topical?1.5:0)+(direct?1:0)+
      3*Math.exp((e.time-latest.time)/(15*minutes));
-   rank.set(e.reopenUrl,{e,attention,score:Math.max(score,earlier?.score??0)});
+   rank.set(pageUrl(e),{e,attention,score:Math.max(score,earlier?.score??0)});
  }
- const candidates=[...rank.values()].filter(r=>verdicts.get(r.e.reopenUrl)?.role!=='Rejected');
- const chosen=candidates.filter(r=>verdicts.get(r.e.reopenUrl)?.role==='Chosen')
-   .sort((a,b)=>verdicts.get(b.e.reopenUrl).updated-verdicts.get(a.e.reopenUrl).updated)[0];
+ const candidates=[...rank.values()].filter(r=>verdicts.get(pageUrl(r.e))?.role!=='Rejected');
+ const chosen=candidates.filter(r=>verdicts.get(pageUrl(r.e))?.role==='Chosen')
+   .sort((a,b)=>verdicts.get(pageUrl(b.e)).updated-verdicts.get(pageUrl(a.e)).updated)[0];
  candidates.sort((a,b)=>b.score-a.score||b.e.time-a.e.time);
  const resume=unique([chosen,...candidates].filter(Boolean).map(r=>r.e.id)).slice(0,2);
  if(!resume.length&&latest.query&&notes[latest.id]?.role!=='Rejected'){
@@ -119,9 +120,9 @@ function summarize(group,titles,notes,semantic,points={}){
  const branchQuery=e=>byId.get(byId.get(e.id).branch)?.e.query??lead;
  const ranked=candidates.map(r=>r.e);
  const visits=new Map();
- for(const {e} of pages)visits.set(e.reopenUrl,[...(visits.get(e.reopenUrl)??[]),e]);
+ for(const {e} of pages)visits.set(pageUrl(e),[...(visits.get(pageUrl(e))??[]),e]);
  // The latest visit can lack details that an earlier one had.
- const complete=ranked.map(e=>({...visits.get(e.reopenUrl).findLast(v=>v.description),...e,description:e.description||visits.get(e.reopenUrl).findLast(v=>v.description)?.description}));
+ const complete=ranked.map(e=>({...visits.get(pageUrl(e)).findLast(v=>v.description),...e,description:e.description||visits.get(pageUrl(e)).findLast(v=>v.description)?.description}));
  const unread=distinct.findLast(r=>r.e.query!==lead&&!pages.some(p=>p.branch===r.e.id||questionKey(byId.get(p.branch)?.e.query??'')===r.question));
  const status=decision||chosen?'decided':tree.leaning?'leaning':tree.compared&&!tree.shift?'undecided':'open';
  const connections=[];
@@ -141,9 +142,9 @@ function summarize(group,titles,notes,semantic,points={}){
    shift:tree.shift?'Shifted from “'+shortTitle(root,casing)+'” to “'+shortTitle(lead,casing)+'”.':null,connections,options:status==='decided'||!tree.compared?[]:tree.compared.match.pair.map(x=>titleCase(x,casing))};
  // Coming back to a known page is not new research. Keep the list steady.
  const firsts=new Map();
- for(const {e} of rows){const key=e.query?questionKey(e.query):e.reopenUrl;if(!firsts.has(key))firsts.set(key,e.time);}
+ for(const {e} of rows){const key=e.query?questionKey(e.query):pageUrl(e);if(!firsts.has(key))firsts.set(key,e.time);}
  return {id,title,kind:'research-memory',recap,keyIds:ranked.slice(0,5).map(e=>e.id),researched:Math.max(...firsts.values()),
-   pageIndex:new Map(complete.map(e=>[e.reopenUrl,e])),options:[],sections,sourceIds:rows.map(r=>r.e.id).reverse(),
+   pageIndex:new Map(complete.map(e=>[pageUrl(e),e])),options:[],sections,sourceIds:rows.map(r=>r.e.id).reverse(),
    lastSeen:latest.time,days:unique(rows.map(r=>new Date(r.e.time).toISOString().slice(0,10))),nextQuestion:null,
    links:connected.size?rows.filter(r=>connected.has(r.e.id)).map(({e})=>({id:e.id,from:parents.get(e.id)??null})):undefined,
    searchCount:tree.searches,pageCount:rank.size,
@@ -256,9 +257,8 @@ function dedicatedSite(a,b){
 
 export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=new Set(),points={},branches={}}={}){
  // An older, address-only page can share a hand-made project with newer ones.
- const richHomes=new Set(events.filter(e=>e.rich).map(e=>assignments[e.id]));
- const rows=events.filter(e=>/^(?:research|custom)-/.test(assignments[e.id])&&(richHomes.has(assignments[e.id])||String(assignments[e.id]).startsWith('research-'))||
-     e.rich&&e.reopenUrl&&!Object.hasOwn(assignments,e.id))
+ const rows=events.filter(e=>/^research-/.test(assignments[e.id])||
+     e.rich&&pageUrl(e)&&!Object.hasOwn(assignments,e.id))
    .sort((a,b)=>a.time-b.time).map(e=>describe(e,encode));
  const groups=[],owner=new Map(),seen=new Map();
  // A page someone moved by hand is not a seed for automatic grouping. A
@@ -269,7 +269,7 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
    if(!group){group={rows:[],fixed:assignments[row.e.id],id:assignments[row.e.id]||'research-'+row.e.id};groups.push(group);}
    group.rows.push(row);
    owner.set(row.e.id,group);
-   if(!assignments[row.e.id]||named.has(assignments[row.e.id]))seen.set(row.e.reopenUrl,row);
+   if(!assignments[row.e.id]||named.has(assignments[row.e.id]))seen.set(pageUrl(row.e),row);
    row.branch=row.e.query?row.e.id:branch;
  }
  // Every distinct question starts its own thread. Threads join only after
@@ -277,7 +277,7 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
  for(const row of rows.filter(r=>r.e.query)){
    const fixed=assignments[row.e.id];
    const best=fixed?groups.find(g=>g.id===fixed):
-     groups.find(g=>g.rows.some(p=>p.e.query&&anchor(p)&&(p.e.reopenUrl===row.e.reopenUrl||p.question===row.question)))??
+     groups.find(g=>g.rows.some(p=>p.e.query&&anchor(p)&&(pageUrl(p.e)===pageUrl(row.e)||p.question===row.question)))??
      groups.find(g=>g.id==='research-'+row.e.id);
    add(row,best);
  }
@@ -288,7 +288,7 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
      const parent=target?.rows.findLast(r=>r.e.query&&r.e.time<=e.time);
      add(row,target,parent?.e.id);continue;
    }
-   const repeated=seen.get(e.reopenUrl);
+   const repeated=seen.get(pageUrl(e));
    const parent=owner.get(e.linkParentId)?.rows.find(r=>r.e.id===e.linkParentId);
    if(parent?.e.query&&anchor(parent)&&e.time>=parent.e.time&&e.time-parent.e.time<=90*minutes){
      add(row,owner.get(parent.e.id),parent.branch);continue;
@@ -299,13 +299,24 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
      for(const prior of group.rows){
        if(!anchor(prior)||parent&&parent!==prior)continue;
        const gap=e.time-prior.e.time;
-       if(gap<0||gap>90*minutes)continue;
+       const backward=gap<0&&!!prior.e.query&&-gap<=15*minutes;
+       if((gap<0&&!backward)||gap>90*minutes)continue;
        const link=e.linkParentId===prior.e.id;
        const inferred=!parent&&prior.e.query&&e.searchHint===prior.e.id&&gap<=15*minutes;
-       const same=e.sameTabParentId===prior.e.id&&gap<3*minutes;
-       const {semantic,headline}=evidence(row,prior);
+       const same=e.sameTabParentId===prior.e.id&&gap<3*minutes&&gap>=0;
+       const {semantic,headline,shared}=evidence(row,prior);
        const result=!!prior.e.query;
        const domain=result&&prior.tokens.has(row.host);
+       // A page visited shortly before the search can be one of its options.
+       // Use the same evidence bar as a page visited after the search.
+       const rawText=String(label(row.e)??''),queryText=String(prior.e.query??'');
+       const rawWords=new Set([...threadText(rawText).words.keys()].filter(w=>w.length>=3));
+       const queryWords=new Set([...threadText(queryText).words.keys()].filter(w=>w.length>=3));
+       const rawShared=[...rawWords].filter(w=>queryWords.has(w));
+       const rawSupport=(encode?similarity(encode(rawText),encode(queryText)):0)+.16*Math.min(rawShared.length,2)+.12*(rawShared.length/Math.max(1,queryWords.size));
+       const coverage=shared/Math.max(1,prior.tokens.size);
+       const support=Math.max(semantic+.16*Math.min(shared,2)+.12*coverage,rawSupport);
+       const backwardMatch=backward&&support>=(-gap<=5*minutes ? .30 : .57);
        // A common word in an old search must not attract a new, independently
        // opened page after the user has moved on. Links and repeats survive.
        if(!link&&gap>15*minutes&&headline<2&&semantic<.6)continue;
@@ -315,8 +326,8 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
        const matching=!subset&&(headline>=2||semantic>=.67||domain&&headline&&semantic>=.35);
        const linked=link&&!subset&&(headline>=2||semantic>=.19||row.opaque||
          headline&&(!encode||semantic>=.15));
-       if(!linked&&!matching&&!inferred&&!(same&&result&&row.opaque))continue;
-       const weight=(link?2:inferred?.45:0)+semantic+Math.min(3,headline)*.15+(same&&result?.42:0)+(result?.08:0)+(domain?.2:0);
+       if(!linked&&!matching&&!inferred&&!backwardMatch&&!(same&&result&&row.opaque))continue;
+       const weight=(link?2:inferred?.45:0)+semantic+Math.min(3,headline)*.15+(same&&result?.42:0)+(result?.08:0)+(domain?.2:0)+(backwardMatch?support:0);
        if(weight>score){score=weight;best=group;branch=prior.branch;}
      }
    }
@@ -332,7 +343,7 @@ export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=
    const target=!row.e.query&&branches[row.e.id];
    if(target&&g.rows.some(r=>r.e.id===target&&r.e.query))row.branch=target;
  }
- const kept=groups.filter(g=>g.fixed&&g.rows.length||new Set(g.rows.map(r=>r.e.query?questionKey(r.e.query):r.e.reopenUrl)).size>=2);
+ const kept=groups.filter(g=>g.fixed&&g.rows.length||new Set(g.rows.map(r=>r.e.query?questionKey(r.e.query):pageUrl(r.e))).size>=2);
  // Two pages glanced at, with no search and no link between them, are
  // coincidence rather than research.
  const glance=g=>!g.fixed&&g.rows.length<3&&g.rows.every(r=>!r.e.query&&!r.e.linkParentId&&r.e.activeMs!=null&&r.e.activeMs<8000&&!notes[r.e.id]);

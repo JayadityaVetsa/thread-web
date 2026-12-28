@@ -19,7 +19,8 @@ export function readDay(data,hosts=[],native=false,rich=true){
    const url=row.reopenUrl||row.url;
    const time=Number(row.time_usec?row.time_usec/1000:row.visitTime??row.time);
    if(typeof url!=='string'||url.length>4000||!/^https:\/\//i.test(url)||!Number.isFinite(time)||time<=0||time>=8640000000000000)continue;
-   const sourceTitle=row.pageTitle||row.title;
+   const sourceTitle=typeof row.pageTitle==='string'&&row.pageTitle?row.pageTitle:
+     typeof row.title==='string'?row.title:'';
    const challenge=row.failed===true||isInterstitial(sourceTitle);
    let info;
    try{info=rich?researchAddress(url,hosts):sanitizeProjectUrl(url,hosts)}catch{continue}
@@ -231,6 +232,7 @@ function normalizeAnalyzeEvents(events){
      typeof e.time!=='number'||!Number.isFinite(e.time)||e.time<=0||e.time>=8640000000000000){
      throw Error('Each visit needs a valid id, time, and page address.');
    }
+   if(e.id==='loose')throw Error('Visit id "loose" is reserved for ungrouped pages.');
    if(seen.has(e.id))throw Error('Each visit needs a unique id.');
    seen.add(e.id);
    if(e.failed!==undefined&&typeof e.failed!=='boolean')throw Error('Each visit needs a valid failed flag.');
@@ -460,14 +462,17 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
 // Rank distinct destinations, leaving exact title and URL matching to the
 // immediate text search. No query or embedding is added to the saved map.
 export function relatedPages(events,phrase,encode){
- const text=phrase.trim().slice(0,180);
- if(!text)return [];
+ const text=typeof phrase==='string'?phrase.trim().slice(0,180):'';
+ if(!text||typeof encode!=='function'||!Array.isArray(events))return [];
  const needle=encode(text),best=new Map();
  for(const e of events){
-   if(!e||e.failed||!e.reopenUrl)continue;
-   const score=similarity(needle,encode(label(e)));
-   if(score<.4||best.get(e.reopenUrl)?.score>score)continue;
-   best.set(e.reopenUrl,{id:e.id,score});
+   const url=e?.reopenUrl||e?.url;
+   if(!e||e.failed||!url)continue;
+   const text=String(label(e)??'');
+   if(!text)continue;
+   const score=similarity(needle,encode(text));
+   if(score<.4||best.get(url)?.score>score)continue;
+   best.set(url,{id:e.id,score});
  }
  return [...best.values()].sort((a,b)=>b.score-a.score).slice(0,8).map(x=>x.id);
 }
@@ -477,7 +482,9 @@ export function insights(events,groups,links=[]){
  const owner=new Map(groups.flatMap(g=>g.ids.map(id=>[id,g.id])));
  let run=[],longest=[];
  for(const e of events){
-   for(const w of threadText(label(e)).words.values())freq.set(w,(freq.get(w)||0)+1);
+   if(!e||typeof e!=='object')continue;
+   const text=String(label(e)??'');
+   if(text)for(const w of threadText(text).words.values())freq.set(w,(freq.get(w)||0)+1);
    if(e.query){
      const key=e.query.toLowerCase();
      if(!questions.has(key))questions.set(key,{text:e.query,ids:[]});
@@ -490,7 +497,7 @@ export function insights(events,groups,links=[]){
  const all=[...questions.values()].sort((a,b)=>b.ids.length-a.ids.length);
  const pivots=[];
  const PIVOT_LIMIT=200;
- const qEvents=events.filter(e=>e.query).sort((a,b)=>a.time-b.time);
+ const qEvents=events.filter(e=>e&&e.query).sort((a,b)=>a.time-b.time);
  // Tokenize each search once and index prior searches by word. A pivot needs
  // two shared words, so pairs with one shared word never enter the scan.
  const searchTokens=qEvents.map(q=>[...threadText(q.query).words.keys()].filter(w=>w.length>=3));
@@ -521,9 +528,10 @@ export function insights(events,groups,links=[]){
      if(pivots.length>=PIVOT_LIMIT)break;
    }
  }
- const questionsById=new Set(events.filter(e=>e.query).map(e=>e.id));
+ const questionsById=new Set(qEvents.map(e=>e.id));
  const covered=new Set(),last=new Map();
  for(const e of events){
+   if(!e||typeof e!=='object')continue;
    const home=owner.get(e.id);
    if(e.query)last.set(home,e.id);
    else if(last.has(home))covered.add(owner.get(e.linkParentId)===home&&questionsById.has(e.linkParentId)?e.linkParentId:last.get(home));
@@ -535,7 +543,7 @@ export function insights(events,groups,links=[]){
    'How does “'+l.reason+'” connect '+name(theme(l.a))+' with '+name(theme(l.b))+'?');
  for(const q of all.filter(q=>q.ids.length>1))prompts.push('What did the later results add to “'+q.text+'”?');
  for(const g of groups.filter(g=>g.id!=='loose'&&g.ids.length>1).slice(0,3)){
-   const sources=events.filter(e=>!e.query&&g.ids.includes(e.id));
+   const sources=events.filter(e=>e&&typeof e==='object'&&!e.query&&g.ids.includes(e.id));
    if(sources.length>1)prompts.push('Do “'+label(sources[0])+'” and “'+label(sources[1])+'” disagree?');
  }
  const nextActions=[];

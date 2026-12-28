@@ -3,7 +3,17 @@
 // validation can always restore from its own backup.
 export const MAP_LIMITS = Object.freeze({
   events: 2000,
+  eventUrl: 4000,
+  eventTitle: 600,
+  eventDescription: 300,
+  eventQuery: 300,
+  eventHeadings: 8,
+  eventHeading: 180,
+  eventActiveMs: 86400000,
+  eventSwitches: 10000,
+  eventExactKind: 40,
   notes: 2000,
+  sources: 2000,
   links: 6000,
   hidden: 6000,
   expanded: 4000,
@@ -43,5 +53,6 @@ export const MAP_LIMITS = Object.freeze({
 });
 
 // Saved map IDs use the same safe shape as backup restore. Generated UUIDs
-// with hyphens and short legacy IDs fit this pattern.
-export const SAFE_MAP_ID = /^[-a-zA-Z0-9]{1,80}$/;
+// with hyphens and short legacy IDs fit this pattern. Prototype-inherited
+// property names are reserved so plain-object lookups stay safe.
+export const SAFE_MAP_ID = /^(?!(?:__proto__|prototype|constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__)$)[-a-zA-Z0-9]{1,80}$/;
