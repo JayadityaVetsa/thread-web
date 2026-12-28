@@ -30,6 +30,82 @@ assert.deepEqual(
 );
 
 assert.deepEqual(
+  moduleImports('const m = `${await import("./hidden.mjs")}`;'),
+  ['./hidden.mjs'],
+  'dynamic imports inside template expressions are found',
+);
+assert.deepEqual(
+  moduleImports('const lazy = import(`./t.mjs`);'),
+  ['./t.mjs'],
+  'a static no-substitution template is a dynamic import specifier',
+);
+assert.deepEqual(
+  moduleImports('const lazy = import(`./${name}.mjs`);'),
+  [],
+  'a computed template specifier is not reported as static',
+);
+assert.deepEqual(
+  moduleImports('const t = `import "./text.mjs" ${`nested ${import("./nested.mjs")}`} tail`;'),
+  ['./nested.mjs'],
+  'template text is ignored while nested expression imports are found',
+);
+assert.deepEqual(
+  moduleImports('const t = `outer ${ value ? `${import("./deep.mjs")}` : "" } end`;'),
+  ['./deep.mjs'],
+  'nested templates in expressions are tokenized',
+);
+assert.deepEqual(
+  moduleImports('const t = `escaped \\` import("./ignored.mjs")`; const m = await import("./after.mjs");'),
+  ['./after.mjs'],
+  'escaped backticks stay inside template text',
+);
+assert.deepEqual(
+  moduleImports('const t = `braces ${ { a: 1, b: () => import("./obj.mjs") } } done`;'),
+  ['./obj.mjs'],
+  'braces inside template expressions are tracked',
+);
+assert.deepEqual(
+  moduleImports('const t = `x ${ /* } */ import("./comment.mjs") }`;'),
+  ['./comment.mjs'],
+  'comments with braces inside template expressions are skipped',
+);
+assert.deepEqual(
+  moduleImports('const asset = new URL(`./asset.json`, import.meta.url);'),
+  ['./asset.json'],
+  'a static template is recognized in a URL asset call',
+);
+assert.deepEqual(
+  moduleImports('if (x) /import ".\\/evil.mjs"/.test(s);'),
+  [],
+  'regex after a control-statement parenthesis is not an import',
+);
+assert.deepEqual(
+  moduleImports('function f(){ return /import ".\\/a.mjs"/; } const r = /import ".\\/b.mjs"/;'),
+  [],
+  'regex literals after return or assignment never produce imports',
+);
+assert.deepEqual(
+  moduleImports('obj.import("./x.mjs"); new A().import("./y.mjs"); obj?.import("./z.mjs"); import("./real.mjs");'),
+  ['./real.mjs'],
+  'method and property names called import are not imports',
+);
+assert.deepEqual(
+  moduleImports("let a = 0; a++ / 2; const m = await import('./missed.mjs');"),
+  ['./missed.mjs'],
+  'postfix increment followed by division does not hide later imports',
+);
+assert.deepEqual(
+  moduleImports("let a = 0; a-- / 2; const m = await import('./after-decrement.mjs');"),
+  ['./after-decrement.mjs'],
+  'postfix decrement followed by division does not hide later imports',
+);
+assert.deepEqual(
+  moduleImports("const ratio = foo() / 2; import './after-division.mjs';"),
+  ['./after-division.mjs'],
+  'division after a call does not hide later import declarations',
+);
+
+assert.deepEqual(
   moduleImports("import fs from 'node:fs'; import pkg from 'browser-pkg'; import './local.mjs';"),
   ['node:fs', 'browser-pkg', './local.mjs'],
 );

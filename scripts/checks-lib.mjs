@@ -4,8 +4,13 @@ import { statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const REGEX_PREFIX_KEYWORDS = new Set([
-  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'yield', 'await', 'else', 'do', 'new',
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'yield', 'await', 'else', 'do', 'new',
 ]);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'with']);
+const OPERATORS = [
+  '>>>=', '===', '!==', '>>>', '**=', '<<=', '>>=', '&&=', '||=', '??=', '...',
+  '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>',
+];
 const ID_START = /[A-Za-z_$]/;
 const ID_PART = /[A-Za-z0-9_$]/;
 
@@ -26,87 +31,127 @@ function readString(source, start, quote) {
   return { value, end: i };
 }
 
-function skipTemplate(source, start) {
-  let i = start + 1;
-  while (i < source.length) {
-    const char = source[i];
-    if (char === '\\') { i += 2; continue; }
-    if (char === '`') return i + 1;
-    i++;
-  }
-  return i;
-}
-
 function tokenize(source) {
   const tokens = [];
+  const parenStack = [];
   let i = 0;
   const canStartRegex = () => {
     const prev = tokens[tokens.length - 1];
     if (!prev) return true;
     if (prev.type === 'id') return REGEX_PREFIX_KEYWORDS.has(prev.value);
-    if (prev.type === 'punct') return !['.', ')', ']', '}'].includes(prev.value);
+    if (prev.type === 'punct') {
+      if (prev.value === ')') return prev.controlParen === true;
+      if (['.', '?.', ']', '}', '++', '--'].includes(prev.value)) return false;
+      return true;
+    }
     return false;
   };
-  while (i < source.length) {
-    const char = source[i];
-    if (/\s/.test(char)) { i++; continue; }
-    if (char === '/' && source[i + 1] === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    if (char === '\'' || char === '"') {
-      const read = readString(source, i, char);
-      tokens.push({ type: 'string', value: read.value });
-      i = read.end;
-      continue;
-    }
-    if (char === '`') {
-      const end = skipTemplate(source, i);
-      tokens.push({ type: 'template', value: source.slice(i + 1, end - 1) });
-      i = end;
-      continue;
-    }
-    if (char === '/' && canStartRegex()) {
-      let j = i + 1;
-      let inClass = false;
-      while (j < source.length) {
-        const next = source[j];
-        if (next === '\\') { j += 2; continue; }
-        if (next === '\n' || next === '\r') break;
-        if (next === '[') inClass = true;
-        else if (next === ']') inClass = false;
-        else if (next === '/' && !inClass) { j++; break; }
-        j++;
+  const pushPunct = value => {
+    const prev = tokens[tokens.length - 1];
+    if (value === '(') {
+      let control = false;
+      if (prev?.type === 'id' && CONTROL_PAREN_KEYWORDS.has(prev.value)) {
+        const before = tokens[tokens.length - 2];
+        control = !(before?.type === 'punct' && (before.value === '.' || before.value === '?.'));
       }
-      while (j < source.length && /[a-z]/i.test(source[j])) j++;
-      tokens.push({ type: 'regex', value: source.slice(i, j) });
-      i = j;
-      continue;
+      parenStack.push(control);
+      tokens.push({ type: 'punct', value });
+      return;
     }
-    if (ID_START.test(char)) {
-      let j = i + 1;
-      while (j < source.length && ID_PART.test(source[j])) j++;
-      tokens.push({ type: 'id', value: source.slice(i, j) });
-      i = j;
-      continue;
+    if (value === ')') {
+      const controlParen = parenStack.pop() === true;
+      tokens.push({ type: 'punct', value, controlParen });
+      return;
     }
-    if (/[0-9]/.test(char)) {
-      let j = i + 1;
-      while (j < source.length && /[0-9A-Za-z._]/.test(source[j])) j++;
-      tokens.push({ type: 'number', value: source.slice(i, j) });
-      i = j;
-      continue;
-    }
-    tokens.push({ type: 'punct', value: char });
+    tokens.push({ type: 'punct', value });
+  };
+  const scanTemplate = () => {
     i++;
+    let value = '', hasSub = false;
+    while (i < source.length) {
+      const char = source[i];
+      if (char === '\\') { value += source[i + 1] ?? ''; i += 2; continue; }
+      if (char === '`') {
+        i++;
+        if (!hasSub) tokens.push({ type: 'template', value });
+        return;
+      }
+      if (char === '$' && source[i + 1] === '{') {
+        hasSub = true;
+        i += 2;
+        tokens.push({ type: 'punct', value: '${' });
+        scan(true);
+        continue;
+      }
+      value += char;
+      i++;
+    }
+    if (!hasSub) tokens.push({ type: 'template', value });
+  };
+  function scan(stopAtBrace) {
+    let braceDepth = 0;
+    while (i < source.length) {
+      const char = source[i];
+      if (/\s/.test(char)) { i++; continue; }
+      if (char === '/' && source[i + 1] === '/') {
+        i += 2;
+        while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
+        continue;
+      }
+      if (char === '/' && source[i + 1] === '*') {
+        i += 2;
+        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+        i += 2;
+        continue;
+      }
+      if (char === '}' && stopAtBrace && braceDepth === 0) { i++; return; }
+      if (char === '{') { braceDepth++; pushPunct(char); i++; continue; }
+      if (char === '}') { if (braceDepth > 0) braceDepth--; pushPunct(char); i++; continue; }
+      if (char === '\'' || char === '"') {
+        const read = readString(source, i, char);
+        tokens.push({ type: 'string', value: read.value });
+        i = read.end;
+        continue;
+      }
+      if (char === '`') { scanTemplate(); continue; }
+      if (char === '/' && canStartRegex()) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < source.length) {
+          const next = source[j];
+          if (next === '\\') { j += 2; continue; }
+          if (next === '\n' || next === '\r') break;
+          if (next === '[') inClass = true;
+          else if (next === ']') inClass = false;
+          else if (next === '/' && !inClass) { j++; break; }
+          j++;
+        }
+        while (j < source.length && /[a-z]/i.test(source[j])) j++;
+        tokens.push({ type: 'regex', value: source.slice(i, j) });
+        i = j;
+        continue;
+      }
+      if (ID_START.test(char)) {
+        let j = i + 1;
+        while (j < source.length && ID_PART.test(source[j])) j++;
+        tokens.push({ type: 'id', value: source.slice(i, j) });
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(char)) {
+        let j = i + 1;
+        while (j < source.length && /[0-9A-Za-z._]/.test(source[j])) j++;
+        tokens.push({ type: 'number', value: source.slice(i, j) });
+        i = j;
+        continue;
+      }
+      const operator = OPERATORS.find(op => source.startsWith(op, i));
+      if (operator) { pushPunct(operator); i += operator.length; continue; }
+      pushPunct(char);
+      i++;
+    }
   }
+  scan(false);
   return tokens;
 }
 
@@ -116,15 +161,18 @@ function tokenize(source) {
 export function moduleImports(source) {
   const tokens = tokenize(source);
   const found = [];
+  const staticSpecifier = token => token?.type === 'string' || token?.type === 'template' ? token.value : null;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (token.type !== 'id') continue;
     if (token.value === 'import') {
+      const prev = tokens[i - 1];
+      if (prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue; // property access
       const next = tokens[i + 1];
       if (next?.type === 'string') { found.push(next.value); continue; }
       if (next?.type === 'punct' && next.value === '(') {
-        const argument = tokens[i + 2];
-        if (argument?.type === 'string') found.push(argument.value);
+        const specifier = staticSpecifier(tokens[i + 2]);
+        if (specifier !== null) found.push(specifier);
         continue;
       }
       if (next?.type === 'punct' && next.value === '.') continue; // import.meta
@@ -154,10 +202,10 @@ export function moduleImports(source) {
       continue;
     }
     if (token.value === 'URL' && tokens[i - 1]?.value === 'new' && tokens[i + 1]?.value === '(') {
-      const argument = tokens[i + 2];
-      if (argument?.type !== 'string' || tokens[i + 3]?.value !== ',') continue;
+      const argument = staticSpecifier(tokens[i + 2]);
+      if (argument === null || tokens[i + 3]?.value !== ',') continue;
       const tail = tokens.slice(i + 4, i + 10).map(part => part.value).join('');
-      if (tail.includes('import.meta.url')) found.push(argument.value);
+      if (tail.includes('import.meta.url')) found.push(argument);
     }
   }
   return [...new Set(found)];
