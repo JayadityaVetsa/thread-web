@@ -4,9 +4,10 @@ import { statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const REGEX_PREFIX_KEYWORDS = new Set([
-  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'yield', 'await', 'else', 'do', 'new',
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'yield', 'await', 'else', 'do', 'new', 'default',
 ]);
-const CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'with']);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'with', 'switch', 'catch']);
+const BLOCK_PREFIX_KEYWORDS = new Set(['else', 'do', 'try', 'finally', 'catch']);
 const OPERATORS = [
   '>>>=', '===', '!==', '>>>', '**=', '<<=', '>>=', '&&=', '||=', '??=', '...',
   '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>',
@@ -34,25 +35,56 @@ function readString(source, start, quote) {
 function tokenize(source) {
   const tokens = [];
   const parenStack = [];
+  const braceStack = [];
   let i = 0;
+  const afterProperty = index => {
+    const before = tokens[index - 1];
+    return before?.type === 'punct' && (before.value === '.' || before.value === '?.');
+  };
   const canStartRegex = () => {
     const prev = tokens[tokens.length - 1];
     if (!prev) return true;
-    if (prev.type === 'id') return REGEX_PREFIX_KEYWORDS.has(prev.value);
+    if (prev.type === 'id') {
+      if (afterProperty(tokens.length - 1)) return false;
+      return REGEX_PREFIX_KEYWORDS.has(prev.value);
+    }
     if (prev.type === 'punct') {
       if (prev.value === ')') return prev.controlParen === true;
-      if (['.', '?.', ']', '}', '++', '--'].includes(prev.value)) return false;
+      if (prev.value === '}') return prev.closesBlock === true;
+      if (['.', '?.', ']', '++', '--'].includes(prev.value)) return false;
       return true;
     }
     return false;
+  };
+  const statementStart = index => {
+    const before = tokens[index - 1];
+    if (!before) return true;
+    if (before.type === 'punct') return before.value === ';' || before.value === '{' ||
+      (before.value === '}' && before.closesBlock === true) || (before.value === ')' && before.controlParen === true);
+    return before.type === 'id' && ['else', 'do', 'try', 'finally', 'export', 'default'].includes(before.value);
+  };
+  const functionKeyword = openIndex => {
+    let index = openIndex - 1;
+    if (tokens[index]?.type === 'id' && tokens[index].value !== 'function') index--;
+    if (tokens[index]?.type === 'punct' && tokens[index].value === '*') index--;
+    return tokens[index]?.type === 'id' && tokens[index].value === 'function' ? index : -1;
+  };
+  const classKeyword = () => {
+    for (let index = tokens.length - 1; index >= 0 && tokens.length - index <= 8; index--) {
+      const token = tokens[index];
+      if (token.type === 'id' && token.value === 'class') return index;
+      if (token.type === 'punct' && [';', '=', '{', '}', '(', ')', ',', ':'].includes(token.value)) return -1;
+    }
+    return -1;
   };
   const pushPunct = value => {
     const prev = tokens[tokens.length - 1];
     if (value === '(') {
       let control = false;
       if (prev?.type === 'id' && CONTROL_PAREN_KEYWORDS.has(prev.value)) {
-        const before = tokens[tokens.length - 2];
-        control = !(before?.type === 'punct' && (before.value === '.' || before.value === '?.'));
+        control = !afterProperty(tokens.length - 1);
+      } else if (prev?.type === 'id' && prev.value === 'await' && tokens[tokens.length - 2]?.type === 'id' && tokens[tokens.length - 2].value === 'for') {
+        control = !afterProperty(tokens.length - 2);
       }
       parenStack.push(control);
       tokens.push({ type: 'punct', value });
@@ -61,6 +93,37 @@ function tokenize(source) {
     if (value === ')') {
       const controlParen = parenStack.pop() === true;
       tokens.push({ type: 'punct', value, controlParen });
+      return;
+    }
+    if (value === '{') {
+      let block = !prev || (prev.type === 'punct' && ((prev.value === ')' && prev.controlParen === true) || prev.value === ';' || prev.value === '{')) ||
+        (prev.type === 'id' && BLOCK_PREFIX_KEYWORDS.has(prev.value));
+      if (prev?.type === 'punct' && prev.value === ')') {
+        let depth = 0, open = -1;
+        for (let index = tokens.length - 1; index >= 0; index--) {
+          const token = tokens[index];
+          if (token.type !== 'punct') continue;
+          if (token.value === ')') depth++;
+          else if (token.value === '(' && --depth === 0) { open = index; break; }
+        }
+        if (open >= 0) {
+          const fn = functionKeyword(open);
+          if (fn >= 0) {
+            let start = fn;
+            if (tokens[start - 1]?.type === 'id' && tokens[start - 1].value === 'async') start--;
+            block = statementStart(start);
+          }
+        }
+      }
+      const classIndex = classKeyword();
+      if (classIndex >= 0) block = statementStart(classIndex);
+      braceStack.push(block);
+      tokens.push({ type: 'punct', value });
+      return;
+    }
+    if (value === '}') {
+      const closesBlock = braceStack.pop() === true;
+      tokens.push({ type: 'punct', value, closesBlock });
       return;
     }
     tokens.push({ type: 'punct', value });
@@ -162,6 +225,18 @@ export function moduleImports(source) {
   const tokens = tokenize(source);
   const found = [];
   const staticSpecifier = token => token?.type === 'string' || token?.type === 'template' ? token.value : null;
+  const parenthesizedSpecifier = start => {
+    let index = start, opens = 0;
+    while (tokens[index]?.type === 'punct' && tokens[index].value === '(') { opens++; index++; }
+    const token = tokens[index];
+    const value = staticSpecifier(token);
+    if (value === null) return null;
+    index++;
+    for (let close = 0; close < opens; close++, index++) {
+      if (tokens[index]?.type !== 'punct' || tokens[index].value !== ')') return null;
+    }
+    return { value, next: index };
+  };
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (token.type !== 'id') continue;
@@ -171,8 +246,8 @@ export function moduleImports(source) {
       const next = tokens[i + 1];
       if (next?.type === 'string') { found.push(next.value); continue; }
       if (next?.type === 'punct' && next.value === '(') {
-        const specifier = staticSpecifier(tokens[i + 2]);
-        if (specifier !== null) found.push(specifier);
+        const argument = parenthesizedSpecifier(i + 2);
+        if (argument) found.push(argument.value);
         continue;
       }
       if (next?.type === 'punct' && next.value === '.') continue; // import.meta
@@ -202,10 +277,10 @@ export function moduleImports(source) {
       continue;
     }
     if (token.value === 'URL' && tokens[i - 1]?.value === 'new' && tokens[i + 1]?.value === '(') {
-      const argument = staticSpecifier(tokens[i + 2]);
-      if (argument === null || tokens[i + 3]?.value !== ',') continue;
-      const tail = tokens.slice(i + 4, i + 10).map(part => part.value).join('');
-      if (tail.includes('import.meta.url')) found.push(argument);
+      const argument = parenthesizedSpecifier(i + 2);
+      if (!argument || tokens[argument.next]?.value !== ',') continue;
+      const tail = tokens.slice(argument.next + 1, argument.next + 7).map(part => part.value).join('');
+      if (tail.includes('import.meta.url')) found.push(argument.value);
     }
   }
   return [...new Set(found)];
