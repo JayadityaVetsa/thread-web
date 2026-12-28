@@ -984,6 +984,7 @@ check('round 6 layout, merge, input, search, focus, and touch guards are wired',
     'const nodes=[],springs=[],gold=2.399963,expandedId=state.expanded[0];',
     'const useGrid=denseLayout(),gridCols=Math.ceil(Math.sqrt(Math.max(1,state.groups.length+state.notes.length)));',
     'const denseLayout=()=>state.groups.length+state.notes.length>LAYOUT_LARGE_NODES;',
+    'if(!useGrid)forcePlace(nodes,springs);',
     "denseLayout()?'Dense map. Open List for all pages.':'Drag to explore'",
     'const mergeTargets=id=>state.groups.filter(g=>g.id!==id&&g.id!==\'loose\');',
     "g&&g.id!=='loose'&&mergeTargets(id).length?mini('merge','Merge themes','merge',id):''",
@@ -1009,6 +1010,7 @@ check('round 6 layout, merge, input, search, focus, and touch guards are wired',
   assert.ok(script.includes("if(e.key!=='Enter'||e.isComposing)return;"), 'My maps ignores composing Enter');
   assert.ok((script.match(/const token=dialogToken,wasOpen=dialog.open;/g) || []).length >= 5, 'all async dialog actions capture a token');
   assert.ok((script.match(/if\(g\.id!==expandedId\)continue;/g) || []).length === 2, 'layout renders only one expanded branch');
+  assert.ok((script.match(/if\(useGrid\)continue;/g) || []).length === 2, 'dense grid skips expanded-branch collision and children');
   const undoAt = script.indexOf(" case 'undo':if(previous){");
   const undoClearAt = script.indexOf('linkOrigin=\'\';', undoAt);
   assert.ok(undoAt > 0 && undoClearAt > undoAt, 'undo clears link origin');

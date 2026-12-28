@@ -552,9 +552,10 @@ function place(){
    const na=nodeById.get(a),nb=nodeById.get(b);
    springs.push({a:na,b:nb,rest:na.kind==='theme'&&nb.kind==='theme'?285:240});
  }
- forcePlace(nodes,springs);
+ if(!useGrid)forcePlace(nodes,springs);
  for(const g of state.groups){
    if(g.id!==expandedId)continue;
+   if(useGrid)continue;
    const gp=nodeById.get(g.id),visible=g.ids.slice(0,MAX_EXPANDED_CHILDREN),extra=g.ids.length-visible.length,cols=visible.length>7?2:1,rows=Math.ceil(visible.length/cols)+(extra>0?1:0);
    const box={x:gp.x,y:gp.y+52+rows*46,w:cols*272,h:rows*92+64};
    for(let pass=0;pass<24;pass++){
@@ -574,6 +575,7 @@ function place(){
  layout=nodes;
  for(const g of state.groups){
    if(g.id!==expandedId)continue;
+   if(useGrid)continue;
    const gp=nodeById.get(g.id),visible=g.ids.slice(0,MAX_EXPANDED_CHILDREN),extra=g.ids.length-visible.length,cols=visible.length>7?2:1;
    let parent=g.id;
    visible.forEach((id,j)=>{
