@@ -202,7 +202,8 @@ dialog:has(#visits) #go{position:sticky;bottom:0;background:white;padding-block:
  .map .caption h1{-webkit-line-clamp:1}
  .panTip{display:block;position:absolute;left:calc(100% + 12px);bottom:0;white-space:nowrap;color:var(--blue);font-size:12px}
  .map .caption:has(.panTip:not([hidden])){max-width:calc(100% - 145px)}
- .demoActions{display:none}
+ .demoActions{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;max-width:100%}
+ .demoActions button{padding:5px 8px;font-size:12px}
  nav .guide{color:var(--blue)}
  .assurance{margin-top:15px;font-size:12px}
  .art .p2{top:81%}

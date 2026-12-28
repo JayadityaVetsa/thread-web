@@ -5,24 +5,28 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords} from './map-model.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const btn=(op,text,ico='',id='',cls='')=>'<button type="button" class="'+cls+'" data-op="'+op+'" data-id="'+esc(id)+'" title="'+esc(text)+'" aria-label="'+esc(text)+'">'+(ico?icon(ico):'')+(cls.includes('only')?'':'<span>'+esc(text)+'</span>')+'</button>';
 const mini=(op,text,ico,id)=>btn(op,text,ico,id,'only');
 const captureKey='thread.day.capture';
-async function exclusions(){
- if(!ext)return [];
- const r=await chrome.runtime.sendMessage({type:'projects:status'});
- if(!r?.ok)throw Error('Could not check your excluded sites. Reload Thread.');
- return r.value.excludedHosts;
-}
 const key='thread.day.v1',ext=location.protocol==='chrome-extension:';
+async function importSettings(){
+ if(!ext)return {hosts:[],rich:true};
+ const r=await chrome.runtime.sendMessage({type:'projects:status'});
+ if(!r?.ok||!Array.isArray(r.value?.excludedHosts)||typeof r.value.richCapture!=='boolean'){
+   throw Error('Could not check your privacy settings. Reload Thread and try again.');
+ }
+ return {hosts:r.value.excludedHosts,rich:r.value.richCapture};
+}
 const fmt=time=>new Date(time).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
 const clock=time=>new Date(time).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
 const limit=(n,a,b)=>Math.min(Math.max(n,a),b);
 let captured=false;
 let state,byId=new Map(),previous,view='map',focus='',pending,worker,noticeTimer,linkFrom='',zoom=1,x=0,y=0,drag,layout=[],review,loading=false;
+let dialogToken=0,runSeq=0,activeRun=null,saveNoticeSeq=0,resizeFrame=0,bootRecovery=null;
 const group=id=>state.groups.find(g=>g.id===id);
 const node=id=>group(id)||state.notes.find(n=>n.id===id)||byId.get(id);
 const name=id=>node(id)?.titleOverride|| (byId.has(id)?label(node(id)):node(id)?.title) || 'Untitled';
@@ -35,14 +39,17 @@ const eventUsable=e=>!!e&&!e.failed&&!!e.reopenUrl;
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
 function modal(heading,body){
+ dialogToken++;
  dialog.innerHTML=frame(heading,body);
  if(!dialog.open)dialog.showModal();
  dialog.querySelector('input:not([type=checkbox]),textarea')?.focus();
 }
-function toast(text,undo=false){
+function toast(text,undo=false,ms=0){
  clearTimeout(noticeTimer);
  $('#toast').innerHTML=esc(text)+(undo?btn('undo','Undo','back'):'');
- $('#toast').hidden=false;noticeTimer=setTimeout(()=>$('#toast').hidden=true,5000);
+ if(undo){const button=$('#toast [data-op=undo]');if(button){button.setAttribute('aria-keyshortcuts','Control+Z');button.title='Undo (Ctrl+Z)'}}
+ $('#toast').hidden=false;
+ noticeTimer=setTimeout(()=>$('#toast').hidden=true,ms||(undo?10000:5000));
 }
 // The active map is shared across tabs. Keep draft text available for copying
 // when a second tab saves, but never let this tab replace a newer snapshot.
@@ -50,7 +57,7 @@ let stored=null,revision=null,stale=false,clearing=false;
 const writer=crypto.randomUUID();
 function outdated(){
  if(stale)return;
- stale=true;
+ stale=true;dialogToken++;cancelAnalysis();
  const reloadActions=()=> (state?btn('backup','Download my map','download'):'')+btn('refresh','Reload latest map','back','','primary');
  if(!dialog.open||!dialog.querySelector('textarea,input[type=text],input:not([type])')){
    dialog.innerHTML='<div class="heading"><h2 id="dialogTitle">Thread changed in another tab</h2></div><p role="alert">'+
@@ -85,12 +92,12 @@ function save(){
        const expected=revision,nextRevision=crypto.randomUUID();
        let response;
        try{response=await chrome.runtime.sendMessage({type:'day:save',map:{...snapshot,writer,revision:nextRevision},expected});}
-       catch{toast('Storage unavailable. Download a copy before leaving.');return false}
+       catch{toast('Storage unavailable. Download a copy before leaving.',false,10000);return false}
        if(response?.ok){revision=nextRevision;return true;}
        const error=response?.error||'Could not save your map.';
        if(/changed in another tab/i.test(error)){outdated();return false}
-       if(/invalid map/i.test(error)){toast('Could not save this map: '+error+' Download a copy before leaving.');return false}
-       toast('Could not save to browser storage. Download a copy before leaving.');return false;
+       if(/invalid map/i.test(error)){toast('Could not save this map: '+error+' Download a copy before leaving.',false,10000);return false}
+       toast('Could not save to browser storage. Download a copy before leaving.',false,10000);return false;
      };
      saveChain=saveChain.then(task,task).catch(()=>false);
    }else{
@@ -100,20 +107,47 @@ function save(){
    }
    return true;
  }
- catch{toast('Browser storage full. Download a copy before leaving.');return false}
+ catch{toast('Browser storage full. Download a copy before leaving.',false,10000);return false}
 }
 function change(fn,msg){
- previous=structuredClone(state);fn();const ok=save();draw();
- if(ok&&msg)toast(msg,true);
+ previous=structuredClone(state);fn();
+ const seq=++saveNoticeSeq,ok=save();draw();
+ if(ok&&msg){
+   if(ext&&!state.demo){
+     // Show the confirmation only after the background worker confirms the write.
+     saveChain.then(saved=>{if(saved&&seq===saveNoticeSeq&&!stale&&state&&!state.demo)toast(msg,true)});
+   }else toast(msg,true);
+ }
+}
+function cancelAnalysis(){
+ if(activeRun)activeRun.cancel();
 }
 function run(events,{pair,pasted=false,phrase}={}){
  if(loading)return Promise.reject(Error('Still analyzing this day.'));
  loading=true;
+ const token=++runSeq;
  worker??=new Worker(new URL('./analysis.mjs',import.meta.url),{type:'module'});
+ const current=worker;
  return new Promise((resolve,reject)=>{
-   worker.onmessage=({data})=>{loading=false;data.error?reject(Error(data.error)):resolve(data.result)};
-   worker.onerror=()=>{loading=false;worker.terminate();worker=null;reject(Error('Could not start local analysis. Reload and try again.'))};
-   worker.postMessage({events,pair,pasted,phrase});
+   const job={token,settled:false,cancel(){
+     if(job.settled)return;
+     job.settled=true;if(activeRun===job)activeRun=null;loading=false;
+     if(worker===current){worker.terminate();worker=null;}
+     reject(Object.assign(Error('Analysis canceled.'),{canceled:true}));
+   }};
+   activeRun=job;
+   const finish=(settle,value)=>{
+     if(job.settled||token!==runSeq)return;
+     job.settled=true;if(activeRun===job)activeRun=null;loading=false;
+     settle(value);
+   };
+   current.onmessage=({data})=>finish(data.error?reject:resolve,data.error?Error(data.error):data.result);
+   current.onerror=()=>finish(()=>{
+     if(worker===current){worker.terminate();worker=null;}
+     reject(Error('Could not start local analysis. Reload and try again.'));
+   });
+   try{current.postMessage({events,pair,pasted,phrase});}
+   catch(error){finish(()=>{if(worker===current){worker.terminate();worker=null;}reject(error);});}
  });
 }
 function home(){
@@ -152,11 +186,11 @@ function illustration(){
 function openFile(){
  modal('Open a day','<p>Choose a Thread map or Chrome’s Browser History.json from a Google Takeout export. Your file stays in this browser.</p><p>Review visits before saving. '+(ext?'Saving replaces the current extension map.':'Your previous map stays in My maps.')+'</p>'+btn('file','Choose JSON file','upload','','primary'));
 }
-function preview(data,hosts=[],native=false,all=false,pasted=false,target=''){
- const checked=readDay(data,hosts,native),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
+function preview(data,hosts=[],native=false,all=false,pasted=false,target='',rich=true,warning=''){
+ const checked=readDay(data,hosts,native,rich),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
  const backup=data.format==='thread-map'&&!skipped;
  const failed=new Set(events.filter(e=>!eventUsable(e)).map(e=>e.id));
- pending={events,skipped,excluded:new Set(backup?[]:failed),failed,native,pasted,target,backup:backup?data:null};
+ pending={events,skipped,excluded:new Set(backup?[]:failed),failed,native,pasted,target,backup:backup?data:null,rich};
  if(backup)all=true;
  const dates=events.map(e=>dayKey(e.time));
  const first=all?dates[0]:dates.at(-1);
@@ -174,10 +208,13 @@ function preview(data,hosts=[],native=false,all=false,pasted=false,target=''){
  const datesUI=pasted?'':'<div class="dates"><label>From<input id="start" type="date" value="'+first+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label><label>Through<input id="end" type="date" value="'+dates.at(-1)+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label></div>';
  const controls=events.length<6?'':'<label>Find a site or title<input id="visitFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter the list without changing selection"></label>'+
    '<div class="row reviewTools"><small id="shown" role="status"></small>'+btn('includeShown','Check shown')+btn('excludeShown','Uncheck shown')+'</div>';
- modal(pasted?'Review links':'Review visits','<p>'+(skipped?skipped+' skipped by the privacy filter. ':'')+
+ modal(pasted?'Review links':'Review visits',(warning?'<p role="alert">'+esc(warning)+'</p>':'')+
+   '<p>'+(skipped?skipped+' skipped by the privacy filter. ':'')+
    (failed.size?countText(failed.size,'blocked page')+(backup?' kept in backup. ':' unchecked. '):'')+
    (duplicates.size?countText(duplicates.size,'duplicate')+' unchecked. ':'')+'Only checked pages will be saved. '+
+   (ext&&!rich?'Searches and pages with extra URL details are skipped because rich capture is off. ':'')+
    (backup?'Select every visit to restore notes, next steps and layout. ':data.format==='thread-map'?'Filtered backups restore visits only. ':'')+
+   (data.format==='thread-map'?'Backups keep their saved searches and notes. ':'')+
    (ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p>'+
    (pasted&&!target?'<label>Map name (optional)<input id="newMapName" maxlength="100" autocomplete="off" placeholder="e.g. Winter camping trip"></label>':'')+
    datesUI+controls+'<div id="visits"></div><div id="go"></div>');
@@ -214,12 +251,13 @@ function updateCount(){
  const count=usable.filter(e=>!pending.excluded.has(e.id)).length;
  $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+countText(count,pending.pasted?'link':'visit'),'map','','primary'):'Select at least one page and up to 2,000.';
 }
-const mapName=m=>m.name||(m.demo?'Sample day':m.groups.find(g=>g.id!=='loose')?.title||'Reading list');
-async function switchMap(next){
- if(!current())return;
+const mapName=mapDisplayName;
+async function switchMap(next,guard=()=>true){
+ if(!current()||!guard())return false;
  if(!ext&&state){
    state.uid??=crypto.randomUUID();
    await archive({...state,updated:Date.now()});
+   if(!current()||!guard())return false;
  }
  const last=state;state=next;
  if(!save()){state=last;throw Error('This map is too large to save. Select fewer visits.')}
@@ -228,6 +266,7 @@ async function switchMap(next){
  dialog.close();main.scrollTop=0;
  $('#toast').hidden=true;
  draw(true);
+ return true;
 }
 async function showLibrary(){
  const maps=(await library()).filter(m=>m.uid!==state?.uid);
@@ -256,10 +295,19 @@ async function showLibrary(){
  render();
 }
 async function start(events,demo=false){
+ const jobPending=pending;
  modal('Mapping your day','<p role="status">Connecting '+events.length+' visits on this device…</p>');
- const restore=!demo&&pending?.backup&&events.length===pending.events.length;
+ const myDialog=dialogToken;
+ const restore=!demo&&jobPending?.backup&&events.length===jobPending.events.length;
  const eligible=events.filter(eventUsable);
- const result=restore?restoreMap(pending.backup,events):await run(eligible,{pasted:!!pending?.pasted});
+ let result;
+ try{
+   result=restore?restoreMap(jobPending.backup,events):await run(eligible,{pasted:!!jobPending?.pasted});
+ }catch(err){
+   if(err?.canceled)return;
+   throw err;
+ }
+ if(!dialog.open||dialogToken!==myDialog||pending!==jobPending)return;
  // Choose the initial layout once. Adding a note, accepting or dismissing
  // a link must not reshuffle the reader's mental map.
  if(!restore){
@@ -277,10 +325,10 @@ async function start(events,demo=false){
    result.groups[0].title='Reading list';
    result.expanded=result.groups[0].ids.length<=AUTO_EXPAND_LIMIT?['loose']:[];
  }
- if(!dialog.open)return;
- captured=!!pending?.native&&!demo;
+ captured=!!jobPending?.native&&!demo;
  // A demo is saved in localStorage. Leave any saved extension map in place.
- await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:pending?.name||'',pasted:!!pending?.pasted,...result,sources:captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[],demo});
+ await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:jobPending?.name||'',pasted:!!jobPending?.pasted,...result,sources:captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[],demo},
+   ()=>dialog.open&&dialogToken===myDialog&&pending===jobPending);
 }
 const openSteps=m=>(m?.steps??[]).filter(s=>!s.done);
 const initialView=()=>openSteps(state).length?'resume':'map';
@@ -593,18 +641,18 @@ function details(id,move=true){
    (recap.found?.length?'<h3>What you found</h3><ul class="found">'+recap.found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
    (recap.question?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(recap.question)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
    (recap.shift?'<p class="shift">'+esc(recap.shift)+'</p>':'')+
-   (recap.connections?.length?'<h3>Links to other work</h3>'+recap.connections.map(c=>'<p class="connection">'+esc(c.text)+'</p>').join(''):'')+
+   (recap.connections?.length?'<h3>Links to other work</h3>'+recap.connections.map(c=>'<p class="connection">'+esc(typeof c==='string'?c:c?.text??'')+'</p>').join(''):'')+
    '</section>':'';
  const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
- const sectionCount=g?.sections?.filter(s=>s.ids.length).length??0;
+ const sectionCount=g?.sections?.filter(s=>s.ids?.length).length??0;
  const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
-   g.sections.filter(s=>s.ids.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
+   g.sections.filter(s=>s.ids?.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
  '<div class="row">'+(g||!e||eventUsable(e)?btn('step','Next step','resume',id,'stepBtn'):'')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
  (e?'<div class="row">'+(owner?btn('move','Move to theme','layers',id):'')+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
- (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+
+ (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources??[])+(g.facts??[]).map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join(''):'')+
  recapHTML+questionHTML+sectionsHTML+
  (g?.reason?'<p class="why"><span class="eyebrow">WHY THIS GROUP</span><br>'+esc(g.reason)+'</p>':'')+links+
  (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(id=>item(id)).join('')+'</section>':'');
@@ -667,18 +715,28 @@ function saveText(id){
 async function merge(a,b){
  if(!group(a)||!group(b)||a===b)return;
  modal('Comparing themes','<p role="status">Checking sources on this device…</p>');
- const m=await run(state.events,{pair:[group(a),group(b)].map(g=>({...g,title:title(g)}))});
- if(!dialog.open)return;
+ const myDialog=dialogToken;
+ let m;
+ try{
+   m=await run(state.events,{pair:[group(a),group(b)].map(g=>({...g,title:title(g)}))});
+ }catch(err){
+   if(err?.canceled)return;
+   throw err;
+ }
+ if(!dialog.open||dialogToken!==myDialog||!group(a)||!group(b))return;
  review={a,b,m};
- modal('Review merge','<label>Suggested name<input id="mergeName" maxlength="130" value="'+esc(m.title)+'"></label><label>Suggested goal<textarea id="goal" maxlength="500">'+esc(m.goal)+'</textarea></label>'+citations(m.ids)+m.facts.map(f=>'<section><p>'+esc(f.text)+'</p>'+citations(f.ids)+'</section>').join('')+(!m.facts.length?'<p>No strong shared terms or conflicting measurements found.</p>':'')+btn('confirm','Merge themes','merge','','primary'));
+ modal('Review merge','<label>Suggested name<input id="mergeName" maxlength="130" value="'+esc(m.title)+'"></label><label>Suggested goal<textarea id="goal" maxlength="500">'+esc(m.goal)+'</textarea></label>'+citations(m.ids)+(m.facts??[]).map(f=>'<section><p>'+esc(f.text)+'</p>'+citations(f.ids)+'</section>').join('')+(!(m.facts??[]).length?'<p>No strong shared terms or conflicting measurements found.</p>':'')+btn('confirm','Merge themes','merge','','primary'));
 }
 function confirm(){
+ if(!review)return;
  const {a,b,m}=review,goal=$('#goal').value.trim(),titleOverride=$('#mergeName').value.trim();
  if(!titleOverride||!goal)return;
  dialog.close();focus=a;
  change(()=>{
    const left=group(a),right=group(b);
-   Object.assign(left,{titleOverride,goal,sources:m.ids,facts:m.facts,ids:[...left.ids,...right.ids].sort((a,b)=>byId.get(a).time-byId.get(b).time)});
+   if(!left||!right)return;
+   Object.assign(left,mergeThemeRecords(left,right,{titleOverride,goal,review:m}));
+   left.ids.sort((x,y)=>(byId.get(x)?.time??0)-(byId.get(y)?.time??0));
    state.groups=state.groups.filter(g=>g.id!==b);
    const mapped=id=>id===b?a:id;
    for(const s of state.steps??[])s.target=mapped(s.target);
@@ -705,7 +763,7 @@ function findInMap(m,q,limit){
  for(const n of [...m.groups,...m.notes,...m.events]){
    if(hits.size>=limit)break;
    const extra=n.recap?[n.recap.goal,n.recap.statusText,n.recap.question,n.nextQuestion?.text,...(n.sections??[]).map(s=>s.title)].filter(Boolean):[n.nextQuestion?.text];
-   match(n.id,n.titleOverride||(n.reopenUrl?label(n):n.title),n.reopenUrl,n.description,n.goal,extra.join(' '));
+   match(n.id,searchTitle(n,label),n.pageTitle,n.reopenUrl,n.description,n.goal,extra.join(' '));
  }
  return [...hits.values()].slice(0,limit);
 }
@@ -742,9 +800,37 @@ function downloadBackup(kind='backup'){
  a.href=URL.createObjectURL(new Blob([JSON.stringify(kind==='backup'?backup:{events:backup.events})],{type:'application/json'}));
  a.download=kind==='backup'?'thread-map.json':'thread-visits.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);if(!stale)dialog.close();
 }
+function downloadRecovery(){
+ if(!bootRecovery||bootRecovery.raw===undefined||bootRecovery.raw===null)return;
+ const a=document.createElement('a');
+ const body=typeof bootRecovery.raw==='string'?bootRecovery.raw:JSON.stringify(bootRecovery.raw,null,2);
+ a.href=URL.createObjectURL(new Blob([body],{type:'application/json'}));
+ a.download='thread-saved-map-copy.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+ if(dialog.open)dialog.close();
+}
+async function resetBrokenMap(){
+ const recovery=bootRecovery;
+ dialog.close();
+ if(recovery?.source==='extension'&&ext){
+   clearing=true;
+   try{await chrome.storage.local.remove(captureKey)}finally{clearing=false}
+   revision=null;
+ }else{
+   try{localStorage.removeItem(key)}catch{}
+ }
+ bootRecovery=null;stored=null;captured=false;state=null;byId.clear();redrawEdges.clear();layout=[];
+ previous=null;focus=linkFrom='';panel.hidden=true;panel.innerHTML='';pending=null;review=null;dialog.innerHTML='';
+ main.className='';$('#toast').hidden=true;home();
+}
 async function act(op,id,targetId){
  if(op==='refresh'){location.reload();return}
  if(op==='retryBoot'){location.reload();return}
+ if(op==='downloadBroken'){downloadRecovery();return}
+ if(op==='askResetBroken'){
+   modal('Start fresh?','<p>This removes the saved map that could not be opened. Downloaded copies and captured visits stay separate.</p><div class="row">'+btn('resetBroken','Start fresh','trash','','primary')+'</div>');
+   return;
+ }
+ if(op==='resetBroken'){await resetBrokenMap();return}
  if(stale){if(op==='backup'&&state)downloadBackup('backup');return}
  if(loading){if(op==='close')dialog.close();return}
  switch(op){
@@ -773,10 +859,12 @@ async function act(op,id,targetId){
    break;
  case 'locate':{
    const owner=state.groups.find(g=>g.ids.includes(id));
+   const hidden=!!owner&&owner.ids.indexOf(id)>=MAX_EXPANDED_CHILDREN;
    if(owner)state.expanded=[owner.id];
    view='map';focus=linkFrom='';draw(true);
    const point=layout.find(n=>n.id===id);
    if(point){x=main.clientWidth/2-point.x*zoom;y=main.clientHeight/2-point.y*zoom;transform()}
+   if(hidden)toast('Showing the first '+MAX_EXPANDED_CHILDREN+' pages on the map. Open List to see all.');
    details(id);break;
  }
  case 'library':await showLibrary();break;
@@ -788,9 +876,12 @@ async function act(op,id,targetId){
    modal(op==='append'?'Add to '+name(id):'Paste links','<p>One HTTPS address per line. Add a title after each link for better grouping. Thread won’t visit the pages.</p><label>Links<textarea id="paste" spellcheck="false" autocomplete="off" placeholder="https://example.org/guide A trail guide&#10;https://example.org/maps Hiking maps"></textarea></label>'+btn('reviewLinks','Review links','arrow',id,'primary'));
    break;
  case 'reviewLinks':{
-   const input=$('#paste');
-   try{preview(linksFromText(input.value),[],false,true,true,id)}
-   catch(error){input.setCustomValidity(error.message);input.reportValidity()}
+   const input=$('#paste'),token=dialogToken;
+   try{
+     const policy=await importSettings();
+     if(!input.isConnected||dialogToken!==token)return;
+     preview(linksFromText(input.value),policy.hosts,false,true,true,id,policy.rich);
+   }catch(error){if(input.isConnected&&typeof error?.message==='string'){input.setCustomValidity(error.message);input.reportValidity()}}
    break;
  }
  case 'includeShown':case 'excludeShown':
@@ -826,7 +917,7 @@ async function act(op,id,targetId){
  case 'recall':{
    const old=await recall(id);
    if(!old)throw Error('This saved map is no longer available.');
-   await switchMap(old);break;
+   await switchMap(normalizeStoredMap(old));break;
  }
  case 'nameMap':modal('Name this map','<label>Map name<input id="mapName" maxlength="100" value="'+esc(mapName(state))+'"></label>'+btn('saveName','Save name','edit','','primary'));break;
  case 'saveName':{
@@ -842,7 +933,7 @@ async function act(op,id,targetId){
  case 'file':$('#file').click();break;
  case 'history':{
    const today=dayKey(Date.now());
-   modal('Import Chrome history','<p>Chrome asks for read and change access. Thread only reads visits for these dates, then gives up access. You can review the filtered visits before saving.</p><div class="dates"><label>From<input type="date" id="histFrom" value="'+today+'" max="'+today+'"></label><label>Through<input type="date" id="histTo" value="'+today+'" max="'+today+'"></label></div>'+btn('readHistory','Read selected days','clock','','primary'));
+   modal('Import Chrome history','<p>Chrome asks for read and change access. Thread only reads visits for these dates, then tries to remove access. You can review the filtered visits before saving.</p><div class="dates"><label>From<input type="date" id="histFrom" value="'+today+'" max="'+today+'"></label><label>Through<input type="date" id="histTo" value="'+today+'" max="'+today+'"></label></div>'+btn('readHistory','Read selected days','clock','','primary'));
    break;
  }
  case 'readHistory':{
@@ -850,12 +941,18 @@ async function act(op,id,targetId){
    end.setDate(end.getDate()+1);
    const request=chromeVisits(chrome,start.getTime(),end.getTime());
    modal('Reading visits','<p role="status">Waiting for Chrome. Nothing has been saved.</p>');
-   const rows=await request;if(dialog.open)preview(rows,await exclusions(),false,true);break;
+   const token=dialogToken,{rows,warning}=await request;
+   if(!dialog.open||dialogToken!==token){if(warning)toast(warning,false,10000);return;}
+   const policy=await importSettings();
+   if(!dialog.open||dialogToken!==token)return;
+   preview(rows,policy.hosts,false,true,false,'',policy.rich,warning);break;
  }
  case 'captured':{
    const r=await chrome.runtime.sendMessage({type:'projects:snapshot'});
    if(!r?.ok)throw Error('Could not read saved visits.');
-   preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true);break;
+   const rich=r.value.settings?.richCapture;
+   if(typeof rich!=='boolean'||!Array.isArray(r.value.excludedHosts))throw Error('Could not check your privacy settings. Reload Thread and try again.');
+   preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true,false,false,'',rich);break;
  }
  case 'projects':location.href=chrome.runtime.getURL('apps/web/projects.html');break;
  case 'tour':case 'sample':
@@ -937,12 +1034,14 @@ async function act(op,id,targetId){
  }
 }
 function fail(err,{title='Something went wrong',openFile=false}={}){
+ if(loading)cancelAnalysis();
  loading=false;
  modal(title,'<p>'+esc(err?.message||'Please try again.')+'</p><div class="row">'+(openFile?btn('open','Try another file','upload','','primary'):'')+btn('close','Close','','',openFile?'':'primary')+'</div>');
 }
 dialog.addEventListener('cancel',e=>{if(stale)e.preventDefault()});
 dialog.addEventListener('close',()=>{
  if(stale){location.reload();return}
+ if(activeRun)cancelAnalysis();
  if(!dialog.open){pending=null;review=null;dialog.replaceChildren()}
 });
 window.addEventListener('storage',e=>{
@@ -958,6 +1057,7 @@ document.addEventListener('click',e=>{
  const useLink=e.shiftKey&&!linkFrom&&!!b.dataset.node;
  const op=useLink?'link':b.dataset.op;
  act(op,b.dataset.id,b.dataset.target).catch(err=>{
+   if(err?.canceled)return;
    const restore=!!pending?.backup,importing=op==='readHistory'||op==='captured';
    fail(err,{title:op==='analyze'&&restore?'Could not restore this map':importing?'Could not import visits':'Something went wrong',openFile:op==='open'||(op==='analyze'&&restore)});
  });
@@ -978,7 +1078,12 @@ $('#file').onchange=async e=>{
  if(!file)return;
  try{
    if(file.size>64*1024*1024)throw Error('Choose a JSON file under 64 MB.');
-   const data=JSON.parse(await file.text());if(dialog.open)preview(data,await exclusions());
+   const token=dialogToken;
+   const data=JSON.parse(await file.text());
+   if(!dialog.open||dialogToken!==token)return;
+   const policy=await importSettings();
+   if(!dialog.open||dialogToken!==token)return;
+   preview(data,policy.hosts,false,false,false,'',data.format==='thread-map'?true:policy.rich);
  }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err,{title:'Could not open this day',openFile:true})}
 };
 document.addEventListener('keydown',e=>{
@@ -1036,30 +1141,53 @@ main.addEventListener('focusin',e=>{
    x=main.clientWidth/2-p.x*zoom;y=main.clientHeight/2-p.y*zoom;transform();
  }
 });
-window.addEventListener('resize',()=>{if(state&&view==='map')draw(true)});
+window.addEventListener('resize',()=>{
+ if(!state||view!=='map')return;
+ cancelAnimationFrame(resizeFrame);
+ resizeFrame=requestAnimationFrame(()=>{if(state&&view==='map')draw(false)});
+});
 function bootError(err){
  const message=err?.message||'Reload Thread and try again.';
+ const raw=!!(bootRecovery&&bootRecovery.raw!==undefined&&bootRecovery.raw!==null);
  $('#views').innerHTML='';$('#actions').innerHTML='';panel.hidden=true;main.className='';
- main.innerHTML='<section class="welcome bootError"><div class="intro"><div class="eyebrow">THREAD COULD NOT START</div><h1>Something went wrong.</h1><p>'+esc(message)+'</p><div class="row">'+btn('retryBoot','Try again','back','','primary')+(ext?btn('projects','Projects and privacy','layers'):'')+'</div></div></section>';
+ main.innerHTML='<section class="welcome bootError"><div class="intro"><div class="eyebrow">THREAD COULD NOT START</div><h1>Something went wrong.</h1><p>'+esc(message)+'</p><div class="row">'+btn('retryBoot','Try again','back','','primary')+(raw?btn('downloadBroken','Download saved copy','download'):'')+(raw?btn('askResetBroken','Start fresh','trash'):'')+(ext?btn('projects','Projects and privacy','layers'):'')+'</div></div></section>';
 }
 async function boot(){
  try{
+   let rawState;
    if(ext){
-     try{await exclusions()}catch{/* Import checks retry later; the saved map can still open. */}
+     try{await importSettings()}catch{/* Import checks retry later; the saved map can still open. */}
      const data=await chrome.storage.local.get(captureKey);
-     state=data[captureKey];captured=!!state?.sources?.length;revision=state?.revision??null;
+     rawState=data[captureKey];
+     if(rawState!==undefined&&rawState!==null)bootRecovery={source:'extension',raw:rawState};
+     captured=!!rawState?.sources?.length;revision=rawState?.revision??null;
      chrome.storage.onChanged.addListener((changes,area)=>{
        if(area!=='local'||!changes[captureKey])return;
        const map=changes[captureKey].newValue;
        if(!map){if(!clearing&&state&&!state.demo)location.reload()}
-       else if(map.writer!==writer)outdated();
+       else if(state&&!state.demo&&map.writer!==writer)outdated();
      });
    }
    try{stored=localStorage.getItem(key)}catch{stored=null}
-   if(!state&&stored){try{state=JSON.parse(stored)}catch{state=null}}
+   if(!ext&&stored){rawState=stored;bootRecovery={source:'web',raw:stored};}
+   if((rawState===undefined||rawState===null)&&ext&&stored){
+     // Old local demo maps stay readable in the extension when no capture map exists.
+     try{const demo=JSON.parse(stored);if(demo&&typeof demo==='object'){rawState=stored;bootRecovery={source:'web',raw:stored};}}catch{}
+   }
+   if(rawState!==undefined&&rawState!==null){
+     let parsed=rawState;
+     if(typeof rawState==='string'){
+       try{parsed=JSON.parse(rawState)}catch{throw Error('The saved map could not be read.');}
+     }
+     state=normalizeStoredMap(parsed);
+   }else state=undefined;
    if(state){view=initialView();draw(true)}else home();
+   bootRecovery=null;
    if(ext&&location.hash==='#captured')await act('captured').catch(err=>fail(err,{title:'Could not import visits'}));
    else if(location.hash==='#sample')await act('sample').catch(err=>fail(err));
- }catch(err){bootError(err)}
+ }catch(err){
+   state=undefined;byId.clear();
+   bootError(err);
+ }
 }
 boot();

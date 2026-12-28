@@ -4,10 +4,10 @@ export async function chromeVisits(api,startTime,endTime){
  const access={permissions:['history']};
  // Keep the request in the click gesture. Thread does not retain this permission.
  if(!await api.permissions.request(access))throw Error('History access declined. You can still open a JSON file.');
+ let rows=[],warning='';
  try{
    const pages=await api.history.search({text:'',startTime,endTime,maxResults:5001});
    if(pages.length>5000)throw Error('More than 5,000 URLs. Choose a shorter range.');
-   const rows=[];
    // Chrome returns one entry per URL. Look up repeats and clip to local days.
    const queue=pages.filter(p=>p.url?.startsWith('https://'));
    async function read(){
@@ -21,15 +21,20 @@ export async function chromeVisits(api,startTime,endTime){
      }
    }
    await Promise.all(Array.from({length:8},read));
-   return rows.sort((a,b)=>a.time-b.time);
  }finally{
    // A successful read must not fail because cleanup could not remove access.
-   // The permission is optional and can still be removed in Chrome settings.
+   // Check the real permission state so the page can warn when it remains on.
+   let removed;
+   try{removed=await api.permissions.remove(access);}
+   catch(error){console.warn('Thread could not remove history permission.',error);}
+   let remains;
    try{
-     const removed=await api.permissions.remove(access);
-     if(!removed)console.warn('Thread could not remove history permission. Remove it in Chrome extension settings.');
+     remains=typeof api.permissions.contains==='function'?await api.permissions.contains(access):removed!==true;
    }catch(error){
-     console.warn('Thread could not remove history permission.', error);
+     console.warn('Thread could not check history permission.',error);
+     remains=removed!==true;
    }
+   if(remains)warning='Chrome still has history access for Thread. Remove it in Chrome extension settings.';
  }
+ return {rows:rows.sort((a,b)=>a.time-b.time),warning};
 }
