@@ -4,8 +4,8 @@ export const EVENT_LIMIT = 2000;
 export const DEFAULT_DAYS = 90;
 export const MAX_AGE_MS = DEFAULT_DAYS * 86400000;
 const privateHost = /(?:^|\.)(?:accounts?|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|mybank|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin)(?:\.|$)/i;
-const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security)\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
-const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
+const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|groups|sites)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
+const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|messaging|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
 // One of these means the page is about a person's own affairs.
 const personal=/(?:^|[-_])(?:my|your|results?|records?|appointments?|claims?|history|visits?|tests?|confirmation|status|policy|forms?|summary|requests?|refills?|customer|statement|invoice|receipt)(?:[-_]|$)/i;
 // A readable article slug ("knee-pain-running") names a topic. An account screen
@@ -20,8 +20,8 @@ const articleSlug=(segment,least=4)=>{
   const parts=segment.replace(/\.(?:html?|php|aspx?)$/i,'').split(/[-_]/).filter(Boolean);
   return parts.length>=least&&parts.filter(p=>/^[a-z]{2,22}$/i.test(p)).length>=least&&parts.every((p,i)=>p.length<=22&&(i===parts.length-1||!/\d{7,}/.test(p)));
 };
-// Words for signing in, paying and private messages stay blocked everywhere.
-const credential=/(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|sso|oauth2?|token|secret|invite|invitation|callback|checkout|inbox|wallet|password[-_]?reset|reset[-_]?password)(?:[\W_]|$)/i;
+// Credential actions stay blocked everywhere, including documentation contexts.
+const credential=/(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|sso|token|secret|invite|invitation|callback|checkout|inbox|wallet|password[-_]?reset|reset[-_]?password)(?:[\W_]|$)/i;
 // A newspaper section can be called Health. A patient record can't.
 const section=/^(?:health(?:[-_][a-z]+){0,3}|[a-z]+[-_]health|medical[-_][a-z]+|insurance|personal[-_]finance|users?[-_]guide)$/i;
 // AI assistants hold private conversations, not research pages. Use exact
@@ -34,7 +34,8 @@ function isAiAssistantHost(hostname){
 const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|messages|threads)(?:\/|$)/i;
 const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 const docChatTerm=/^(?:chats?|conversations?|messages?|assistant|threads?)(?:[-_].*)?$/i;
-const docPublicTerm=/^(?:chats?|conversations?|messages?|assistant|threads?|settings|users?)(?:[-_].*)?$/i;
+// Public documentation vocabulary, including topics inside hyphenated article slugs.
+const docPublicTerm=/(?:^|[-_])(?:chats?|conversations?|messages?|messaging|assistant|threads?|settings|users?|auth(?:entication)?|oauth2?|accounts?|profiles?)(?=[-_]|$)/i;
 const docSegment=/^(?:docs?|documentation|reference|manual|api-reference)$/i;
 const publicContentSegment=/^(?:wiki|blogs?|articles?|news|stories|story|posts?|magazine|learn|academy|help|library|topics?)(?:[-_].*)?$/i;
 const docFileExtension=/\.(?:x?html?|php|aspx?|md|rst|txt)$/i;
@@ -62,10 +63,18 @@ function privateRouteBlocked(segments,docsHost=false){
     if(!publicContent&&/^(?:bank|console)$/i.test(s))return true;
     if(/^(?:u|members?|people)$/i.test(s)){
       const next=segments[i+1];
-      if(next&&!articleSlug(next,grammar.test(next)?3:5)&&!publicContent)return true;
+      // A profile route needs an explicit public article signal. A long
+      // hyphenated personal name is still a profile, not an article.
+      const publicArticle=!!next&&grammar.test(next)&&articleSlug(next,3);
+      if(next&&!publicArticle&&!publicContent)return true;
     }
   }
   return false;
+}
+// Host-specific profile and private-message routes that are not safe public pages.
+function profileHostPath(name,path){
+  const host=String(name??'').toLowerCase().replace(/^www\./,'');
+  return (host==='linkedin.com'||host.endsWith('.linkedin.com'))&&/^\/(?:in|messaging)(?:\/|$)/i.test(path);
 }
 export function privateAddressPath(path,docContext=false,docsHost=false){
   if(privateRouteBlocked(path.split('/').filter(Boolean),docsHost))return true;
@@ -157,7 +166,7 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
     // A named reference topic ending in "_settings" is distinct from a settings screen.
     const screened=screenedPath(name,path);
-    if (privateHost.test(name) || privateProvider.test(name) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext,docsHost)) || path.length > 230) return null;
+    if (privateHost.test(name) || privateProvider.test(name) || profileHostPath(name,path) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext,docsHost)) || path.length > 230) return null;
     // Path slugs can contain personal identifiers or escaping designed to hide them.
     if (/(?:%2f|%5c|%0[0-9a-f]|%1[0-9a-f]|%7f)/i.test(u.pathname)) return null;
     if (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/.test(path)) return null;
@@ -306,9 +315,10 @@ export function withheldRule(raw,hosts=[]){
     if(excluded(u.href,hosts))return 'excluded';
     const path=decodeURIComponent(u.pathname), docsHost=isDocsHost(u.hostname), docContext=isDocsContext(u.hostname,path);
     const screened=screenedPath(u.hostname,path);
+    if(privateProvider.test(u.hostname))return 'account';
     if(/(?:^|\.)(?:health|healthcare|mychart|patient|healthgrades|mayoclinic|webmd|plannedparenthood)\./i.test(u.hostname+'.')||
       privateAddressPath(screened,docContext,docsHost)&&/health|medical|patient|prescription/i.test(screened))return 'health';
-    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||privateProvider.test(u.hostname)||privateAddressPath(screened,docContext,docsHost))return 'account';
+    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||profileHostPath(u.hostname,path)||privateAddressPath(screened,docContext,docsHost))return 'account';
     return 'address';
   }catch{return null;}
 }
