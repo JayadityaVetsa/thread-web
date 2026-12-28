@@ -1,0 +1,356 @@
+// General topic clustering for visits that are not covered by a search thread,
+// a known rule or a link trail. Direct browsing is grouped by shared specific
+// words, same-site sections, and on-device text similarity. Average linkage
+// keeps two separate subjects from merging through one shared word.
+import {similarity} from './embeddings.mjs';
+import {stem,isAmbiguous,threadText} from './relate.mjs';
+import {casingFrom,titleCase} from './recap.mjs';
+
+const generic = new Set('guide guides review reviews best top price prices list lists example examples tutorial tutorials how what why when where which who whom whose this that these those with from into about over under more most less least very really just only also then than there their they them your yours our ours can could should would will shall may might must have has had been being does did doing done make makes made use uses used using get gets got page pages site sites web online free download official home blog post posts article articles news forum forums thread threads discussion question questions answer answers reddit wikipedia https http html www com org net info help support about contact privacy terms login sign'.split(' '));
+const ignoredHost = new Set(['www','m','mobile','amp','en','www2']);
+const genericSegments = new Set(['r','p','q','a','wiki','w','docs','en','articles','article','questions','question','comments','comment','index','home','pages','page','posts','post','blog','news','guides','guide','support','help','latest','stable','current','main','public','view','watch','search','results']);
+const display = new Map(Object.entries({
+  wifi:'Wi-Fi', dns:'DNS', sqlite:'SQLite', mit:'MIT', gpl:'GPL', cc:'CC', by:'BY', sa:'SA',
+  api:'API', pdf:'PDF', css:'CSS', html:'HTML', sql:'SQL', ip:'IP', tv:'TV', us:'US',
+  diy:'DIY', rss:'RSS', '2fa':'2FA', ios:'iOS', macos:'macOS', github:'GitHub',
+}));
+
+const prepared = text => String(text ?? '').replace(/\bwi[- ]?fi\b/gi, 'WiFi')
+  .replace(/\be[- ]mail\b/gi, 'email').replace(/\be[- ]book\b/gi, 'ebook');
+
+function words(text) {
+  return threadText(prepared(text)).words;
+}
+
+function rawTokens(text) {
+  return (prepared(text).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])
+    .filter(w => !generic.has(w) && !/^\d+(?:gb|tb|mb|kg|lbs?|mm|cm|km|hz|mah|w|kw|mp|k|nd|rd|th|s)?$/.test(w));
+}
+
+function specificity(encode, word) {
+  const w = stem(String(word).toLowerCase());
+  if (isAmbiguous(w)) return 0.35;
+  if (!encode?.rarity) return 1;
+  const r = encode.rarity(w);
+  return Math.min(1.4, Math.max(0.18, (r - 45) / 68));
+}
+
+function build(row, event, encode) {
+  const title = event?.pageTitle || event?.title || row.phrase || '';
+  const description = event?.description || (event?.headings ?? []).join(' ');
+  const segments = [...(row.segments ?? [])];
+  const pathText = segments.join(' ');
+  const host = (row.host ?? '').replace(/^(?:www|m|mobile)\./,'');
+  const hostWords = host.split('.').filter(s => s.length > 2 && !ignoredHost.has(s)).join(' ');
+  const first = segments[0] ?? '';
+  const section = genericSegments.has(first.toLowerCase()) ? (segments[1] ?? first) : first;
+
+  const terms = new Map();
+  const raw = new Map();
+  const specs = new Map();
+  const add = (map, weight) => {
+    for (const [key, word] of map) {
+      const spec = specificity(encode, word);
+      const w = spec * weight;
+      terms.set(key, Math.max(terms.get(key) ?? 0, w));
+      specs.set(key, Math.max(specs.get(key) ?? 0, spec));
+      if (!raw.has(key)) raw.set(key, word);
+    }
+  };
+  add(words(title), 2.2);
+  add(words(description), 0.95);
+  add(words(pathText), 1.0);
+  add(words(hostWords), 0.55);
+
+  const titleTokens = rawTokens(title);
+  const titleBigrams = new Set();
+  for (let i = 1; i < titleTokens.length; i++) {
+    const a = titleTokens[i - 1], b = titleTokens[i];
+    if (a !== b) titleBigrams.add(a + ' ' + b);
+  }
+  const titleSet = new Set(titleTokens.map(stem));
+  const descSet = new Set([...words(description)].map(([k]) => k));
+  const titleWords = words(title);
+  return {
+    id: row.id, row, event, title, description, host, section, segments,
+    terms, raw, specs, titleSet, descSet, titleWords, titleBigrams,
+    titleVector: encode?.(title), fullVector: encode?.([title, description].filter(Boolean).join(' ')),
+    time: row.time ?? 0, day: row.day ?? '',
+  };
+}
+
+// Similarity between two candidate pages, 0..~2.
+function affinity(a, b, encode) {
+  let score = 0;
+  let anchor = false;
+  // Shared specific words. A word that is salient in both titles is strongest.
+  for (const key of a.titleSet) {
+    if (!b.titleSet.has(key)) continue;
+    const wa = a.terms.get(key) ?? 0, wb = b.terms.get(key) ?? 0;
+    if (!wa || !wb) continue;
+    const spec = Math.min(a.specs.get(key) ?? 0, b.specs.get(key) ?? 0);
+    if (spec < 0.3) continue;
+    score += Math.min(wa, wb) * 0.2;
+    if (spec >= 0.55) anchor = true;
+  }
+  for (const key of a.descSet) {
+    if (!b.descSet.has(key) || (a.titleSet.has(key) && b.titleSet.has(key))) continue;
+    const wa = a.terms.get(key) ?? 0, wb = b.terms.get(key) ?? 0;
+    if (!wa || !wb) continue;
+    const spec = Math.min(a.specs.get(key) ?? 0, b.specs.get(key) ?? 0);
+    if (spec < 0.35) continue;
+    score += Math.min(wa, wb) * 0.09;
+    if (spec >= 0.7) anchor = true;
+  }
+  // Shared adjacent words in titles keep names and phrases together.
+  let bigramHits = 0;
+  for (const phrase of a.titleBigrams) {
+    if (!b.titleBigrams.has(phrase)) continue;
+    const parts = phrase.split(' ').map(p => specificity(encode, p));
+    const weight = Math.min(...parts);
+    if (weight < 0.25) continue;
+    score += 0.24 * weight;
+    if (weight >= 0.45) anchor = true;
+    if (++bigramHits >= 2) break;
+  }
+  // Same site section: pages under one section are usually one activity.
+  if (a.host && a.host === b.host) {
+    if (a.section && a.section === b.section) { score += 0.30; anchor = true; }
+    else score += 0.05;
+  } else if (a.host && b.host && (a.host.endsWith('.' + b.host) || b.host.endsWith('.' + a.host))) {
+    score += 0.08;
+  }
+  // Semantic text similarity is a supporting signal, not a verdict.
+  if (encode) {
+    const sim = Math.max(
+      similarity(a.fullVector, b.fullVector),
+      similarity(a.titleVector, b.titleVector) * 0.92,
+    );
+    const support = Math.min(0.28, Math.max(0, sim - 0.18) * (anchor ? 0.52 : 0.1));
+    score += support;
+  }
+  // Visits close in time are more likely one stretch of work.
+  if (a.time && b.time) {
+    const gap = Math.abs(a.time - b.time);
+    if (gap <= 6 * 3600000) score += 0.03;
+    else if (gap <= 24 * 3600000) score += 0.015;
+  }
+  return score;
+}
+
+function clusterName(members, encode) {
+  const texts = members.map(m => m.title);
+  const casing = casingFrom(texts);
+  for (const [k, v] of display) if (!casing.has(k)) casing.set(k, v);
+  // A repeated phrase across titles names the topic best.
+  const bigrams = new Map();
+  for (const m of members) {
+    for (const phrase of m.titleBigrams) {
+      if (!bigrams.has(phrase)) bigrams.set(phrase, new Set());
+      bigrams.get(phrase).add(m.id);
+    }
+  }
+  const rankedBigrams = [...bigrams].filter(([, ids]) => ids.size >= Math.max(2, Math.ceil(members.length * 0.5)))
+    .map(([phrase, ids]) => ({
+      phrase, count: ids.size,
+      weight: phrase.split(' ').reduce((s, p) => s + specificity(encode, p), 0),
+    })).sort((a, b) => b.count - a.count || b.weight - a.weight || a.phrase.localeCompare(b.phrase));
+  if (rankedBigrams.length && rankedBigrams[0].weight >= 0.55) {
+    const [first, second] = rankedBigrams[0].phrase.split(' ');
+    const rawFirst = casing.get(first) ?? first;
+    const rawSecond = casing.get(second) ?? second;
+    return titleCase(rawFirst + ' ' + rawSecond, casing).replace(/\bcom\b/i, '').trim();
+  }
+  // Otherwise use the specific words present in several titles.
+  const stems = new Map();
+  for (const m of members) {
+    for (const [key, word] of m.titleWords) {
+      if (!stems.has(key)) stems.set(key, { word, count: 0, weight: specificity(encode, word) });
+      stems.get(key).count++;
+    }
+  }
+  const need = Math.max(2, Math.ceil(members.length * 0.5));
+  const top = [...stems.values()].filter(s => s.count >= need && s.weight >= 0.3)
+    .sort((a, b) => b.count - a.count || b.weight - a.weight || a.word.localeCompare(b.word));
+  if (top.length) {
+    const phrase = top.slice(0, top[0].count >= members.length ? 2 : 1).map(s => s.word).join(' ');
+    return titleCase(phrase, casing);
+  }
+  // Fall back to the first descriptive title without the site suffix.
+  const first = members.find(m => m.title)?.title ?? 'Related pages';
+  return titleCase(first.split(/\s+[|–—]\s+|:\s+/)[0].slice(0, 60), casing);
+}
+
+export const _internals = { build, affinity, clusterName };
+
+// rows: normalized rows from projects.mjs. known: event map. encode: optional.
+// seeds: arrays of row ids already proven to belong together (for example a
+// direct-only research thread). Seeds start as clusters and can merge further.
+export function clusterTopics(rows, known, encode, seeds = []) {
+  const candidates = [];
+  for (const row of rows) {
+    const event = known.get(row.id);
+    if (!event || event.query || event.failed) continue;
+    const title = event.pageTitle || event.title || '';
+    if (!title || title.length < 3) continue;
+    if (/wikipedia/i.test(row.host ?? '') || /wikipedia/i.test(row.phrase ?? '')) continue;
+    if (/^google search/i.test(title)) continue;
+    candidates.push(build(row, event, encode));
+  }
+  if (candidates.length < 2) return [];
+  const byId = new Map(candidates.map(item => [item.id, item]));
+
+  // Research threads with no search are hints, not proof. Pages in the same
+  // hint get a small boost, but must still share real topic evidence.
+  const seedOf = new Map();
+  for (const seed of seeds) {
+    const ids = seed.filter(id => byId.has(id));
+    if (ids.length < 2) continue;
+    for (const id of ids) seedOf.set(id, new Set(ids));
+  }
+  const linked = (a, b) => {
+    const hint = seedOf.get(a.id)?.has(b.id) ? 0.06 : 0;
+    return affinity(a, b, encode) + hint;
+  };
+  const clusters = candidates.map((item, i) => ({ members: [item], index: i }));
+  const n = clusters.length;
+  if (n < 2) return [];
+
+  const THRESHOLD = 0.38;
+  const RESCUE = 0.28;
+
+  // Initial average affinity between clusters.
+  const avg = new Map();
+  const key = (a, b) => a < b ? a + ':' + b : b + ':' + a;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    avg.set(key(i, j), linked(clusters[i].members[0], clusters[j].members[0]));
+  }
+  let active = clusters.map(c => c.index);
+
+  // Greedy best-first average linkage.
+  while (true) {
+    let best = null, bestScore = THRESHOLD;
+    for (let x = 0; x < active.length; x++) for (let y = x + 1; y < active.length; y++) {
+      const a = active[x], b = active[y];
+      const score = avg.get(key(a, b)) ?? 0;
+      if (score >= bestScore && (!best || score > bestScore + 1e-9)) { best = [a, b]; bestScore = score; }
+    }
+    if (!best) break;
+    const [a, b] = best;
+    const ca = clusters[a], cb = clusters[b];
+    const sizeA = ca.members.length, sizeB = cb.members.length;
+    ca.members = [...ca.members, ...cb.members];
+    active = active.filter(x => x !== b);
+    for (const other of active) {
+      if (other === a) continue;
+      const oldA = avg.get(key(a, other)) ?? 0, oldB = avg.get(key(b, other)) ?? 0;
+      avg.set(key(a, other), (oldA * sizeA + oldB * sizeB) / (sizeA + sizeB));
+    }
+  }
+
+  // Attach a lone visit with clear evidence to the single best cluster.
+  for (const c of active) {
+    if (clusters[c].members.length > 1) continue;
+    const member = clusters[c].members[0];
+    const options = active.filter(o => o !== c && clusters[o].members.length >= 2)
+      .map(o => ({
+        o,
+        score: clusters[o].members.reduce((s, m) => s + linked(member, m), 0) / clusters[o].members.length,
+      })).sort((a, b) => b.score - a.score);
+    if (options.length && options[0].score >= RESCUE && (!options[1] || options[0].score - options[1].score >= 0.05)) {
+      clusters[options[0].o].members.push(member);
+      clusters[c].members = [];
+    }
+  }
+
+  const out = [];
+  for (const c of active) {
+    const members = clusters[c].members;
+    if (members.length < 2) continue;
+    if (members.every(m => !m.row.key)) continue;
+    const ordered = [...members].sort((a, b) => b.time - a.time);
+    const title = clusterName(members, encode);
+    const days = [...new Set(members.map(m => m.day).filter(Boolean))].sort();
+    out.push({
+      id: 'cluster-' + members.slice().sort((a, b) => a.id.localeCompare(b.id))[0].id,
+      title: title || 'Related pages',
+      kind: 'topic',
+      sourceIds: ordered.map(m => m.id),
+      options: [],
+      sections: [],
+      days,
+      lastSeen: Math.max(...members.map(m => m.time)),
+      reason: 'Grouped by recurring terms and topics in saved titles and addresses.',
+      nextQuestion: null,
+    });
+  }
+  return out;
+}
+
+function featuresFor(project, known, encode) {
+  const out = [];
+  for (const id of project.sourceIds ?? []) {
+    const e = known.get(id);
+    if (!e) continue;
+    const url = e.reopenUrl || e.url;
+    if (!url) continue;
+    let host = '', segments = [];
+    try {
+      const u = new URL(url);
+      host = u.hostname;
+      segments = u.pathname.split('/').filter(Boolean).map(s => s.replace(/\.(?:html?|php|aspx?|pdf|md)$/i, '').replace(/[-_+.]/g, ' '));
+    } catch { continue; }
+    out.push(build({ id, host, segments, time: e.time ?? 0, day: '', key: e.url || url, phrase: e.pageTitle || e.title || '' }, e, encode));
+  }
+  return out;
+}
+
+// Merge projects that are two halves of one topic. Only automatic topic,
+// research-without-search and phrase projects take part. Every cross pair
+// must be at least moderately related and the average must be strong.
+export function mergeFragmentProjects(projects, known, encode) {
+  const eligible = p => p && Array.isArray(p.sourceIds) && p.sourceIds.length >= 2 && (
+    p.kind === 'topic' || (p.kind === 'research-memory' && !p.searchCount) ||
+    (p.kind === 'collection' && /^topic-/.test(p.id))
+  );
+  const cache = new Map();
+  const features = p => {
+    if (!cache.has(p)) cache.set(p, featuresFor(p, known, encode));
+    return cache.get(p);
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const list = projects.filter(eligible);
+    let best = null;
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const fa = features(list[i]), fb = features(list[j]);
+      if (!fa.length || !fb.length) continue;
+      let sum = 0, close = 0, count = 0;
+      for (const a of fa) for (const b of fb) {
+        const value = affinity(a, b, encode);
+        sum += value; count++;
+        if (value >= 0.3) close++;
+      }
+      const avg = sum / count;
+      if (avg >= 0.45 && close / count >= 0.4 && (!best || avg > best.avg)) best = { a: list[i], b: list[j], avg };
+    }
+    if (!best) break;
+    const { a, b } = best;
+    const keep = a.sourceIds.length >= b.sourceIds.length ? a : b;
+    const drop = keep === a ? b : a;
+    keep.sourceIds = [...new Set([...keep.sourceIds, ...drop.sourceIds])]
+      .sort((x, y) => (known.get(y)?.time ?? 0) - (known.get(x)?.time ?? 0));
+    keep.days = [...new Set([...(keep.days ?? []), ...(drop.days ?? [])])].sort();
+    keep.lastSeen = Math.max(keep.lastSeen ?? 0, drop.lastSeen ?? 0);
+    keep.researched = Math.max(keep.researched ?? 0, drop.researched ?? 0);
+    if (keep.sections?.length && drop.sections?.length) keep.sections = [...keep.sections, ...drop.sections];
+    const combined = featuresFor(keep, known, encode);
+    const name = clusterName(combined, encode);
+    if (name && name !== 'Related pages') keep.title = name;
+    projects.splice(projects.indexOf(drop), 1);
+    cache.delete(keep); cache.delete(drop);
+    changed = true;
+  }
+  return projects;
+}

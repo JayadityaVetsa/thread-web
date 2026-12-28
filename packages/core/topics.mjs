@@ -95,29 +95,8 @@ export function phraseCandidates(rows) {
     members.forEach(r=>used.add(r.id));
     out.push({id:'topic-'+phrase.replace(' ','-'),title:phrase[0].toUpperCase()+phrase.slice(1),members});
   }
-  // For an unfamiliar subject, look for independent paths that put the same
-  // term in different contexts. One site, a shared prefix or a burst of
-  // clicks is insufficient. Use only still-unassigned, reopenable sources.
-  const subjects=new Map();
-  for(const row of rows){
-    if(used.has(row.id)||!row.key)continue;
-    if(/wikipedia/i.test(row.host)||/wikipedia/i.test(row.phrase))continue;
-    const words=(row.segments.at(-1)??'').toLowerCase().match(/[a-z]+/g)??[];
-    for(const [i,word] of words.entries()){
-      if(calendar.has(word))continue;
-      if(word.length<4||word.length>22||weak.has(word)||/^(?:from|into|that|this|your|have|what|where|when|which|about|must|make|just|part|need|does|will|with|things|everything|tips|ways|using|used|list|resources|complete|explained|today|basic|basics|beginners|beginner|advanced|popular|essential|official|setup|comparison|install|installation|started|quickstart|examples|step|steps|better|most|time|before|after|great|different|works)$/.test(word))continue;
-      if(!subjects.has(word))subjects.set(word,new Map());
-      subjects.get(word).set(row,{first:i===0,other:words.filter(w=>w!==word).join(' ')});
-    }
-  }
-  for(const [word,set] of [...subjects].sort((a,b)=>b[1].size-a[1].size||b[0].length-a[0].length||a[0].localeCompare(b[0],'en'))){
-    const members=[...set.keys()].filter(r=>!used.has(r.id));
-    if(members.length<3||new Set(members.map(r=>r.key)).size<3||
-       new Set(members.map(r=>r.host.replace(/^www\./,''))).size<2||
-       new Set(members.map(r=>set.get(r).first)).size<2||
-       new Set(members.map(r=>set.get(r).other)).size<3)continue;
-    members.forEach(r=>used.add(r.id));
-    out.push({id:'topic-'+word,title:word[0].toUpperCase()+word.slice(1),members});
-  }
+  // One shared word is not a project. A single generic term ("school",
+  // "garden") repeats across unrelated pages. Only repeated phrases survive;
+  // semantic topic clustering handles the rest.
   return out;
 }

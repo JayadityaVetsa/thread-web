@@ -2,6 +2,7 @@
 import {rules,alternatives,phraseCandidates} from './topics.mjs';
 import {inferJourneys} from './journeys.mjs';
 import {inferResearch} from './research.mjs';
+import {clusterTopics,mergeFragmentProjects} from './cluster.mjs';
 const pricing = /\b(pric(?:e|ing)|costco|retailer|configurations?|sale|discount|deal|sku|best buy|specifications?)\b/i;
 const setup = /\b(install(?:ation)?|requirements?|setup|environment|versions?|compatibility|dependencies|simulator)\b/i;
 const attempts = /\b(workaround|fix|patch|release notes|solutions?)\b/i;
@@ -157,6 +158,12 @@ export function inferProjects(events = [], corrections = {}, encode) {
     projects.push(p);
     p.sourceIds.forEach(id=>assigned.add(id));
   }
+  // Direct visits with a clear shared subject become topic projects. Average
+  // linkage keeps separate subjects apart even when they share one word.
+  for(const p of clusterTopics(rows.filter(r=>!assigned.has(r.id)),known,encode)){
+    projects.push(p);
+    p.sourceIds.forEach(id=>assigned.add(id));
+  }
   const candidates=phraseCandidates(rows.filter(r=>!assigned.has(r.id)&&!Object.hasOwn(assignments,r.id)));
   const personal=new Set(Object.values(assignments).flat().filter(id=>typeof id==='string'&&/^(custom|topic|trail)-/.test(id)));
   for(const id of personal)if(!candidates.some(c=>c.id===id))candidates.push({id,title:'Saved research',members:[]});
@@ -173,6 +180,9 @@ export function inferProjects(events = [], corrections = {}, encode) {
   linkTrails(rows.filter(r=>!visitOnly.has(r.id)),projects,assigned,assignments);
   projects.push(...research);
   for(const id of semanticIds)assigned.add(id);
+  // Two halves of one topic (for example two same-site fragments) become one
+  // project only when nearly every page pair is clearly related.
+  mergeFragmentProjects(projects,known,encode);
   // A project someone made stays, even before it has any pages.
   const present=new Set(projects.map(p=>p.id));
   for(const id of new Set([...Object.keys(titles),...Object.keys(points).filter(k=>points[k]?.length)]))if(!present.has(id)&&(id.startsWith('custom-')||points[id]?.length))
