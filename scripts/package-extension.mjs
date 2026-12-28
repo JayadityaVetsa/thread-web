@@ -6,7 +6,7 @@ import { cp, lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, resolveImport, resolveHtmlAsset, isPathInside } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(root, 'dist');
@@ -24,8 +24,7 @@ async function exists(path) {
 }
 
 function inside(parent, child) {
-  const rel = relative(parent, child);
-  return rel !== '' && !rel.startsWith('..') && !rel.startsWith(sep);
+  return resolve(parent) !== resolve(child) && isPathInside(parent, child);
 }
 
 async function collectFiles(dir, base = dir) {

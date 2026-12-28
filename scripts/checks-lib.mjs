@@ -1,7 +1,7 @@
 // Shared static checks for runtime modules and HTML assets.
 // Kept dependency-free so check, package, and release scripts can reuse it.
-import { statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'yield', 'await', 'else', 'do', 'new', 'default',
@@ -36,7 +36,8 @@ function tokenize(source) {
   const tokens = [];
   const parenStack = [];
   const braceStack = [];
-  let i = 0;
+  let i = 0, lineBreak = false;
+  const emit = token => { if (lineBreak) token.newlineBefore = true; lineBreak = false; tokens.push(token); };
   const afterProperty = index => {
     const before = tokens[index - 1];
     return before?.type === 'punct' && (before.value === '.' || before.value === '?.');
@@ -87,12 +88,12 @@ function tokenize(source) {
         control = !afterProperty(tokens.length - 2);
       }
       parenStack.push(control);
-      tokens.push({ type: 'punct', value });
+      emit({ type: 'punct', value });
       return;
     }
     if (value === ')') {
       const controlParen = parenStack.pop() === true;
-      tokens.push({ type: 'punct', value, controlParen });
+      emit({ type: 'punct', value, controlParen });
       return;
     }
     if (value === '{') {
@@ -118,15 +119,15 @@ function tokenize(source) {
       const classIndex = classKeyword();
       if (classIndex >= 0) block = statementStart(classIndex);
       braceStack.push(block);
-      tokens.push({ type: 'punct', value });
+      emit({ type: 'punct', value });
       return;
     }
     if (value === '}') {
       const closesBlock = braceStack.pop() === true;
-      tokens.push({ type: 'punct', value, closesBlock });
+      emit({ type: 'punct', value, closesBlock });
       return;
     }
-    tokens.push({ type: 'punct', value });
+    emit({ type: 'punct', value });
   };
   const scanTemplate = () => {
     i++;
@@ -136,26 +137,26 @@ function tokenize(source) {
       if (char === '\\') { value += source[i + 1] ?? ''; i += 2; continue; }
       if (char === '`') {
         i++;
-        if (!hasSub) tokens.push({ type: 'template', value });
+        if (!hasSub) emit({ type: 'template', value });
         return;
       }
       if (char === '$' && source[i + 1] === '{') {
         hasSub = true;
         i += 2;
-        tokens.push({ type: 'punct', value: '${' });
+        emit({ type: 'punct', value: '${' });
         scan(true);
         continue;
       }
       value += char;
       i++;
     }
-    if (!hasSub) tokens.push({ type: 'template', value });
+    if (!hasSub) emit({ type: 'template', value });
   };
   function scan(stopAtBrace) {
     let braceDepth = 0;
     while (i < source.length) {
       const char = source[i];
-      if (/\s/.test(char)) { i++; continue; }
+      if (/\s/.test(char)) { if (char === '\n' || char === '\r') lineBreak = true; i++; continue; }
       if (char === '/' && source[i + 1] === '/') {
         i += 2;
         while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
@@ -163,7 +164,10 @@ function tokenize(source) {
       }
       if (char === '/' && source[i + 1] === '*') {
         i += 2;
-        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+          if (source[i] === '\n' || source[i] === '\r') lineBreak = true;
+          i++;
+        }
         i += 2;
         continue;
       }
@@ -172,7 +176,7 @@ function tokenize(source) {
       if (char === '}') { if (braceDepth > 0) braceDepth--; pushPunct(char); i++; continue; }
       if (char === '\'' || char === '"') {
         const read = readString(source, i, char);
-        tokens.push({ type: 'string', value: read.value });
+        emit({ type: 'string', value: read.value });
         i = read.end;
         continue;
       }
@@ -190,21 +194,21 @@ function tokenize(source) {
           j++;
         }
         while (j < source.length && /[a-z]/i.test(source[j])) j++;
-        tokens.push({ type: 'regex', value: source.slice(i, j) });
+        emit({ type: 'regex', value: source.slice(i, j) });
         i = j;
         continue;
       }
       if (ID_START.test(char)) {
         let j = i + 1;
         while (j < source.length && ID_PART.test(source[j])) j++;
-        tokens.push({ type: 'id', value: source.slice(i, j) });
+        emit({ type: 'id', value: source.slice(i, j) });
         i = j;
         continue;
       }
       if (/[0-9]/.test(char)) {
         let j = i + 1;
         while (j < source.length && /[0-9A-Za-z._]/.test(source[j])) j++;
-        tokens.push({ type: 'number', value: source.slice(i, j) });
+        emit({ type: 'number', value: source.slice(i, j) });
         i = j;
         continue;
       }
@@ -249,6 +253,16 @@ function scanModuleImports(source) {
       const next = tokens[i + 1];
       if (next?.type === 'string') { add(next.value); continue; }
       if (next?.type === 'punct' && next.value === '(') {
+        // An object or class method may legally be named import(). A method
+        // declaration is followed by its body block, unlike a dynamic call.
+        let depth = 0, closes = -1;
+        for (let j = i + 1; j < tokens.length; j++) {
+          const part = tokens[j];
+          if (part.type !== 'punct') continue;
+          if (part.value === '(') depth++;
+          else if (part.value === ')' && --depth === 0) { closes = j; break; }
+        }
+        if (closes >= 0 && tokens[closes + 1]?.type === 'punct' && tokens[closes + 1].value === '{' && !tokens[closes + 1].newlineBefore) continue;
         const argument = parenthesizedSpecifier(i + 2);
         if (argument) add(argument.value);
         else computed++;
@@ -366,11 +380,20 @@ function cspProblems(csp) {
     return problems;
   }
   const directives = new Map();
-  for (const part of policy.split(';')) {
+  const parts = policy.split(';');
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
     const tokens = part.trim().split(/\s+/).filter(Boolean);
-    if (!tokens.length) continue;
+    if (!tokens.length) {
+      if (index < parts.length - 1) problems.push('content_security_policy contains an empty directive');
+      continue;
+    }
     const name = tokens.shift().toLowerCase();
-    directives.set(name, tokens.map(token => token.toLowerCase()));
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) problems.push(`content_security_policy has an invalid directive name: ${name}`);
+    if (directives.has(name)) problems.push(`content_security_policy repeats directive: ${name}`);
+    const values = tokens.map(token => token.toLowerCase());
+    if (new Set(values).size !== values.length) problems.push(`content_security_policy ${name} repeats a source token`);
+    directives.set(name, values);
   }
   for (const required of ['default-src', 'script-src', 'object-src']) {
     const values = directives.get(required);
@@ -556,33 +579,116 @@ function srcsetAssets(value) {
 }
 
 // Return unique asset URLs from HTML src/href, srcset, inline style, and style
-// blocks. Data URLs, fragments, and query-only values are ignored; remote and
+// blocks. HTML comments and raw script/style text are skipped, unquoted and
+// quoted attributes are parsed, and anchor href values stay navigation links.
+// Data URLs, fragments, and query-only values are ignored; remote and
 // protocol-relative URLs are returned so gates can reject them explicitly.
 export function htmlAssets(source) {
   const found = [];
   const add = value => { const clean = cleanAsset(value); if (clean) found.push(clean); };
-  // Anchor href values are navigation links, not loaded page assets.
-  const markup = String(source ?? '').replace(/<a\b[^>]*>/gi, '');
-  let match;
-  const attrPattern = /\b(?:src|href)\s*=\s*(["'])(.*?)\1/gi;
-  while ((match = attrPattern.exec(markup))) add(match[2]);
-  const srcsetPattern = /\bsrcset\s*=\s*(["'])(.*?)\1/gi;
-  while ((match = srcsetPattern.exec(markup))) {
-    for (const url of srcsetAssets(match[2])) add(url);
-  }
-  const styleAttrPattern = /\bstyle\s*=\s*(["'])([\s\S]*?)\1/gi;
-  while ((match = styleAttrPattern.exec(markup))) {
-    for (const asset of cssAssets(match[2])) add(asset);
-  }
-  const styleBlockPattern = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-  while ((match = styleBlockPattern.exec(markup))) {
-    for (const asset of cssAssets(match[1])) add(asset);
+  const html = String(source ?? '');
+  const lower = html.toLowerCase();
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (lower.startsWith('<![cdata[', lt)) {
+      const end = lower.indexOf(']]>', lt + 9);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const end = html.indexOf('>', lt + 2);
+      i = end < 0 ? html.length : end + 1;
+      continue;
+    }
+    if (html[lt + 1] === '/') {
+      const end = html.indexOf('>', lt + 2);
+      i = end < 0 ? html.length : end + 1;
+      continue;
+    }
+    let j = lt + 1;
+    if (!/[A-Za-z]/.test(html[j] ?? '')) { i = lt + 1; continue; }
+    const nameStart = j;
+    while (j < html.length && /[A-Za-z0-9:-]/.test(html[j])) j++;
+    const tag = html.slice(nameStart, j).toLowerCase();
+    const attributes = [];
+    let selfClosing = false;
+    let closed = false;
+    while (j < html.length) {
+      while (/\s/.test(html[j] ?? '')) j++;
+      if (j >= html.length) break;
+      if (html[j] === '>') { j++; closed = true; break; }
+      if (html[j] === '/' && html[j + 1] === '>') { selfClosing = true; closed = true; j += 2; break; }
+      if (html[j] === '/') { j++; continue; }
+      const attrStart = j;
+      while (j < html.length && !/[\s=/>]/.test(html[j])) j++;
+      if (j === attrStart) { j++; continue; }
+      const attr = html.slice(attrStart, j).toLowerCase();
+      while (/\s/.test(html[j] ?? '')) j++;
+      let value = null;
+      if (html[j] === '=') {
+        j++;
+        while (/\s/.test(html[j] ?? '')) j++;
+        if (html[j] === '"' || html[j] === "'") {
+          const quote = html[j++];
+          const valueStart = j;
+          while (j < html.length && html[j] !== quote) j++;
+          value = html.slice(valueStart, j);
+          if (j < html.length) j++;
+        } else {
+          const valueStart = j;
+          while (j < html.length && !/[\s>]/.test(html[j])) j++;
+          value = html.slice(valueStart, j);
+          if (value.endsWith('/') && html[j] === '>') value = value.slice(0, -1);
+        }
+      }
+      if (value !== null) attributes.push([attr, value]);
+    }
+    for (const [attr, value] of attributes) {
+      if (attr === 'src') add(value);
+      else if (attr === 'href' && tag !== 'a') add(value);
+      else if (attr === 'srcset') for (const url of srcsetAssets(value)) add(url);
+      else if (attr === 'style') for (const asset of cssAssets(value)) add(asset);
+    }
+    if (!selfClosing && closed && (tag === 'script' || tag === 'style' || tag === 'textarea' || tag === 'title')) {
+      const closeStart = lower.indexOf('</' + tag, j);
+      const contentEnd = closeStart < 0 ? html.length : closeStart;
+      if (tag === 'style') for (const asset of cssAssets(html.slice(j, contentEnd))) add(asset);
+      if (closeStart < 0) { i = html.length; continue; }
+      const closeEnd = html.indexOf('>', closeStart + 2 + tag.length);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+    } else {
+      i = j;
+    }
   }
   return [...new Set(found)];
 }
 
 export function isFile(path) {
   try { return statSync(path).isFile(); } catch { return false; }
+}
+
+// True when target is lexically inside parent (or equals it).
+export function isPathInside(parent, target) {
+  const rel = relative(resolve(parent), resolve(target));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel) && !rel.startsWith(sep));
+}
+
+// True when an existing target and parent stay inside each other after realpath
+// resolution, so a symlink cannot escape the repository or package.
+export function isContainedPath(parent, target) {
+  if (!isPathInside(parent, target)) return false;
+  try {
+    const realParent = realpathSync(parent);
+    const realTarget = realpathSync(target);
+    return isPathInside(realParent, realTarget);
+  } catch { return false; }
 }
 
 // Resolve a relative import from a module path.

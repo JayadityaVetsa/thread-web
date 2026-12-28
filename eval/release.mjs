@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset, isPathInside } from '../scripts/checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -119,7 +119,7 @@ async function checkPackage() {
         for (const specifier of relativeImports(source)) {
           assert.equal(isInvalidRelativeImport(specifier), false, `invalid relative import in package: ${file} -> ${specifier}`);
           const target = resolveImport(path, specifier);
-          assert.ok(target.startsWith(out + sep) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
+          assert.ok(isPathInside(out, target) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
         }
         for (const specifier of relativeModuleImports(source)) {
           if (isInvalidRelativeImport(specifier)) continue;
@@ -131,14 +131,14 @@ async function checkPackage() {
         for (const asset of htmlAssets(source)) {
           assert.equal(isRemoteAsset(asset), false, `remote asset in package: ${file} -> ${asset}`);
           const target = resolveHtmlAsset(path, asset, out);
-          assert.ok(target.startsWith(out + sep) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
+          assert.ok(isPathInside(out, target) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
         }
       } else if (ext === '.css') {
         const source = await readFile(path, 'utf8');
         for (const asset of cssAssets(source)) {
           assert.equal(isRemoteAsset(asset), false, `remote asset in package: ${file} -> ${asset}`);
           const target = resolveHtmlAsset(path, asset, out);
-          assert.ok(target.startsWith(out + sep) && isFile(target), `missing CSS asset in package: ${file} -> ${asset}`);
+          assert.ok(isPathInside(out, target) && isFile(target), `missing CSS asset in package: ${file} -> ${asset}`);
         }
       }
     }
@@ -200,6 +200,27 @@ async function checkServer() {
     }, { script: join(fixture, 'scripts', 'serve.mjs'), cwd: fixture });
   } finally {
     await rm(fixture, { recursive: true, force: true });
+  }
+
+  // A symlinked public root or index file that escapes the repository must not
+  // be trusted even if the symlink itself is served through a public name.
+  const rootFixture = await mkdtemp(join(tmpdir(), 'thread-serve-root-'));
+  const outsideRoot = await mkdtemp(join(tmpdir(), 'thread-serve-outside-'));
+  try {
+    await mkdir(join(rootFixture, 'scripts'));
+    await copyFile(join(root, 'scripts', 'serve.mjs'), join(rootFixture, 'scripts', 'serve.mjs'));
+    await writeFile(join(outsideRoot, 'data.json'), '{"secret":"outside"}');
+    await writeFile(join(outsideRoot, 'index.html'), '<!doctype html><title>outside</title>');
+    await symlink(outsideRoot, join(rootFixture, 'models'));
+    await symlink(join(outsideRoot, 'index.html'), join(rootFixture, 'index.html'));
+    await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '' }, async port => {
+      assert.equal((await request(port, '/models/data.json')).status, 403, 'symlinked public root escaping repository rejected');
+      assert.equal((await request(port, '/')).status, 403, 'symlinked index escaping repository rejected');
+      assert.equal((await request(port, '/index.html')).status, 403, 'symlinked index file escaping repository rejected');
+    }, { script: join(rootFixture, 'scripts', 'serve.mjs'), cwd: rootFixture });
+  } finally {
+    await rm(rootFixture, { recursive: true, force: true });
+    await rm(outsideRoot, { recursive: true, force: true });
   }
 
   await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '', PORT: '0' }, async port => {

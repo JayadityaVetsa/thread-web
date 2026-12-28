@@ -3,21 +3,32 @@
 // It serves only runtime files (the home page, apps/, packages/, models/).
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const realRoot = await realpath(root);
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || '127.0.0.1';
 const publicRoots = new Set(['apps', 'packages', 'models']);
 const publicFiles = new Set(['index.html']);
+const insideReal = (parent, file) => !!parent && (file === parent || file.startsWith(parent + sep));
+// Only trust public roots and index files whose real path stays inside the
+// repository and which are not themselves symlinks.
+async function trustedReal(source) {
+  try {
+    if ((await lstat(source)).isSymbolicLink()) return null;
+    const real = await realpath(source);
+    return insideReal(realRoot, real) ? real : null;
+  } catch { return null; }
+}
 const publicReal = new Map();
 for (const name of publicRoots) {
-  try { publicReal.set(name, await realpath(join(root, name))); } catch {}
+  const real = await trustedReal(join(root, name));
+  if (real) publicReal.set(name, real);
 }
-let realIndex = null;
-try { realIndex = await realpath(join(root, 'index.html')); } catch {}
+const realIndex = await trustedReal(join(root, 'index.html'));
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -27,9 +38,6 @@ const types = {
 
 function inside(file) {
   return file === root || file.startsWith(root + sep);
-}
-function insideReal(parent, file) {
-  return !!parent && (file === parent || file.startsWith(parent + sep));
 }
 
 function hostKey(value) {

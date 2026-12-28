@@ -31,6 +31,7 @@ export function groupingInvariantProblems(events, groups) {
   if (!Array.isArray(events)) problems.push('events must be a list');
   if (!Array.isArray(groups)) problems.push('groups must be a list');
   const eventIds = new Set();
+  const usableIds = new Set();
   for (const event of eventList) {
     if (!event || typeof event !== 'object' || typeof event.id !== 'string' || !event.id) {
       problems.push('event needs a string id');
@@ -38,6 +39,9 @@ export function groupingInvariantProblems(events, groups) {
     }
     if (eventIds.has(event.id)) problems.push(`duplicate event id: ${event.id}`);
     eventIds.add(event.id);
+    // Failed backup rows stay in the event list but are intentionally outside
+    // groups, matching analyzeDay and the saved-map contract.
+    if (event.failed !== true) usableIds.add(event.id);
   }
   const groupIds = new Set();
   const owner = new Map();
@@ -60,13 +64,17 @@ export function groupingInvariantProblems(events, groups) {
         problems.push(`dangling event id in group ${label}: ${String(id)}`);
         continue;
       }
+      if (!usableIds.has(id)) {
+        problems.push(`failed event ${id} cannot be owned by group ${label}`);
+        continue;
+      }
       if (seen.has(id)) problems.push(`event ${id} repeated in group ${label}`);
       seen.add(id);
       if (owner.has(id)) problems.push(`event ${id} owned by multiple groups: ${owner.get(id)} and ${label}`);
       else owner.set(id, label);
     }
   }
-  for (const id of eventIds) {
+  for (const id of usableIds) {
     if (!owner.has(id)) problems.push(`event ${id} is not owned by any group`);
   }
   return problems;

@@ -5,7 +5,7 @@ import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, extname, resolve, sep, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset, isPathInside, isContainedPath } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const skip = new Set(['node_modules', '.git', 'models', 'dist', 'audit']);
@@ -122,7 +122,9 @@ for (const file of modules) {
     importsChecked++;
     if (isInvalidRelativeImport(specifier)) { fail('IMPORT', file, `invalid relative import: ${specifier}`); continue; }
     const target = resolveImport(file, specifier);
-    if (!isFile(target)) fail('IMPORT', file, `cannot resolve ${specifier}`);
+    if (!isPathInside(root, target)) fail('IMPORT', file, `resolved path escapes repository: ${specifier}`);
+    else if (!isFile(target)) fail('IMPORT', file, `cannot resolve ${specifier}`);
+    else if (!isContainedPath(root, target)) fail('IMPORT', file, `real path escapes repository: ${specifier}`);
   }
   for (const specifier of relativeModuleImports(source)) {
     if (isInvalidRelativeImport(specifier)) continue;
@@ -146,7 +148,9 @@ for (const file of html) {
     htmlChecked++;
     if (isRemoteAsset(asset)) { fail('HTML', file, `remote asset is not allowed: ${asset}`); continue; }
     const target = resolveHtmlAsset(file, asset, root);
-    if (!isFile(target)) fail('HTML', file, `missing local asset ${asset}`);
+    if (!isPathInside(root, target)) fail('HTML', file, `asset path escapes repository: ${asset}`);
+    else if (!isFile(target)) fail('HTML', file, `missing local asset ${asset}`);
+    else if (!isContainedPath(root, target)) fail('HTML', file, `asset real path escapes repository: ${asset}`);
   }
 }
 for (const file of styles) {
@@ -156,7 +160,9 @@ for (const file of styles) {
     htmlChecked++;
     if (isRemoteAsset(asset)) { fail('CSS', file, `remote asset is not allowed: ${asset}`); continue; }
     const target = resolveHtmlAsset(file, asset, root);
-    if (!isFile(target)) fail('CSS', file, `missing local asset ${asset}`);
+    if (!isPathInside(root, target)) fail('CSS', file, `asset path escapes repository: ${asset}`);
+    else if (!isFile(target)) fail('CSS', file, `missing local asset ${asset}`);
+    else if (!isContainedPath(root, target)) fail('CSS', file, `asset real path escapes repository: ${asset}`);
   }
 }
 for (const file of json) {
