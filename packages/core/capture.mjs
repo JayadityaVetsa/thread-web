@@ -4,8 +4,8 @@ export const EVENT_LIMIT = 2000;
 export const DEFAULT_DAYS = 90;
 export const MAX_AGE_MS = DEFAULT_DAYS * 86400000;
 const privateHost = /(?:^|\.)(?:accounts?|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|mybank|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin)(?:\.|$)/i;
-const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|groups|sites)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
-const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|messaging|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
+const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|analytics|ads|search|mybusiness|voice)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
+const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
 // One of these means the page is about a person's own affairs.
 const personal=/(?:^|[-_])(?:my|your|results?|records?|appointments?|claims?|history|visits?|tests?|confirmation|status|policy|forms?|summary|requests?|refills?|customer|statement|invoice|receipt)(?:[-_]|$)/i;
 // A readable article slug ("knee-pain-running") names a topic. An account screen
@@ -74,7 +74,7 @@ function privateRouteBlocked(segments,docsHost=false){
 // Host-specific profile and private-message routes that are not safe public pages.
 function profileHostPath(name,path){
   const host=String(name??'').toLowerCase().replace(/^www\./,'');
-  return (host==='linkedin.com'||host.endsWith('.linkedin.com'))&&/^\/(?:in|messaging)(?:\/|$)/i.test(path);
+  return (host==='linkedin.com'||host.endsWith('.linkedin.com'))&&/^\/(?:in|messaging|feed|pub)(?:\/|$)/i.test(path);
 }
 export function privateAddressPath(path,docContext=false,docsHost=false){
   if(privateRouteBlocked(path.split('/').filter(Boolean),docsHost))return true;
@@ -316,10 +316,11 @@ export function withheldRule(raw,hosts=[]){
     if(excluded(u.href,hosts))return 'excluded';
     const path=decodeURIComponent(u.pathname), docsHost=isDocsHost(u.hostname), docContext=isDocsContext(u.hostname,path);
     const screened=screenedPath(u.hostname,path);
+    const transactionDoc=/^(www\.)?sqlite\.org$/.test(u.hostname)&&path==='/lang_transaction.html';
     if(privateProvider.test(u.hostname))return 'account';
     if(/(?:^|\.)(?:health|healthcare|mychart|patient|healthgrades|mayoclinic|webmd|plannedparenthood)\./i.test(u.hostname+'.')||
-      privateAddressPath(screened,docContext,docsHost)&&/health|medical|patient|prescription/i.test(screened))return 'health';
-    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||profileHostPath(u.hostname,path)||privateAddressPath(screened,docContext,docsHost))return 'account';
+      !transactionDoc&&privateAddressPath(screened,docContext,docsHost)&&/health|medical|patient|prescription/i.test(screened))return 'health';
+    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||profileHostPath(u.hostname,path)||(!transactionDoc&&privateAddressPath(screened,docContext,docsHost)))return 'account';
     return 'address';
   }catch{return null;}
 }

@@ -168,14 +168,17 @@ async function recordUrl(tabId, url, title, openerTabId) {
     // the safe address in session state, never a private or blocked one.
     const pendingUrl = result.skip === 'interstitial' ? safePendingUrl({ url }, state.settings) : null;
     tabs[tabId] = pendingUrl
-      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: now }
+      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: now,
+        ...(sameTabParentId ? { sameTabParentId } : {}), ...(linkParentId ? { linkParentId } : {}) }
       : { eventId: null, url: null, time: now };
     await saveTabState(tabs);
     return;
   }
   const added = addVisitResult(state.events, result.event, state.settings, now, mapKeptIds(state.map));
   await write({ events: added.events });
-  tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now };
+  tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now,
+    ...(result.event.sameTabParentId ? { sameTabParentId: result.event.sameTabParentId } : {}),
+    ...(result.event.linkParentId ? { linkParentId: result.event.linkParentId } : {}) };
   await saveTabState(tabs);
   if (state.error) await clearCaptureError();
 }
@@ -197,11 +200,15 @@ async function recordTitle(tabId, title, tabUrl) {
     const result = captureVisit({ url: entry.url, title: safeTitle }, state.settings, {
       time: Number.isFinite(entry.time) ? entry.time : now,
       ...(entry.tabId != null ? { tabId: entry.tabId } : {}),
+      ...(entry.sameTabParentId ? { sameTabParentId: entry.sameTabParentId } : {}),
+      ...(entry.linkParentId ? { linkParentId: entry.linkParentId } : {}),
     });
     if (result.event) {
       const added = addVisitResult(state.events, result.event, state.settings, now, mapKeptIds(state.map));
       await write({ events: added.events });
-      tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now };
+      tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now,
+        ...(result.event.sameTabParentId ? { sameTabParentId: result.event.sameTabParentId } : {}),
+        ...(result.event.linkParentId ? { linkParentId: result.event.linkParentId } : {}) };
       await saveTabState(tabs);
       if (state.error) await clearCaptureError();
     } else if (result.skip !== 'interstitial') {
@@ -218,7 +225,9 @@ async function recordTitle(tabId, title, tabUrl) {
     // address pending so a later resolved title can capture it again.
     const pendingUrl = safePendingUrl({ url: entry.reopenUrl || entry.url }, state.settings);
     tabs[tabId] = pendingUrl
-      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: Number.isFinite(entry.time) ? entry.time : now }
+      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: Number.isFinite(entry.time) ? entry.time : now,
+        ...(entry.sameTabParentId ? { sameTabParentId: entry.sameTabParentId } : {}),
+        ...(entry.linkParentId ? { linkParentId: entry.linkParentId } : {}) }
       : { eventId: null, url: null, time: now };
     await saveTabState(tabs);
     if (state.error) await clearCaptureError();

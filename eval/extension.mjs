@@ -106,8 +106,9 @@ for (const url of [
   'https://wallet.google.com/', 'https://security.google.com/settings/security',
   'https://classroom.google.com/c/abc123', 'https://hangouts.google.com/webchat/start',
   'https://script.google.com/home/projects/123', 'https://console.firebase.google.com/project/demo/overview',
-  'https://timeline.google.com/maps/timeline', 'https://groups.google.com/g/team-notes',
-  'https://sites.google.com/view/team',
+  'https://timeline.google.com/maps/timeline', 'https://analytics.google.com/analytics/web/',
+  'https://ads.google.com/aw/campaigns', 'https://search.google.com/search-console/performance',
+  'https://mybusiness.google.com/business/123', 'https://voice.google.com/calls',
 ]) {
   check('google private service blocked in basic mode ' + url, sanitizeProjectUrl(url) === null);
   check('google private service blocked in rich mode ' + url, researchAddress(url) === null && withheldRule(url) === 'account');
@@ -115,6 +116,10 @@ for (const url of [
 check('google root stays safely redacted', sanitizeProjectUrl('https://www.google.com/')?.reopenUrl === null);
 check('public google search still kept in rich mode', researchAddress('https://www.google.com/search?q=sqlite+locks')?.reopenUrl === 'https://www.google.com/search?q=sqlite+locks');
 check('public google support docs still allowed', sanitizeProjectUrl('https://support.google.com/docs/answer/123')?.reopenUrl === 'https://support.google.com/docs/answer/123');
+for (const url of ['https://groups.google.com/g/team-notes', 'https://sites.google.com/view/team', 'https://example.com/blog/messaging-apps']) {
+  check('public groups, sites, and messaging article allowed basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+  check('public groups, sites, and messaging article allowed rich ' + url, researchAddress(url)?.reopenUrl === url);
+}
 for (const url of [
   'https://developer.mozilla.org/en-US/docs/Web/HTTP/Authentication',
   'https://docs.djangoproject.com/en/5.0/topics/auth/',
@@ -137,12 +142,14 @@ for (const url of [
   'https://example.com/u/jane-doe-software-engineer-portfolio',
   'https://example.com/members/john-doe-product-designer-portfolio',
   'https://www.linkedin.com/in/jane-doe', 'https://www.linkedin.com/messaging/',
-  'https://www.linkedin.com/messaging/thread/123',
+  'https://www.linkedin.com/messaging/thread/123', 'https://www.linkedin.com/feed/',
+  'https://www.linkedin.com/pub/jane-doe/1/2/3',
 ]) {
   check('profile or messaging route blocked basic ' + url, sanitizeProjectUrl(url) === null);
   check('profile or messaging route blocked rich ' + url, researchAddress(url) === null);
 }
 check('public how-to profile-style article still allowed', sanitizeProjectUrl('https://example.com/u/how-to-vote')?.reopenUrl === 'https://example.com/u/how-to-vote');
+check('sqlite transaction documentation is allowed and classified clean', sanitizeProjectUrl('https://sqlite.org/lang_transaction.html')?.reopenUrl === 'https://sqlite.org/lang_transaction.html' && !['account', 'health'].includes(withheldRule('https://sqlite.org/lang_transaction.html')));
 
 // AI assistant pages are private in both basic and rich capture.
 for (const url of [
@@ -764,6 +771,16 @@ try {
   listeners.updated[0](22, { title: 'Isolation In SQLite' }, { url: isolationUrl });
   await wait();
   check('page recaptured after late interstitial resolves', local[KEYS.events].some(e => e.reopenUrl === isolationUrl && e.pageTitle === 'Isolation In SQLite') && !session[KEYS.tabs][22]?.pending);
+  const trailA = 'https://sqlite.org/trail-a.html', trailB = 'https://sqlite.org/trail-b.html';
+  listeners.updated[0](25, { url: trailA }, { url: trailA });
+  await wait();
+  const trailParent = local[KEYS.events].find(e => e.reopenUrl === trailA)?.id;
+  listeners.updated[0](25, { url: trailB, title: 'Just a moment...' }, { url: trailB });
+  await wait();
+  listeners.updated[0](25, { title: 'Trail B' }, { url: trailB });
+  await wait();
+  const trailRecaptured = local[KEYS.events].find(e => e.reopenUrl === trailB);
+  check('interstitial recapture keeps same-tab trail parent', !!trailParent && trailRecaptured?.sameTabParentId === trailParent && trailRecaptured?.pageTitle === 'Trail B');
   const privateChallenge = 'https://pay.google.com/gp/w/home';
   listeners.updated[0](23, { url: privateChallenge, title: 'Just a moment...' }, { url: privateChallenge });
   await wait();

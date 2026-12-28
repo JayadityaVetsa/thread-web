@@ -1050,6 +1050,7 @@ check('reopenUrl-only maps merge and label without url fields', () => {
   const review = mergeReview(raw.groups[0], raw.groups[1], rawById, encode);
   assert.ok(review.title);
   assert.doesNotThrow(() => readableAddress({reopenUrl: 'https://docs.python.org/3/', url: undefined, title: 'Docs'}));
+  assert.equal(readableAddress({url: 'https://fastapi.tiangolo.com/', title: 'FastAPI'}), 'FastAPI');
 });
 
 check('untitled URL-only events stay usable in contextualize and pasted lists', () => {
