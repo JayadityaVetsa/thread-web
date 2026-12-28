@@ -375,6 +375,10 @@ export function mergeFragmentProjects(projects, known, encode) {
       }
       keep.recap.connections = other.slice(0, 3);
     }
+    if (keep.recap?.connections?.length) {
+      keep.recap.connections = keep.recap.connections.filter(c =>
+        !(c && typeof c === 'object' && (c.other === keepId || c.other === dropId)));
+    }
     if (!keep.reason && drop.reason) keep.reason = drop.reason;
     if ((!keep.options?.length) && drop.options?.length) keep.options = structuredClone(drop.options);
     // Any connection held by another project now points at the merged record.

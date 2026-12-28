@@ -242,7 +242,7 @@ check('fragment merges keep metadata, sections, next questions and connections',
   const B = {
     id: 'research-b', kind: 'research-memory', title: 'Research B', searchCount: 0, sourceIds: ['b1', 'b2'],
     sections: [{id: 's2', title: 'WAL format', sourceIds: ['b1']}],
-    recap: {goal: null, question: null, connections: [], found: []},
+    recap: {goal: null, question: null, connections: [{kind: 'shared', other: 'research-a', text: 'Points back to A', sourceIds: ['b1']}], found: []},
     nextQuestion: {text: 'Follow up', sourceIds: ['b1']},
   };
   const C = {
