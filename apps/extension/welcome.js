@@ -31,6 +31,8 @@ function notice(text, error = false) {
   const el = $('#message');
   el.textContent = text;
   el.classList.toggle('error', error);
+  el.setAttribute('role', error ? 'alert' : 'status');
+  el.setAttribute('aria-live', error ? 'assertive' : 'polite');
 }
 
 let settingsReady = false;

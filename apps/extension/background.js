@@ -76,8 +76,8 @@ async function ensureSettings() {
 }
 
 async function badge(map) {
-  const pending = mapSummary(map)?.pending.length ?? 0;
   try {
+    const pending = mapSummary(map)?.pending.length ?? 0;
     await chrome.action.setBadgeText({ text: pending ? String(Math.min(99, pending)) : '' });
     await chrome.action.setBadgeBackgroundColor({ color: '#304ede' });
   } catch {}
@@ -277,7 +277,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await noteCaptureError();
         sendResponse({ ok: false, error: STORAGE_ERROR });
       } else {
-        sendResponse({ ok: false, error: error?.message || 'Something went wrong.' });
+        console.warn('Thread request failed:', error?.message || error);
+        sendResponse({ ok: false, error: 'Thread could not complete that request. Reload the extension and try again.' });
       }
     }
   });
@@ -286,7 +287,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 // Keep the action badge current when another page saves a map directly.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[KEYS.map]) badge(changes[KEYS.map].newValue);
+  if (area === 'local' && changes[KEYS.map]) {
+    try { badge(changes[KEYS.map].newValue).catch(() => {}); } catch {}
+  }
 });
 
 // Serialize startup work with capture and settings messages so defaults never

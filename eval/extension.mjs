@@ -3,7 +3,7 @@
 import {
   normalizeSettings, captureVisit, addVisit, addVisitResult, mapKeptIds, redactRichEvents,
   updateTitle, filterExcluded, snapshotEvents, pruneEvents, handleMessage, addExcludedHost,
-  removeExcludedHost, eventsEqual, KEYS, DEFAULT_SETTINGS,
+  removeExcludedHost, eventsEqual, mapSummary, openSteps, validSavedMap, KEYS, DEFAULT_SETTINGS,
 } from '../apps/extension/store.mjs';
 import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
@@ -28,14 +28,19 @@ const popupHtmlText = readFileSync(new URL('../apps/extension/popup.html', impor
 check('onboarding actions wait for settings load', /<button id="start"[^>]*disabled/.test(welcomeHtmlText) && /<button id="sample"[^>]*disabled/.test(welcomeHtmlText) && /id="retry"/.test(welcomeHtmlText) && welcomeScriptText.includes('settingsReady'));
 check('onboarding copy describes permission cleanup truthfully', !/gives the permission back straight away/i.test(welcomeHtmlText) && /tries to remove/i.test(welcomeHtmlText));
 check('privacy copy separates captures from saved maps', projectsHtmlText.includes('Saved maps and backups stay unchanged') && projectsHtmlText.includes('AI assistants') && projectsHtmlText.includes('historyAccess'));
+check('onboarding and privacy copy disclose the visit cap', welcomeHtmlText.includes('2,000 recent visits') && projectsHtmlText.includes('2,000 recent visits'));
+check('popup notice announces actionable errors', /id="notice"[^>]*role="alert"/.test(popupHtmlText) && /aria-live="assertive"/.test(popupHtmlText));
+check('welcome errors use assertive alerts', welcomeScriptText.includes("el.setAttribute('role', error ? 'alert' : 'status')") && welcomeScriptText.includes("el.setAttribute('aria-live', error ? 'assertive' : 'polite')"));
 check('worker serializes startup work and keeps the alarm', backgroundText.includes('async function ensureAlarm') && backgroundText.includes('chrome.alarms.get') && backgroundText.includes('eventsEqual(pruned, state.events)') && !backgroundText.includes('async function badgesRefresh'));
 check('worker records and clears capture errors', backgroundText.includes('async function noteCaptureError') && backgroundText.includes('clearCaptureError') && backgroundText.includes('KEYS.error'));
 check('worker keeps capture errors in session and clears them on success', backgroundText.includes('readCaptureError') && backgroundText.includes('chrome.storage.session') && backgroundText.includes("projects:error:clear") && backgroundText.includes("message?.type === 'projects:settings:set'"));
 check('worker keeps capture errors until maintenance writes', backgroundText.includes('let wrote = false') && backgroundText.includes('if (state.error && wrote) await clearCaptureError()'));
 check('worker creates the cleanup alarm with a callback-compatible call', backgroundText.includes('chrome.alarms.create(ALARM, { periodInMinutes: 360 }, done)'));
 check('worker keeps opener across an initial non-http tab update', backgroundText.includes("!/^https?:\\/\\//i.test(String(url ?? ''))"));
+check('badge calculation is guarded against malformed maps', /async function badge\(map\) \{\s*try \{/.test(backgroundText) && backgroundText.includes('badge(changes[KEYS.map].newValue).catch'));
 check('projects page includes capture warning, clear control, and history cleanup', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('id="clearCaptureError"') && projectsHtmlText.includes('removeHistoryAccess'));
 check('popup exposes a dismiss control for capture errors', popupHtmlText.includes('id="noticeText"') && popupHtmlText.includes('id="clearError"'));
+check('popup keeps dismissal for failed capture toggles', popupScriptText.includes('persistentWarning = !!status.captureError') && popupScriptText.includes("showError(message, persistentWarning || /could not save/i.test(message))"));
 check('popup and projects guard stale loads and replace stale tab hashes', popupScriptText.includes('renderSeq') && projectsScriptText.includes('loadSeq') && popupScriptText.includes('if (existing.url !== target) patch.url = target') && projectsScriptText.includes('if (existing.url !== target) patch.url = target'));
 check('projects copy names search terms, sections, and variants', projectsHtmlText.includes('search terms, sections, and variants') && projectsScriptText.includes('search terms, sections, and variants'));
 check('onboarding search terms checkbox is unchecked by default', /id="rich"/.test(welcomeHtmlText) && !/<input[^>]*id="rich"[^>]*checked/.test(welcomeHtmlText));
@@ -63,6 +68,21 @@ for (const host of ['google.xx', 'google.ss', 'google.com.evil', 'notgoogle.com'
   check('google lookalike host rejected ' + host, !info?.query && !info?.reopenUrl);
 }
 check('google search host allowlist is shared', isGoogleSearchHost('www.google.co.uk') && isGoogleSearchHost('google.com.br') && !isGoogleSearchHost('google.xx'));
+
+// Google private services are blocked on root and inner routes.
+for (const url of [
+  'https://pay.google.com/gp/w/home', 'https://myactivity.google.com/product/youtube',
+  'https://takeout.google.com/takeout/browse', 'https://passwords.google.com/checkup',
+  'https://one.google.com/about/plans', 'https://keep.google.com/', 'https://tasks.google.com/embed/list',
+  'https://meet.google.com/abc-defg-hij', 'https://messages.google.com/web/conversations',
+  'https://wallet.google.com/', 'https://security.google.com/settings/security',
+]) {
+  check('google private service blocked in basic mode ' + url, sanitizeProjectUrl(url) === null);
+  check('google private service blocked in rich mode ' + url, researchAddress(url) === null && withheldRule(url) === 'account');
+}
+check('google root stays safely redacted', sanitizeProjectUrl('https://www.google.com/')?.reopenUrl === null);
+check('public google search still kept in rich mode', researchAddress('https://www.google.com/search?q=sqlite+locks')?.reopenUrl === 'https://www.google.com/search?q=sqlite+locks');
+check('public google support docs still allowed', sanitizeProjectUrl('https://support.google.com/docs/answer/123')?.reopenUrl === 'https://support.google.com/docs/answer/123');
 
 // AI assistant pages are private in both basic and rich capture.
 for (const url of [
@@ -120,6 +140,21 @@ for (const url of [
 ]) {
   check('encoded punctuation and double encoding rejected ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
 }
+for (const url of [
+  'https://docs.python.org/3/library/chat.html', 'https://docs.example.org/guide/chat.html',
+  'https://foo.readthedocs.io/en/latest/chat/guide', 'https://foo.readthedocs.io/en/latest/chat.html',
+  'https://docs.example.org/reference/settings/guide', 'https://docs.example.org/reference/users/guide',
+  'https://example.org/docs/reference/settings/guide', 'https://example.org/docs/reference/users/guide',
+]) {
+  check('public docs page and vocabulary allowed ' + url,
+    sanitizeProjectUrl(url)?.reopenUrl === url && researchAddress(url)?.reopenUrl === url &&
+    !['account', 'health'].includes(withheldRule(url)));
+}
+for (const url of ['https://docs.python.org/3/library/login.html', 'https://docs.example.org/reference/settings/token', 'https://foo.readthedocs.io/en/latest/chat/password-reset']) {
+  check('credential docs paths stay blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
+const readthedocsSection = researchAddress('https://foo.readthedocs.io/en/latest/chat/guide#section');
+check('readthedocs section identity works', readthedocsSection?.exactKind === 'Section' && readthedocsSection?.reopenUrl.endsWith('#section'));
 for (const url of [
   'https://docs.python.org/3/reference/foo_settings', 'https://docs.python.org/3/concepts/my_settings',
   'https://example.org/docs/reference/foo_settings',
@@ -316,6 +351,14 @@ check('addVisit keeps protected old visits', addedKept.eventId === 'cap-fresh' &
 const keptStatus = handleMessage({ type: 'projects:status' }, { events: [oldNamed, oldGroup, oldPlain], settings: { ...base, days: 14 }, map: savedMap });
 check('status includes kept old pages', keptStatus.ok && keptStatus.value.count === 2);
 
+// Malformed stored data must not throw or leak raw errors.
+check('map summary tolerates malformed steps and groups', mapSummary({ groups: [], steps: {} })?.pending.length === 0 && openSteps({ steps: {} }).length === 0);
+check('map summary tolerates null groups', mapSummary({ groups: [null, { title: 'A', ids: ['v0'] }], steps: [null, { body: 'Read', done: false }] })?.pending.length === 1);
+const malformedEvents = handleMessage({ type: 'projects:snapshot' }, { events: [null, { id: 'ok', time: Date.now(), reopenUrl: 'https://sqlite.org/wal.html', url: 'https://sqlite.org/wal.html', pageTitle: 'WAL' }], settings: { ...base, richCapture: true }, map: null }, Date.now());
+check('snapshot tolerates null stored events', malformedEvents.ok && malformedEvents.value.events.length === 1 && malformedEvents.value.events[0].id === 'ok');
+const malformedStatus = handleMessage({ type: 'projects:status' }, { events: [null], settings: base, map: { groups: [], steps: {} } }, Date.now());
+check('status tolerates malformed map and events', malformedStatus.ok && malformedStatus.value.count === 0 && Array.isArray(malformedStatus.value.map?.pending));
+
 // Message contract used by day.mjs.
 const state = { events, settings: { ...base, richCapture: true }, map: null };
 const status = handleMessage({ type: 'projects:status' }, state, 700000);
@@ -438,6 +481,18 @@ const fullRichMap = validSaveMap({
   hidden: ['g0:n0'], expanded: ['g0'], positions: { g0: { x: 1, y: 2 } }, steps: [{ target: 'g0', body: 'Do this', done: false }], name: 'Rich map',
 });
 check('day save accepts all nested research fields', handleMessage({ type: 'day:save', map: fullRichMap, expected: null }, state).ok);
+const detailedEventMap = validSaveMap({
+  events: [{
+    id: 'v0', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html',
+    title: 'WAL', pageTitle: 'WAL', titleOverride: 'WAL notes', description: 'Safe description', query: 'sqlite wal',
+    headings: ['One', 'Two'], activeMs: 1200, switches: 3, exactKind: 'Page', rich: true, captureId: 'cap-1', tabId: 7,
+    linkParentId: 'v1',
+  }, { id: 'v1', time: 700100, url: 'https://sqlite.org/wal2.html', reopenUrl: 'https://sqlite.org/wal2.html', pageTitle: 'WAL 2' }],
+  groups: [{ id: 'g0', title: 'SQLite', ids: ['v0'] }, { id: 'g1', title: 'SQLite 2', ids: ['v1'] }],
+  sources: [['cap-1', 'https://sqlite.org/wal.html'], [null, 'https://sqlite.org/wal.html']],
+  demo: false, pasted: false, uid: 'map-1', updated: 700000, writer: 'writer-1', revision: 'r1',
+});
+check('day save validates detailed event and top-level fields', validSavedMap(detailedEventMap) && handleMessage({ type: 'day:save', map: detailedEventMap, expected: null }, state).ok);
 const collisionCases = {
   'note equals event id': validSaveMap({ notes: [{ id: 'v0', title: 'Note' }] }),
   'group equals event id': validSaveMap({ groups: [{ id: 'v0', title: 'A', ids: ['v0'] }] }),
@@ -478,6 +533,27 @@ const collisionCases = {
   'usable event with leading-space url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: ' https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
   'usable event with uppercase scheme': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'HTTPS://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
   'usable event with newline url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html\n' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'reserved prototype event id': validSaveMap({ events: [{ id: 'constructor', time: 700000, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['constructor'] }] }),
+  'oversized event page title': validSaveMap({ events: [{ ...validSaveMap().events[0], pageTitle: 't'.repeat(601) }] }),
+  'oversized event title': validSaveMap({ events: [{ ...validSaveMap().events[0], title: 't'.repeat(601) }] }),
+  'oversized event description': validSaveMap({ events: [{ ...validSaveMap().events[0], description: 'd'.repeat(301) }] }),
+  'oversized event query': validSaveMap({ events: [{ ...validSaveMap().events[0], query: 'q'.repeat(301) }] }),
+  'too many event headings': validSaveMap({ events: [{ ...validSaveMap().events[0], headings: Array.from({ length: 9 }, () => 'H') }] }),
+  'oversized event heading': validSaveMap({ events: [{ ...validSaveMap().events[0], headings: ['h'.repeat(181)] }] }),
+  'event activeMs out of range': validSaveMap({ events: [{ ...validSaveMap().events[0], activeMs: 86400001 }] }),
+  'event switches negative': validSaveMap({ events: [{ ...validSaveMap().events[0], switches: -1 }] }),
+  'event exactKind too long': validSaveMap({ events: [{ ...validSaveMap().events[0], exactKind: 'k'.repeat(41) }] }),
+  'event rich not boolean': validSaveMap({ events: [{ ...validSaveMap().events[0], rich: 'yes' }] }),
+  'event parent missing': validSaveMap({ events: [{ ...validSaveMap().events[0], linkParentId: 'missing' }] }),
+  'self link': validSaveMap({ links: [{ a: 'g0', b: 'g0', user: true }] }),
+  'self hidden key': validSaveMap({ hidden: ['g0:g0'] }),
+  'unknown position key': validSaveMap({ positions: { missing: { x: 1, y: 2 } } }),
+  'long unknown position key': validSaveMap({ positions: { ['x'.repeat(100000)]: { x: 1, y: 2 } } }),
+  'oversized sources list': validSaveMap({ sources: Array.from({ length: 2001 }, () => [null, 'https://sqlite.org/wal.html']) }),
+  'malformed source pair': validSaveMap({ sources: [['cap-1', 'http://sqlite.org/wal.html']] }),
+  'bad top-level uid': validSaveMap({ uid: 'x" onmouseover="alert(1)' }),
+  'bad top-level demo': validSaveMap({ demo: 'yes' }),
+  'bad top-level updated': validSaveMap({ updated: -1 }),
 };
 for (const [name, map] of Object.entries(collisionCases)) {
   check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
@@ -533,6 +609,15 @@ try {
   failWrites = false;
   const afterFail = await send({ type: 'projects:status' });
   check('worker status shows error after message write failure', afterFail.ok && !!afterFail.value.captureError);
+  local[KEYS.map] = { groups: [], steps: {} };
+  local[KEYS.events] = [null, { id: 't0', time: Date.now(), url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'Old title' }];
+  const malformedWorkerStatus = await send({ type: 'projects:status' });
+  check('worker handles malformed stored map and events without raw errors', malformedWorkerStatus.ok === true && Array.isArray(malformedWorkerStatus.value.map?.pending) && malformedWorkerStatus.value.count === 1, JSON.stringify(malformedWorkerStatus));
+  const malformedWorkerSnapshot = await send({ type: 'projects:snapshot' });
+  check('worker snapshot skips malformed stored events', malformedWorkerSnapshot.ok === true && malformedWorkerSnapshot.value.events.length === 1 && malformedWorkerSnapshot.value.events[0].id === 't0', JSON.stringify(malformedWorkerSnapshot));
+  local[KEYS.map] = null;
+  listeners.changed[0]({ [KEYS.map]: { newValue: { groups: [null], steps: {} } } }, 'local');
+  await wait();
   local[KEYS.events] = [{ id: 't0', time: Date.now(), url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'Old title' }];
   session[KEYS.tabs] = { 7: { eventId: 't0', url: 'https://sqlite.org/wal.html', time: Date.now() } };
   listeners.updated[0](7, { title: 'New safe title' }, { openerTabId: undefined });

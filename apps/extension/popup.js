@@ -47,7 +47,7 @@ function hideNotice() {
   $('#clearError').hidden = true;
 }
 
-let renderSeq = 0;
+let renderSeq = 0, persistentWarning = false;
 async function render() {
   const seq = ++renderSeq;
   show('#retry', false);
@@ -67,6 +67,7 @@ async function render() {
     return;
   }
   const status = response.value;
+  persistentWarning = !!status.captureError;
   const statusPill = $('#status');
   statusPill.classList.remove('paused');
   statusPill.classList.toggle('paused', status.paused);
@@ -128,7 +129,8 @@ $('#captureToggle').addEventListener('change', async event => {
   const response = await send({ type: 'projects:settings:set', settings: { paused } });
   if (!response?.ok) {
     event.target.checked = !event.target.checked;
-    showError(response?.error || 'Could not change capture.');
+    const message = response?.error || 'Could not change capture.';
+    showError(message, persistentWarning || /could not save/i.test(message));
     show('#retry', false);
     return;
   }

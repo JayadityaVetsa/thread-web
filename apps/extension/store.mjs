@@ -119,7 +119,7 @@ export function redactRichEvents(events) {
 // pages the user named, noted, moved or gave a next step.
 export function addVisitResult(events, event, settings, now = event.time, keep = new Set()) {
   const rules = normalizeSettings(settings);
-  const raw = Array.isArray(events) ? events : [];
+  const raw = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
   // Basic mode must not retain rich events left over from an earlier setting.
   const list = rules.richCapture ? raw : redactRichEvents(raw);
   const recent = [...list].reverse().find(e => e.reopenUrl === event.reopenUrl && !e.query);
@@ -142,7 +142,7 @@ export function addVisit(events, event, settings, now = event.time, keep = new S
 // A late tab title improves a slug label. If a page turns out to be a browser
 // challenge screen after its title loads, remove it. Unsafe text is rejected.
 export function updateTitle(events, id, rawTitle) {
-  const list = Array.isArray(events) ? events : [];
+  const list = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
   if (!id) return list;
   const title = cleanText(rawTitle ?? '', 180);
   if (!title) return list;
@@ -204,6 +204,7 @@ export function filterExcluded(events, settings) {
   const hosts = normalizeSettings(settings).excludedHosts;
   if (!hosts.length) return Array.isArray(events) ? events : [];
   return (Array.isArray(events) ? events : []).filter(e => {
+    if (!e || typeof e !== 'object') return false;
     const name = hostOf(e.reopenUrl || e.url || '');
     return !hosts.some(host => name === host || name.endsWith('.' + host));
   });
@@ -217,22 +218,22 @@ export function snapshotEvents(events, settings, now = Date.now(), keep = new Se
 }
 
 export function openSteps(map) {
-  return (map?.steps ?? []).filter(s => s && !s.done);
+  return (Array.isArray(map?.steps) ? map.steps : []).filter(s => s && typeof s === 'object' && !s.done);
 }
 
 export function mapSummary(map) {
-  if (!map || !Array.isArray(map.groups)) return null;
+  if (!map || typeof map !== 'object' || !Array.isArray(map.groups)) return null;
   const steps = openSteps(map);
   return {
-    name: map.name || '',
-    updated: map.updated || 0,
-    groups: map.groups.map(g => ({
-      title: g.titleOverride || g.title || 'Untitled',
+    name: typeof map.name === 'string' ? map.name : '',
+    updated: Number.isFinite(map.updated) ? map.updated : 0,
+    groups: map.groups.filter(g => g && typeof g === 'object').map(g => ({
+      title: typeof g.titleOverride === 'string' && g.titleOverride ? g.titleOverride : typeof g.title === 'string' && g.title ? g.title : 'Untitled',
       count: Array.isArray(g.ids) ? g.ids.length : 0,
-      goal: g.goal || '',
+      goal: typeof g.goal === 'string' ? g.goal : '',
     })),
     visits: Array.isArray(map.events) ? map.events.length : 0,
-    pending: steps.map(s => ({ body: s.body, done: false })),
+    pending: steps.map(s => ({ body: typeof s.body === 'string' ? s.body : '', done: false })),
   };
 }
 
@@ -241,9 +242,11 @@ const isMapId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
 const isMapText = (value, limit) => typeof value === 'string' && value.length <= limit;
 const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && new Set(value).size === value.length && value.every(id => typeof id === 'string' && eventIds.has(id));
 const isHttpsUrl = value => {
-  if (typeof value !== 'string' || !value || value.length > 4000) return false;
+  if (typeof value !== 'string' || !value || value.length > MAP_LIMITS.eventUrl) return false;
   try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
 };
+const isBoundedNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+const isCaptureId = value => (typeof value === 'string' && value.length > 0 && value.length <= 100) || (typeof value === 'number' && Number.isFinite(value));
 
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.
 // Kept pure so the message contract can be tested without Chrome. Validation
@@ -264,8 +267,22 @@ export function validSavedMap(next) {
       const reopenOk = e.reopenUrl === undefined || isHttpsUrl(e.reopenUrl);
       if (!urlOk || !reopenOk || (e.url === undefined && e.reopenUrl === undefined)) return false;
     }
+    for (const [key, limit] of [['title', MAP_LIMITS.eventTitle], ['pageTitle', MAP_LIMITS.eventTitle], ['titleOverride', MAP_LIMITS.eventTitle], ['description', MAP_LIMITS.eventDescription], ['query', MAP_LIMITS.eventQuery], ['exactKind', MAP_LIMITS.eventExactKind]]) {
+      if (e[key] !== undefined && !isMapText(e[key], limit)) return false;
+    }
+    if (e.headings !== undefined && (!Array.isArray(e.headings) || e.headings.length > MAP_LIMITS.eventHeadings || !e.headings.every(h => isMapText(h, MAP_LIMITS.eventHeading)))) return false;
+    if (e.activeMs !== undefined && !isBoundedNumber(e.activeMs, 0, MAP_LIMITS.eventActiveMs)) return false;
+    if (e.switches !== undefined && (!Number.isInteger(e.switches) || !isBoundedNumber(e.switches, 0, MAP_LIMITS.eventSwitches))) return false;
+    if (e.rich !== undefined && typeof e.rich !== 'boolean') return false;
+    if (e.captureId !== undefined && !isCaptureId(e.captureId)) return false;
+    if (e.tabId !== undefined && !isBoundedNumber(e.tabId, 0, Number.MAX_SAFE_INTEGER)) return false;
     eventIds.add(e.id);
     if (e.failed === true) failedIds.add(e.id);
+  }
+  for (const e of next.events) {
+    for (const key of ['linkParentId', 'sameTabParentId']) {
+      if (e[key] !== undefined && (!isMapId(e[key]) || !eventIds.has(e[key]))) return false;
+    }
   }
   for (const g of next.groups) {
     if (!isMapObject(g) || !isMapId(g.id) || groupIds.has(g.id) || eventIds.has(g.id)) return false;
@@ -366,7 +383,7 @@ export function validSavedMap(next) {
   const links = next.links === undefined ? [] : next.links;
   if (!Array.isArray(links) || links.length > 6000) return false;
   for (const l of links) {
-    if (!isMapObject(l) || typeof l.a !== 'string' || typeof l.b !== 'string' || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
+    if (!isMapObject(l) || typeof l.a !== 'string' || typeof l.b !== 'string' || l.a === l.b || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
     if (l.ids !== undefined && !isEventRefList(l.ids, eventIds, MAP_LIMITS.linkIds)) return false;
     if (l.reason !== undefined && !isMapText(l.reason, MAP_LIMITS.linkReason)) return false;
     if (l.score !== undefined && (typeof l.score !== 'number' || !Number.isFinite(l.score) || Math.abs(l.score) > 1000000)) return false;
@@ -376,7 +393,7 @@ export function validSavedMap(next) {
   for (const key of hidden) {
     if (!isMapText(key, MAP_LIMITS.hiddenKey)) return false;
     const parts = key.split(':');
-    if (parts.length !== 2 || !parts.every(id => knownIds.has(id))) return false;
+    if (parts.length !== 2 || parts[0] === parts[1] || !parts.every(id => knownIds.has(id))) return false;
   }
   const steps = next.steps === undefined ? [] : next.steps;
   if (!Array.isArray(steps) || steps.length > 2000) return false;
@@ -388,13 +405,26 @@ export function validSavedMap(next) {
   if (!Array.isArray(expanded) || expanded.length > 4000 || !expanded.every(id => typeof id === 'string' && knownIds.has(id))) return false;
   if (next.positions !== undefined) {
     if (!isMapObject(next.positions)) return false;
-    for (const pos of Object.values(next.positions)) {
-      if (!isMapObject(pos)) return false;
+    for (const [key, pos] of Object.entries(next.positions)) {
+      if (!knownIds.has(key) || !isMapObject(pos)) return false;
       if (typeof pos.x !== 'number' || !Number.isFinite(pos.x) || typeof pos.y !== 'number' || !Number.isFinite(pos.y)) return false;
       if (Math.abs(pos.x) > 1000000 || Math.abs(pos.y) > 1000000) return false;
     }
   }
   if (next.name !== undefined && !isMapText(next.name, MAP_LIMITS.name)) return false;
+  for (const key of ['demo', 'pasted']) if (next[key] !== undefined && typeof next[key] !== 'boolean') return false;
+  for (const key of ['writer', 'uid']) if (next[key] !== undefined && !isMapId(next[key])) return false;
+  if (next.revision !== undefined && next.revision !== null && !isMapId(next.revision)) return false;
+  if (next.updated !== undefined && !isBoundedNumber(next.updated, 0, 8640000000000000)) return false;
+  if (next.sources !== undefined) {
+    if (!Array.isArray(next.sources) || next.sources.length > Math.min(MAP_LIMITS.sources, next.events.length)) return false;
+    for (const pair of next.sources) {
+      if (!Array.isArray(pair) || pair.length !== 2) return false;
+      const [captureId, address] = pair;
+      if (!(captureId === undefined || captureId === null || isCaptureId(captureId))) return false;
+      if (!isHttpsUrl(address)) return false;
+    }
+  }
   return true;
 }
 
