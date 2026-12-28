@@ -364,23 +364,72 @@ export function mergeFragmentProjects(projects, known, encode) {
     if (!keep.nextQuestion?.text && drop.nextQuestion?.text) {
       keep.nextQuestion = structuredClone(drop.nextQuestion);
     }
+    if (!keep.goal && drop.goal) keep.goal = drop.goal;
+    if (drop.sources?.length) keep.sources = [...new Set([...(keep.sources ?? []), ...drop.sources])];
+    if (drop.facts?.length) {
+      const facts = [...(keep.facts ?? [])];
+      const seenFacts = new Set(facts.map(f => f?.text ?? ''));
+      for (const f of drop.facts) {
+        if (!f || seenFacts.has(f.text ?? '')) continue;
+        seenFacts.add(f.text ?? '');
+        facts.push(structuredClone(f));
+      }
+      if (facts.length) keep.facts = facts.slice(0, 50);
+    }
     if (!keep.recap && drop.recap) keep.recap = structuredClone(drop.recap);
     else if (keep.recap && drop.recap) {
+      const merged = { ...keep.recap };
+      for (const key of ['goal', 'question', 'status', 'statusText', 'shift', 'questionWhy']) {
+        if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && drop.recap[key]) {
+          merged[key] = drop.recap[key];
+        }
+      }
+      const found = Array.isArray(merged.found) ? [...merged.found] : [];
+      const foundKey = f => typeof f === 'string' ? f.trim() : (f?.text ?? '').trim() || JSON.stringify(f);
+      const seenFound = new Set(found.map(foundKey));
+      for (const f of drop.recap.found ?? []) {
+        const key = foundKey(f);
+        if (!key || seenFound.has(key)) continue;
+        seenFound.add(key);
+        found.push(structuredClone(f));
+      }
+      if (found.length) merged.found = found.slice(0, 50);
+      const recapOptions = Array.isArray(merged.options) ? [...merged.options] : [];
+      const seenRecapOptions = new Set(recapOptions.map(o => JSON.stringify(o)));
+      for (const o of drop.recap.options ?? []) {
+        const key = JSON.stringify(o);
+        if (seenRecapOptions.has(key)) continue;
+        seenRecapOptions.add(key);
+        recapOptions.push(structuredClone(o));
+      }
+      if (recapOptions.length) merged.options = recapOptions.slice(0, 50);
       // Merge extra connections, but never point at the project we absorb.
-      const other = keep.recap.connections ?? [];
+      const other = Array.isArray(merged.connections) ? [...merged.connections] : [];
       const seen = new Set(other.map(c => typeof c === 'string' ? c : c?.text ?? ''));
       for (const c of drop.recap.connections ?? []) {
         const text = typeof c === 'string' ? c : c?.text ?? '';
         if (text && !seen.has(text)) { other.push(structuredClone(c)); seen.add(text); }
       }
-      keep.recap.connections = other.slice(0, 3);
+      merged.connections = other.slice(0, 3);
+      keep.recap = merged;
     }
     if (keep.recap?.connections?.length) {
       keep.recap.connections = keep.recap.connections.filter(c =>
         !(c && typeof c === 'object' && (c.other === keepId || c.other === dropId)));
     }
     if (!keep.reason && drop.reason) keep.reason = drop.reason;
-    if ((!keep.options?.length) && drop.options?.length) keep.options = structuredClone(drop.options);
+    const optionKey = o => Array.isArray(o) ? String(o[0]) : String(o?.id ?? JSON.stringify(o));
+    if (drop.options?.length) {
+      const options = [...(keep.options ?? [])];
+      const seenOptions = new Set(options.map(optionKey));
+      for (const o of drop.options) {
+        const key = optionKey(o);
+        if (seenOptions.has(key)) continue;
+        seenOptions.add(key);
+        options.push(structuredClone(o));
+      }
+      keep.options = options.slice(0, 50);
+    }
     // Any connection held by another project now points at the merged record.
     // A connection from the merged record to itself is removed.
     for (const p of projects) {

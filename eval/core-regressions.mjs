@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createEncoder} from '../packages/core/embeddings.mjs';
-import {readDay, analyzeDay, insights} from '../packages/core/day.mjs';
+import {readDay, analyzeDay, insights, relatedPages} from '../packages/core/day.mjs';
 import {mapFile, restoreMap} from '../packages/core/map-file.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
 import {threadText} from '../packages/core/relate.mjs';
@@ -45,7 +45,7 @@ check('map backup round-trips rich research fields and interstitial rows', () =>
   };
   group.options = [{id: 'mac', title: 'MacBook', sourceIds: [group.ids[1]]}];
   const note = {id: 'nA', kind: 'note', title: 'my note', titleOverride: 'Renamed note'};
-  const renamedEvents = data.events.map((e, i) => i === 1 ? { ...e, titleOverride: 'Renamed page' } : e);
+  const renamedEvents = data.events.map((e, i) => i === 1 ? { ...e, titleOverride: 'Renamed page', captureId: 'cap-123' } : e);
   const state = {
     ...out, events: renamedEvents, notes: [note],
     positions: {[group.id]: {x: 10, y: 20}, [note.id]: {x: 4, y: 5}},
@@ -60,6 +60,7 @@ check('map backup round-trips rich research fields and interstitial rows', () =>
   assert.equal(file.events[2].failed, true);
   assert.equal(file.events[1].headings.length, 2);
   assert.equal(file.events[1].activeMs, 42000);
+  assert.equal(file.events[1].captureId, 'cap-123');
 
   const reread = readDay(JSON.parse(JSON.stringify(file)), []);
   assert.equal(reread.skipped, 0, 'backup rows must not be skipped by the privacy filter');
@@ -69,12 +70,14 @@ check('map backup round-trips rich research fields and interstitial rows', () =>
   assert.deepEqual(reread.events[1].headings, ['MacBook Pro overview', 'Price']);
   assert.equal(reread.events[1].activeMs, 42000);
   assert.equal(reread.events[1].switches, 3);
+  assert.equal(reread.events[1].captureId, 'cap-123');
 
   const restored = restoreMap(JSON.parse(JSON.stringify(file)), reread.events);
   assert.equal(restored.events.length, 3);
   assert.equal(restored.events[0].query, 'best laptop');
   assert.equal(restored.events[0].pageTitle, 'best laptop');
   assert.equal(restored.events[1].titleOverride, 'Renamed page');
+  assert.equal(restored.events[1].captureId, 'cap-123');
   assert.equal(restored.groups.length, 1);
   const [rg] = restored.groups;
   assert.equal(rg.title, group.title);
@@ -297,6 +300,176 @@ check('Wikipedia pages join a strongly supported topic but unrelated pages stay 
   ];
   const broadClusters = clusterTopics(broad.map(item => item.row), new Map(broad.map(item => [item.row.id, item.event])), encode);
   assert.equal(broadClusters.some(c => c.sourceIds.includes('x3')), false);
+});
+
+function assertPartitionAndRestore(events, out, pasted = false) {
+  const byId = new Map(events.map(e => [e.id, e]));
+  const seen = new Map(), groupIds = new Set();
+  for (const g of out.groups) {
+    assert.ok(g.ids.length > 0, 'empty group ' + g.id);
+    assert.ok(!groupIds.has(g.id), 'duplicate group id ' + g.id);
+    groupIds.add(g.id);
+    assert.equal(new Set(g.ids).size, g.ids.length, 'duplicate member in ' + g.id);
+    for (const id of g.ids) {
+      assert.ok(byId.has(id), 'unknown event ' + id);
+      assert.equal(!!byId.get(id).failed, false, 'failed event in group ' + id);
+      assert.equal(seen.has(id), false, 'event ' + id + ' appears in multiple groups');
+      seen.set(id, g.id);
+    }
+  }
+  for (const e of events) if (!e.failed) assert.ok(seen.has(e.id), 'ungrouped event ' + e.id);
+  assert.equal(seen.size, events.filter(e => !e.failed).length);
+  const state = {events, ...out, notes: [], links: [], hidden: [], expanded: [], positions: {}, name: 'Round trip', steps: [], pasted};
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(restored.groups.length, out.groups.length);
+  return {file, restored};
+}
+
+check('analyzeDay output is a partition and restores from its own backup', () => {
+  const overlapRows = [
+    {id: 'o0', url: 'https://example.org/keyboard-sqlite', pageTitle: 'SQLite keyboard', time: clock},
+    {id: 'o1', url: 'https://example.org/other-page', pageTitle: 'SQLite transactions locking', time: clock + M},
+    {id: 'o2', url: 'https://example.org/third-page', pageTitle: 'Keyboard switches', time: clock + 2 * M},
+  ];
+  const overlap = readDay(overlapRows).events;
+  const overlapOut = analyzeDay(overlap, encode, false);
+  assertPartitionAndRestore(overlap, overlapOut);
+  assert.equal(overlapOut.groups.filter(g => g.ids.includes('v0')).length, 1, 'overlapping rule claim is placed once');
+
+  const dupRows = [
+    {id: 'd0', url: 'https://example.org/notes/alpha-gardening', pageTitle: 'X', time: clock},
+    {id: 'd1', url: 'https://example.org/notes/alpha-gardening', pageTitle: 'X', time: clock + M},
+  ];
+  const dup = readDay(dupRows).events;
+  const dupOut = analyzeDay(dup, encode, false);
+  assert.ok(dupOut.groups.some(g => g.id === 'loose' && g.ids.length === 2), 'duplicate loose visits stay in the map');
+  assertPartitionAndRestore(dup, dupOut);
+
+  const titles = ['SQLite keyboard', 'SQLite transactions locking', 'Keyboard switches', 'Quiet mechanical keyboard',
+    'MacBook Pro review', 'Travel laptop guide', 'Sourdough bread recipe', 'NASA James Webb telescope',
+    'Hiking trails in Utah', 'Write-Ahead Logging — SQLite', 'Python sqlite3 docs', 'Best laptop 2026',
+    'Keyboard comparison', 'Alpha guide', 'Beta notes', 'X', 'Y'];
+  const safeUrls = ['https://example.org/keyboard', 'https://example.org/sqlite', 'https://sqlite.org/wal.html',
+    'https://docs.python.org/3/library/sqlite3.html', 'https://example.org/a', 'https://example.org/b',
+    'https://example.org/notes/alpha-gardening', 'https://www.apple.com/macbook', 'https://example.org/keyboard'];
+  let seed = 0x5eed1234;
+  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let c = 0; c < 100; c++) {
+    try {
+      const count = 2 + Math.floor(rand() * 5), rows = [];
+      for (let i = 0; i < count; i++) {
+        const title = titles[Math.floor(rand() * titles.length)];
+        const query = i > 0 && rand() < 0.18;
+        const url = query
+          ? 'https://www.google.com/search?q=' + encodeURIComponent(title.toLowerCase().replace(/[^a-z0-9]+/g, '+'))
+          : safeUrls[Math.floor(rand() * safeUrls.length)];
+        rows.push({id: 'r' + c + '-' + i, url, pageTitle: title, time: clock + c * 86400000 + i * 60000});
+      }
+      const data = readDay(rows);
+      const pasted = rand() < 0.3;
+      const out = analyzeDay(data.events, encode, pasted);
+      assertPartitionAndRestore(data.events, out, pasted);
+    } catch (error) {
+      error.message = 'fuzz case ' + c + ': ' + error.message;
+      throw error;
+    }
+  }
+});
+
+check('fragment merges keep recap fields and options from both sides', () => {
+  const known = new Map();
+  const add = (id, title, time, url) => known.set(id, {id, url, reopenUrl: url, pageTitle: title, time, description: ''});
+  add('ma1', 'SQLite WAL mode', clock, 'https://sqlite.org/wal.html');
+  add('ma2', 'SQLite WAL file format', clock + 1000, 'https://sqlite.org/walformat.html');
+  add('mb1', 'SQLite WAL mode', clock + 2000, 'https://sqlite.org/wal.html');
+  add('mb2', 'SQLite WAL file format', clock + 3000, 'https://sqlite.org/walformat.html');
+  const A = {
+    id: 'research-a', kind: 'research-memory', title: 'Research A', searchCount: 0, sourceIds: ['ma1', 'ma2'],
+    goal: 'Top goal A', sources: ['ma1'], facts: [{text: 'Fact A', ids: ['ma1']}],
+    sections: [{id: 'sa', title: 'A section', sourceIds: ['ma1']}],
+    recap: {goal: 'Goal A', status: 'open', statusText: 'Status A', question: null, shift: null,
+      found: [{text: 'Found A1', sourceId: 'ma1'}, {text: 'Found A2', sourceId: 'ma2'}], connections: [], options: ['Option A']},
+    options: [{id: 'mac', title: 'MacBook', sourceIds: ['ma1']}],
+    nextQuestion: {text: 'Next A', sourceIds: ['ma1']},
+  };
+  const B = {
+    id: 'research-b', kind: 'research-memory', title: 'Research B', searchCount: 0, sourceIds: ['mb1', 'mb2'],
+    goal: 'Top goal B', sources: ['mb2'], facts: [{text: 'Fact B', ids: ['mb1']}],
+    sections: [{id: 'sb', title: 'B section', sourceIds: ['mb1']}],
+    recap: {goal: 'Goal B', status: 'decided', statusText: 'Status B', question: 'Question B', shift: 'Shift B',
+      found: [{text: 'Found B', sourceId: 'mb1'}], connections: [], options: ['Option B', 'Option A']},
+    options: [{id: 'windows', title: 'Windows', sourceIds: ['mb1']}, {id: 'mac', title: 'Duplicate Mac', sourceIds: ['mb2']}],
+    nextQuestion: {text: 'Next B', sourceIds: ['mb1']},
+  };
+  const projects = [A, B];
+  mergeFragmentProjects(projects, known, encode);
+  assert.equal(projects.length, 1);
+  const merged = projects[0];
+  assert.equal(merged.id, 'research-a');
+  assert.equal(merged.goal, 'Top goal A');
+  assert.deepEqual([...merged.sources].sort(), ['ma1', 'mb2']);
+  assert.deepEqual(merged.facts.map(f => f.text), ['Fact A', 'Fact B']);
+  assert.deepEqual(merged.sections.map(s => s.id), ['sa', 'sb']);
+  assert.deepEqual(merged.nextQuestion, {text: 'Next A', sourceIds: ['ma1']});
+  assert.equal(merged.recap.goal, 'Goal A');
+  assert.equal(merged.recap.status, 'open');
+  assert.equal(merged.recap.statusText, 'Status A');
+  assert.equal(merged.recap.question, 'Question B', 'missing question is filled from the absorbed recap');
+  assert.equal(merged.recap.shift, 'Shift B', 'missing shift is filled from the absorbed recap');
+  assert.deepEqual(merged.recap.found.map(f => f.text), ['Found A1', 'Found A2', 'Found B']);
+  assert.deepEqual(merged.recap.options, ['Option A', 'Option B']);
+  assert.deepEqual(merged.options.map(o => o.id), ['mac', 'windows']);
+});
+
+check('rich-off imports drop queries and failed search rows stay clean', () => {
+  const rows = [
+    {id: 's0', url: 'https://www.google.com/search?q=secret+medical+query', pageTitle: 'secret medical query', time: clock},
+    {id: 's1', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock + M},
+    {id: 's2', url: 'https://www.google.com/search?q=private+term', pageTitle: 'Just a moment...', time: clock + 2 * M},
+    {id: 's3', url: 'https://sqlite.org/wal.html#private-section', pageTitle: 'SQLite WAL section', time: clock + 3 * M},
+  ];
+  const basic = readDay([rows[0], rows[1], rows[3]], [], false, false);
+  assert.equal(basic.events.length, 1);
+  assert.equal(basic.skipped, 2);
+  const page = basic.events[0];
+  assert.equal(page.pageTitle, 'Alpha guide');
+  assert.equal(page.query, undefined);
+  assert.equal(page.rich, undefined);
+  assert.equal(page.description, undefined);
+  assert.equal(readDay([rows[1]], [], true, false).events[0].captureId, 's1');
+  assert.equal(readDay([rows[0]], [], false).events[0].query, 'secret medical query', 'default rich read still keeps query terms');
+
+  const rich = readDay([rows[1], rows[2]], [], false, true);
+  const blocked = rich.events.find(e => e.failed);
+  assert.ok(blocked);
+  assert.equal(blocked.reopenUrl, null);
+  assert.equal(blocked.query, undefined);
+  assert.equal(blocked.url, 'https://www.google.com/search');
+  assert.equal(JSON.stringify(blocked).includes('private'), false);
+  assert.equal(JSON.stringify(blocked).includes('Just a moment'), false);
+  const state = {events: rich.events, groups: [{id: 'g0', title: 'Alpha', ids: ['v0']}],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, name: 'Clean failed row', steps: []};
+  const file = mapFile(state);
+  assert.equal(JSON.stringify(file).includes('private'), false, 'backup must not carry the failed search query');
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(reread.skipped, 0);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(restored.events.find(e => e.failed).url, 'https://www.google.com/search');
+
+  const basicBlocked = readDay([rows[2]], [], false, false);
+  assert.equal(basicBlocked.events.length, 1);
+  assert.equal(basicBlocked.events[0].failed, true);
+  assert.equal(basicBlocked.events[0].query, undefined);
+  assert.equal(JSON.stringify(basicBlocked.events[0]).includes('private'), false);
+});
+
+check('relatedPages skips failed rows', () => {
+  const failed = {id: 'bad', failed: true, reopenUrl: null, url: 'https://sqlite.org/wal.html', title: 'SQLite WAL', time: clock};
+  const good = {id: 'good', failed: false, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'Write-Ahead Logging — SQLite', time: clock + M};
+  const ids = relatedPages([failed, good], 'Write-Ahead Logging SQLite', encode);
+  assert.equal(ids.includes('bad'), false);
 });
 
 console.log('core regressions passed:', passed);

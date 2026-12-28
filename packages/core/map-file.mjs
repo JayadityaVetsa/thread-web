@@ -27,6 +27,9 @@ function backupEvent(e){
  const out={id:e.id,url:e.url??e.reopenUrl??null,reopenUrl:e.reopenUrl??null,
    title:e.pageTitle??e.title??'',time:e.time,failed:e.failed===true};
  for(const key of ['linkParentId','sameTabParentId',...EVENT_FIELDS])if(e[key]!==undefined)out[key]=e[key];
+ const captureId=e.captureId;
+ if((typeof captureId==='string'&&captureId.length>0&&captureId.length<=100)||
+   (typeof captureId==='number'&&Number.isFinite(captureId)))out.captureId=captureId;
  return out;
 }
 

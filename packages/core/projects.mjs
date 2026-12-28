@@ -117,10 +117,10 @@ export function inferProjects(events = [], corrections = {}, encode) {
   const nonLaptopIntent=new Set(['paper-reproduction','technical-debugging'].flatMap(id=>(inferred.get(id)??[]).map(r=>r.id)));
   const has = (r,id) => Object.hasOwn(assignments,r.id) ? [assignments[r.id]].flat().includes(id) : null;
   const projects = rules.flatMap(rule=>{
-    const explicit = rows.filter(r=>has(r,rule.id)===true);
-    const anchors = inferred.get(rule.id).filter(r=>has(r,rule.id)!==false);
+    const explicit = rows.filter(r=>has(r,rule.id)===true && !assigned.has(r.id));
+    const anchors = inferred.get(rule.id).filter(r=>has(r,rule.id)!==false && !assigned.has(r.id));
     if (!explicit.length && unique(anchors.map(r=>r.key||r.words)).length<2) return [];
-    const eligible = r=>has(r,rule.id)!==false;
+    const eligible = r=>has(r,rule.id)!==false && !assigned.has(r.id);
     const anchorIds = new Set(anchors.map(r=>r.id));
     const context = rows.filter(r=>{
       if (!eligible(r)) return false;
