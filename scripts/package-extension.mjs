@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+// Build a runtime-only unpacked extension in dist/thread-extension.
+// No dependencies and no network access. Development notes, audits, tests,
+// scripts, and git metadata are never copied.
+import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const distRoot = resolve(root, 'dist');
+const out = join(distRoot, 'thread-extension');
+const forbiddenRoots = new Set(['eval', 'audit', 'scripts', '.git', 'node_modules']);
+const allowedTop = new Set(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models']);
+
+function fail(message) {
+  throw new Error(message);
+}
+
+async function exists(path) {
+  try { await stat(path); return true; } catch { return false; }
+}
+
+function inside(parent, child) {
+  const rel = relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !rel.startsWith(sep);
+}
+
+async function collectFiles(dir, base = dir) {
+  const result = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) result.push(...await collectFiles(path, base));
+    else if (entry.isFile()) result.push(relative(base, path).split(sep).join('/'));
+  }
+  return result;
+}
+
+async function copyRuntimeDir(name) {
+  const source = join(root, name);
+  if (!await exists(source)) fail(`Missing runtime folder: ${name}`);
+  await cp(source, join(out, name), {
+    recursive: true,
+    filter: sourcePath => {
+      const rel = relative(root, sourcePath);
+      const parts = rel.split(sep);
+      if (parts.some(part => part === '.git' || part === 'node_modules')) return false;
+      if (parts.some(part => part.startsWith('.') && part !== '..')) return false;
+      return true;
+    },
+  });
+}
+
+function readPngSize(buffer) {
+  if (buffer.length < 24 || buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+      buffer.subarray(12, 16).toString('ascii') !== 'IHDR') return null;
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+async function main() {
+  if (!inside(root, distRoot) || out !== join(distRoot, 'thread-extension')) fail('Unsafe output path.');
+  await mkdir(distRoot, { recursive: true });
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+
+  for (const file of ['manifest.json', 'index.html', 'LICENSE']) {
+    const source = join(root, file);
+    if (file === 'LICENSE' && !await exists(source)) continue;
+    if (!await exists(source)) fail(`Missing runtime file: ${file}`);
+    await cp(source, join(out, file));
+  }
+  for (const dir of ['apps', 'packages', 'models/potion']) await copyRuntimeDir(dir);
+
+  const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
+  for (const name of top) {
+    if (forbiddenRoots.has(name) || !allowedTop.has(name)) fail(`Unexpected packaged item: ${name}`);
+  }
+  if (await exists(join(out, 'models')) && !await exists(join(out, 'models', 'potion', 'vocab.json'))) {
+    fail('Packaged model files are missing.');
+  }
+
+  const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+  if (manifest.manifest_version !== 3) fail('manifest.json must use Manifest V3.');
+  const refs = new Map();
+  const add = (value, label, size) => {
+    if (typeof value !== 'string' || !value) fail(`Manifest is missing ${label}.`);
+    if (!refs.has(value)) refs.set(value, new Set());
+    if (size != null) refs.get(value).add(size);
+  };
+  add(manifest.background?.service_worker, 'background.service_worker');
+  add(manifest.action?.default_popup, 'action.default_popup');
+  add(manifest.options_ui?.page, 'options_ui.page');
+  for (const [size, icon] of Object.entries(manifest.action?.default_icon ?? {})) add(icon, 'action.default_icon', size);
+  for (const [size, icon] of Object.entries(manifest.icons ?? {})) add(icon, 'icons', size);
+  for (const [rel, sizes] of refs) {
+    const target = resolve(out, rel);
+    if (!inside(out, target)) fail(`Manifest reference escapes package: ${rel}`);
+    let info;
+    try { info = await stat(target); } catch { fail(`Manifest reference is missing: ${rel}`); }
+    if (!info.isFile() || info.size === 0) fail(`Manifest reference is empty: ${rel}`);
+    if (extname(target).toLowerCase() === '.png' && sizes.size) {
+      const png = readPngSize(await readFile(target));
+      if (!png) fail(`Manifest icon is not a valid PNG: ${rel}`);
+      for (const size of sizes) {
+        if (png.width !== Number(size) || png.height !== Number(size)) {
+          fail(`Manifest icon ${rel} is ${png.width}x${png.height}, expected ${size}x${size}.`);
+        }
+      }
+    }
+  }
+
+  for (const modelFile of ['vocab.json', 'weights.i8', 'LICENSE']) {
+    const path = join(out, 'models', 'potion', modelFile);
+    try {
+      if (!(await stat(path)).isFile() || (await stat(path)).size === 0) fail(`Missing model file: ${modelFile}`);
+    } catch {
+      fail(`Missing model file: models/potion/${modelFile}`);
+    }
+  }
+  const vocab = JSON.parse(await readFile(join(out, 'models', 'potion', 'vocab.json'), 'utf8'));
+  const vocabCount = Object.keys(vocab).length;
+  const weightBytes = (await stat(join(out, 'models', 'potion', 'weights.i8'))).size;
+  if (!vocabCount || weightBytes !== 260 * vocabCount) {
+    fail(`Model size mismatch: ${weightBytes} weight bytes for ${vocabCount} tokens.`);
+  }
+
+  const files = await collectFiles(out);
+  for (const file of files) {
+    if (file.split('/').some(part => part.startsWith('.'))) fail(`Hidden file in package: ${file}`);
+    if (/^(eval|audit|scripts)\//.test(file)) fail(`Development file in package: ${file}`);
+  }
+  let bytes = 0;
+  for (const file of files) bytes += (await stat(join(out, file))).size;
+  const mb = (bytes / 1024 / 1024).toFixed(2);
+  console.log(`Packaged extension: ${relative(root, out).split(sep).join('/')}`);
+  console.log(`Files: ${files.length} (${mb} MB). Manifest assets: ${refs.size}. Model tokens: ${vocabCount}.`);
+  console.log('Included top-level items: ' + top.sort().join(', '));
+}
+
+main().catch(error => {
+  console.error('Package failed:', error?.message || error);
+  process.exitCode = 1;
+});

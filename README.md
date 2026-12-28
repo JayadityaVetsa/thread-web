@@ -17,7 +17,7 @@ Requires Node.js 20 or newer. There are no npm dependencies to install.
 npm run serve
 ```
 
-Open <http://localhost:3000>. Set `PORT` to use another port, for example `PORT=3100 npm run serve`.
+Open <http://localhost:3000>. The server binds to `127.0.0.1` by default. Set `PORT` to use another port, for example `PORT=3100 npm run serve`. In a container or cloud preview, set `HOST=0.0.0.0` so the preview can reach the server.
 
 From the home page you can:
 
@@ -30,12 +30,22 @@ The preview server serves only `index.html` and runtime files under `apps/`, `pa
 
 ## Quick start: Chrome extension
 
-No build step is needed. Load the repository root as an unpacked extension:
+Requires Chrome 109 or newer and no build step.
+
+For development, load the repository root as an unpacked extension:
 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode**.
 3. Choose **Load unpacked** and select this repository folder (the one containing `manifest.json`).
 4. The welcome page opens. Choose your retention period, decide whether to include search terms, and optionally add excluded sites. Then start using Thread or open the sample map.
+
+For a clean runtime package, build the extension folder first:
+
+```sh
+npm run package:extension
+```
+
+Then load `dist/thread-extension` as an unpacked extension. The package contains only `manifest.json`, `index.html`, `LICENSE`, `apps/`, `packages/`, and `models/potion/`. It excludes `eval/`, `audit/`, `scripts/`, development notes, and `.git`. The `dist/` folder is ignored by git.
 
 The extension toolbar popup shows capture status, saved pages, your current map, and pending next steps. The options page (**Privacy & sites**) lists saved visits, themes, next steps, excluded hosts, and delete controls.
 
@@ -45,20 +55,22 @@ The extension toolbar popup shows capture status, saved pages, your current map,
 | --- | --- |
 | `storage` | Keep captured visits, settings, and the saved map in `chrome.storage.local`. |
 | `tabs` | Read tab addresses and titles when tabs change, so Thread can capture visits. Also open Thread pages or focus an existing Thread tab. Thread does not read page content and has no content scripts. |
-| `alarms` | Run periodic cleanup of visits older than the retention window. |
-| `history` (optional) | Import a chosen date range from Chrome history only when you click **Chrome history**. Thread requests the permission for that read and attempts to remove it in a `finally` block afterward. |
+| `alarms` | Run periodic cleanup of visits older than the retention window. Thread checks the cleanup alarm when the service worker starts. |
+| `history` (optional) | Import a chosen date range from Chrome history only when you click **Chrome history**. Thread requests the permission for that read and tries to remove it in a `finally` block afterward. If Chrome still reports the permission, Thread shows a warning; you can remove it in `chrome://extensions`. |
 
-There are no host permissions. In rich mode, Thread reads search wording only on Google search result pages it already captures.
+There are no host permissions. In rich mode, Thread reads search wording only on listed Google search hosts it captures.
 
 ### What capture saves
 
 Basic capture is the default. It saves only clean public `https` addresses and safe titles. Tracking parameters, fragments, and unknown URL parameters are removed.
 
-Rich capture is an explicit option. When enabled, it can also keep clean Google search terms (so searches connect to the pages they led to), safe reference sections, and simple product variants. Other unknown parameters stay removed.
+Rich capture is an explicit option. When enabled, it can also keep clean Google search terms (so searches connect to the pages they led to), safe reference sections on documentation pages, and simple product variants on product pages. Other unknown parameters, arbitrary fragments, and variants on other paths stay removed.
 
-Thread always skips private and sensitive pages, including accounts, sign-in and authentication screens, email, chat and AI assistants, banking and payments, health and patient pages, intranet and admin pages, local addresses, IP hosts, unusual ports, and browser challenge pages. Additional hosts you list in **Privacy & sites** are skipped too. Adding an excluded host removes its saved visits.
+The rich capture setting also applies to imports in the extension. When rich capture is off, Chrome history import, history JSON files, and pasted links skip Google searches and pages that need unknown URL parameters or fragments. Those imports keep only clean public addresses, safe titles, and basic research fields. A complete Thread map backup is different: restoring it keeps its saved searches, notes, and research data, and the review dialog says so.
 
-Untouched visits expire after the retention period (default 90 days; choices are 1, 3, 7, 14, 30, or 90 days). Capture keeps up to 2,000 recent events, plus older events someone protected. Pages you rename, add a next step to, link from a note, or group in a theme with a custom name or goal stay until deleted. Saved maps, notes, links, and next steps are separate from raw capture and stay until you erase the map.
+Thread always skips private and sensitive pages, including accounts, sign-in and authentication screens, email, chat and AI assistants, banking and payments, health and patient pages, intranet and admin pages, local addresses, IP hosts, unusual ports, and browser challenge pages. Additional hosts you list in **Privacy & sites** are skipped for capture and Chrome history import too. Adding an excluded host removes matching captured visits.
+
+Untouched visits expire after the retention period (default 90 days; choices are 1, 3, 7, 14, 30, or 90 days). Capture keeps up to 2,000 recent events, plus older events someone protected. Pages you rename, add a next step to, link from a note, or group in a theme with a custom name or goal stay until deleted. Saved maps, notes, links, next steps, and backups are separate from raw capture. Turning rich capture off or excluding a site does not rewrite a saved map or backup; remove pages or erase the map to delete that data.
 
 ## Using Thread
 
@@ -74,10 +86,11 @@ Theme details show the research goal, what you found, the open question, section
 ### Backups and limits
 
 - A map can hold 1 to 2,000 visits. Chrome history import reads at most 5,000 URLs in one chosen range, and the review step rejects ranges over 2,000 visits.
-- **Map options → Download complete map** writes a portable JSON backup (`format: "thread-map"`, version 2) with visits, groups, notes, links, layout, next steps, research recaps, and section data. Version 1 backups still restore. Restore a backup with **Open a file** and select every visit; failed-page rows in version 2 backups stay checked.
+- **Map options → Download complete map** writes a portable JSON backup (`format: "thread-map"`, version 2) with visits, groups, notes, links, layout, next steps, research recaps, section data, failed-page markers, and capture links when present. Version 1 backups still restore. Restore a backup with **Open a file** and select every visit; failed-page rows in version 2 backups stay checked. A complete restore keeps the backup's saved searches and research fields even when rich capture is off, and the review dialog warns about this.
 - **Download visits as JSON** exports visits only.
 - **Erase this map** removes the saved map, notes, links, and undo history for that map. It does not erase the original file or extension captures.
 - IndexedDB (`thread.local.maps`) keeps older web maps. Extension maps live in `chrome.storage.local` under `thread.day.capture`; extension capture events use `thread.capture.events` and settings use `thread.capture.settings`.
+- If a saved map cannot load, the error screen offers actions to download a raw copy and clear the saved map after confirmation. Thread does not delete saved data without confirmation.
 
 ## Local model and licenses
 
@@ -92,24 +105,28 @@ Run from the repository root:
 
 ```sh
 npm run check                 # syntax, JSON, manifest assets, bundled model files
+npm test                      # green gate: check, extension, held-out, regression scripts
 npm run test:extension        # extension store, capture, privacy, and message tests
 npm run test:heldout          # held-out research scenarios
-npm run test:regression       # 14 focused regression scripts
-npm run eval:dev              # development benchmark (see status below)
-npm run test:perf             # synthetic timing report (no pass/fail threshold)
-npm test                      # runs dev benchmark, held-out, then extension tests
+npm run test:regression       # 15 focused regression scripts
+npm run test:dev              # development benchmark (known failures; see below)
+npm run eval:dev              # alias for the development benchmark
+npm run test:all              # green gate, then the development benchmark
+npm run test:perf             # synthetic timing report up to 2,000 visits (no threshold)
+npm run package:extension     # build dist/thread-extension from runtime files only
 ```
 
-Test status after the audit fixes (audit reports are in [audit/](audit/)):
+Test notes:
 
-- `npm run check`: **passes**. It checks syntax of every `.js`/`.mjs` file, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
-- `npm run test:extension`: **passes**. These are Node tests of pure extension logic; no Chromium is installed in this environment, so service-worker, popup, and real `chrome.*` runtime behavior are not covered automatically.
-- `npm run test:heldout`: **passes** (25 of 25 scenarios).
-- `npm run test:regression`: **passes** (all 14 scripts: grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions).
-- `npm run eval:dev`: **does not pass yet**. The latest run still fails 21 of 121 development scenarios, the same count as before the fixes; some are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Run the command for current numbers, and read [audit/core.md](audit/core.md) for the evidence.
-- `npm test` starts with `eval/runner.mjs`, so it currently exits nonzero at that step. Use the individual check commands above for the passing gates.
+- `npm run check` checks syntax of every `.js`/`.mjs` file, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
+- `npm test` is the default gate. It runs `check`, extension tests, held-out tests, and all regression scripts. It does not run the development benchmark.
+- `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions, and ui-regressions.
+- `npm run test:extension` runs Node tests of pure extension logic. No Chromium is installed in this environment, so service-worker, popup, welcome, options page, IndexedDB UI, and real `chrome.*` runtime behavior are not covered automatically.
+- `npm run test:heldout` runs 25 held-out scenarios.
+- `npm run eval:dev` is the development benchmark. It still fails 21 of 121 scenarios (100 pass), the same baseline as before the fixes; some failures are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Its scenarios and thresholds are unchanged, and it is not part of `npm test`. Run it for current numbers and read [audit/core.md](audit/core.md) for the evidence.
+- `.github/workflows/ci.yml` runs `npm test` on Node.js 20. It also runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
 
-Independent audit reports are in [audit/extension.md](audit/extension.md), [audit/core.md](audit/core.md), [audit/ui.md](audit/ui.md), and [audit/reliability.md](audit/reliability.md). The fix log is in [audit/fixes.md](audit/fixes.md), and the independent verification report is in [audit/verification.md](audit/verification.md).
+Independent audits and verification are in [audit/](audit/): round 1 reports ([extension](audit/extension.md), [core](audit/core.md), [ui](audit/ui.md), [reliability](audit/reliability.md)), the [fix log](audit/fixes.md), the [verification report](audit/verification.md), and round 2 reports ([extension](audit/round2-extension.md), [core](audit/round2-core.md), [ui](audit/round2-ui.md), [reliability](audit/round2-reliability.md)).
 
 ## Repository layout
 
@@ -121,7 +138,8 @@ apps/extension/          Background worker, capture filters, store logic, popup,
 apps/web/                Projects & privacy page for the extension
 packages/core/           Grouping, research threads, clustering, recaps, embeddings, map files
 models/potion/           Bundled local embedding model and license
-scripts/                 Local static server and repository checks
-eval/                    Development and held-out evaluation scripts
-audit/                   Independent audit reports with file and command evidence
+scripts/                 Local static server, repository checks, extension packaging
+eval/                    Development and held-out evaluation scripts and regressions
+audit/                   Independent audit reports, fix log, and verification evidence
+.github/workflows/       Continuous integration check gate
 ```

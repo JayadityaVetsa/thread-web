@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const port = Number(process.env.PORT || 3000);
+const host = process.env.HOST || '127.0.0.1';
 const publicRoots = new Set(['apps', 'packages', 'models']);
 const publicFiles = new Set(['index.html']);
 const types = {
@@ -54,4 +55,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');
   }
 });
-server.listen(port, '0.0.0.0', () => console.log(`Thread preview: http://localhost:${port}`));
+server.listen(port, host, () => {
+  const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
+  console.log(`Thread preview: http://${shown}:${port} (bound to ${host})`);
+});
