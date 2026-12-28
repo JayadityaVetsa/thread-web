@@ -1,0 +1,12 @@
+{
+  "name": "thread",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Thread turns browsing into a private research map. Local-first web app and Chrome extension.",
+  "scripts": {
+    "serve": "node scripts/serve.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node eval/runner.mjs && node eval/runner-heldout.mjs && node eval/extension.mjs"
+  }
+}

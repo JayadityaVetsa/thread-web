@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thread</title>
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="popup.css">
+</head><body>
+<main id="app">
+  <header class="row">
+    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 14C6 2 27 2 27 12S9 24 9 15C9 7 31 11 31 21S8 36 6 23" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>Thread</div>
+    <span id="status" class="pill"><i></i><span>Checking…</span></span>
+  </header>
+  <div id="notice" class="empty" hidden></div>
+  <section id="resumeCard" class="card resume" hidden>
+    <div class="eyebrow">Pick up where you left off</div>
+    <h2 id="resumeStep"></h2>
+    <p id="resumeMeta" class="muted"></p>
+    <button id="continue" class="primary grow">Open my research map</button>
+  </section>
+  <section id="mapCard" class="card" hidden>
+    <div class="row"><h2 id="mapName">Your research</h2><span id="mapCount" class="muted"></span></div>
+    <ul id="mapGroups" class="groups"></ul>
+    <button id="openMap" class="ghost grow">Open map</button>
+  </section>
+  <section id="captureCard" class="card">
+    <div class="row"><div class="grow"><h2 id="countTitle">Nothing saved yet</h2><p id="countDetail">Browse research pages and Thread will keep a private trail here.</p></div></div>
+    <button id="mapVisits" class="primary grow" hidden>Map my saved visits</button>
+    <label class="switch"><input type="checkbox" id="captureToggle"><span>Capture new visits<small>Only safe, public pages. Private sites are always skipped.</small></span></label>
+  </section>
+  <footer class="row">
+    <button id="privacy" class="grow">Privacy &amp; sites</button>
+    <button id="setup" class="grow">Get started</button>
+  </footer>
+</main>
+<script type="module" src="popup.js"></script>
+</body></html>

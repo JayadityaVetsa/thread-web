@@ -1,0 +1,16 @@
+body{width:348px}
+main{padding:16px;display:flex;flex-direction:column;gap:12px}
+header{justify-content:space-between;margin-bottom:2px}
+.resume{background:linear-gradient(160deg,#eef2ff,white 70%);border-color:#c7d2fb}
+.resume h2{margin:6px 0 4px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.resume button{margin-top:12px}
+.groups{list-style:none;padding:0;margin:10px 0 12px;display:flex;flex-direction:column;gap:6px}
+.groups li{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:6px 0;border-top:1px solid var(--line)}
+.groups li:first-child{border-top:0}
+.groups b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.groups span{color:var(--muted);flex:none}
+#captureCard{display:flex;flex-direction:column;gap:12px}
+#captureCard p{font-size:12px;margin-top:2px}
+#mapCount{font-size:12px;flex:none}
+footer button{font-size:13px;padding:9px}
+#mapCard h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

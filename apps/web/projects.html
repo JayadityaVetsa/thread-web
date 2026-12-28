@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Thread · Projects and privacy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23304ede'/%3E%3Cpath d='M5 14C6 2 27 2 27 12S9 24 9 15C9 7 31 11 31 21S8 36 6 23' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../extension/ui.css">
+<link rel="stylesheet" href="projects.css">
+</head><body>
+<header>
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 14C6 2 27 2 27 12S9 24 9 15C9 7 31 11 31 21S8 36 6 23" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>Thread</div>
+  <nav class="row"><button id="back" class="ghost">Back to map</button></nav>
+</header>
+<main>
+  <div class="eyebrow">Projects and privacy</div>
+  <h1>What Thread knows, and what it never keeps.</h1>
+  <p class="lead">Everything on this page stays in this browser. Thread has no account, no server and no analytics.</p>
+  <div id="notice" class="empty" hidden></div>
+
+  <section class="stats" aria-label="Saved activity">
+    <div class="card stat"><div class="eyebrow">Saved visits</div><strong id="visitCount">0</strong><small id="visitRange">Nothing saved yet</small></div>
+    <div class="card stat"><div class="eyebrow">Research themes</div><strong id="themeCount">0</strong><small id="themeRange">No map yet</small></div>
+    <div class="card stat"><div class="eyebrow">Next steps waiting</div><strong id="stepCount">0</strong><small>Shown when you open Thread</small></div>
+  </section>
+
+  <div class="columns">
+    <section class="card">
+      <div class="row between"><h2>Your research</h2><span id="mapUpdated" class="muted"></span></div>
+      <p id="mapEmpty" class="muted" hidden>Open Thread and choose Use saved visits to turn your saved pages into themes. Your map will appear here.</p>
+      <div id="mapGroups" class="groups"></div>
+      <div class="row actions">
+        <button id="openMap" class="primary">Open map</button>
+        <button id="mapVisits" class="ghost">Map saved visits</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Privacy controls</h2>
+      <label class="switch"><input type="checkbox" id="paused"><span>Capture new visits<small>Turn off to pause saving any new pages.</small></span></label>
+      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording so searches connect to pages. Off saves only clean addresses.</small></span></label>
+      <label class="field">Keep visits for
+        <select id="days">
+          <option value="1">1 day</option>
+          <option value="3">3 days</option>
+          <option value="7">7 days</option>
+          <option value="14">14 days</option>
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+        </select>
+      </label>
+      <p class="muted">Always skipped: accounts, email, banking, health, payments, password pages and private addresses. Only addresses and page titles are kept, never page content, form fields or passwords.</p>
+    </section>
+  </div>
+
+  <div class="columns">
+    <section class="card">
+      <h2>Excluded sites</h2>
+      <p class="muted">Thread never saves pages from these sites. Adding a site also removes its saved visits.</p>
+      <form id="addHostForm" class="row">
+        <input id="addHost" type="text" class="grow" spellcheck="false" autocomplete="off" placeholder="example.com" aria-label="Site to exclude">
+        <button class="ghost" type="submit">Exclude site</button>
+      </form>
+      <div id="hostList" class="chips"></div>
+    </section>
+    <section class="card">
+      <h2>Saved sites</h2>
+      <p class="muted">Sites with saved visits. Exclude any site to remove its visits now.</p>
+      <div id="siteList" class="sites"></div>
+    </section>
+  </div>
+
+  <section class="card danger">
+    <div><h2>Delete saved visits</h2><p class="muted">Removes every saved visit and capture trail from this browser. Your saved map, notes and next steps stay until you erase them in Thread.</p></div>
+    <button id="clear" class="dangerBtn">Delete saved visits</button>
+  </section>
+  <p id="toast" class="toast" role="status"></p>
+</main>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">Delete all saved visits?</h2>
+  <p>This removes the pages Thread captured in this browser. It cannot be undone.</p>
+  <div class="row">
+    <button id="cancelClear" class="ghost">Cancel</button>
+    <button id="confirmClear" class="primary">Delete visits</button>
+  </div>
+</dialog>
+<script type="module" src="projects.mjs"></script>
+</body></html>

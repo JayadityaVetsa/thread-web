@@ -849,3 +849,5 @@ if(ext){
  });
 }
 try{stored=localStorage.getItem(key);state??=JSON.parse(stored);view=initialView();draw(true)}catch{home()}
+if(ext&&location.hash==='#captured')act('captured').catch(fail);
+else if(location.hash==='#sample')act('sample').catch(fail);
