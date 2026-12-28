@@ -1,4 +1,5 @@
 import {researchAddress,cleanText} from '../../apps/extension/projects-capture.mjs';
+import {MAP_LIMITS} from './limits.mjs';
 
 // Parse pasted URLs and optional titles without visiting any of the addresses.
 export function linksFromText(text,now=Date.now()){
@@ -86,13 +87,21 @@ export function restoreMap(file,events){
  const visit=id=>typeof id==='string'&&eventIds.has(id)?ids.get(id):invalid();
  const ref=id=>typeof id==='string'?ids.get(id)||invalid():invalid();
  const occupied=new Set();
- const groups=list(file.groups,Math.max(2000,events.length*2)).map((g,i)=>{
+ const fileGroups=list(file.groups,Math.max(2000,events.length*2));
+ // Register every group id before reading recap connections so a connection
+ // can point to a theme that appears later in the backup.
+ const groupIds=fileGroups.map((g,i)=>{
    if(!g||typeof g!=='object')invalid();
-   const id=g.id==='loose'?'loose':'g'+i;remember(g.id,id);
+   const id=g.id==='loose'?'loose':'g'+i;
+   remember(g.id,id);
+   return id;
+ });
+ const groups=fileGroups.map((g,i)=>{
+   const id=groupIds[i];
    const members=list(g.ids,events.length).map(visit);
    if(!members.length)invalid();
    for(const v of members){if(occupied.has(v)||fresh.get(v)?.failed)invalid();occupied.add(v)}
-   const title=text(g.title??g.titleOverride);
+   const title=text(g.title??g.titleOverride,MAP_LIMITS.groupTitle);
    const result={id,title,ids:members};
    if(g.titleOverride!==undefined)result.titleOverride=text(g.titleOverride);
    if(g.kind!==undefined){
@@ -107,11 +116,11 @@ export function restoreMap(file,events){
    });
    if(g.goal!==undefined)result.goal=text(g.goal,2000);
    if(g.sources!==undefined)result.sources=list(g.sources,events.length).map(visit);
-   if(g.facts!==undefined)result.facts=list(g.facts,50).map(f=>{
+   if(g.facts!==undefined)result.facts=list(g.facts,MAP_LIMITS.facts).map(f=>{
      if(!f||typeof f!=='object')invalid();
      return {text:text(f.text,1500),ids:list(f.ids,events.length).map(visit)};
    });
-   if(g.sections!==undefined)result.sections=list(g.sections,100).map(s=>{
+   if(g.sections!==undefined)result.sections=list(g.sections,MAP_LIMITS.sections).map(s=>{
      if(!s||typeof s!=='object')invalid();
      const section={id:text(s.id??'',80),title:text(s.title??'',300),ids:list(s.sourceIds??s.ids??[],events.length).map(visit)};
      if(s.detail!==undefined&&s.detail!==null)section.detail=text(s.detail,1000);
@@ -134,20 +143,22 @@ export function restoreMap(file,events){
        if(r[key]!==undefined&&r[key]!==null)recap[key]=text(r[key],1200);
      }
      if(typeof r.status==='string')recap.status=text(r.status,40);
-     if(r.found!==undefined)recap.found=list(r.found,50).map(f=>{
+     if(r.found!==undefined)recap.found=list(r.found,MAP_LIMITS.recapFound).map(f=>{
        if(!f||typeof f!=='object')invalid();
        return {text:text(f.text,1200),sourceId:visit(f.sourceId)};
      });
-     if(r.connections!==undefined)recap.connections=list(r.connections,20).map(c=>{
+     if(r.connections!==undefined)recap.connections=list(r.connections,MAP_LIMITS.recapConnections).map(c=>{
        if(typeof c==='string')return {text:text(c,1000)};
        if(!c||typeof c!=='object')invalid();
        const out={text:text(c.text??'',1000)};
        if(typeof c.kind==='string')out.kind=text(c.kind,40);
+       if(c.other!==undefined)out.other=ref(c.other);
+       if(c.sourceIds!==undefined)out.sourceIds=list(c.sourceIds,events.length).map(visit);
        return out;
      });
      result.recap=recap;
    }
-   if(g.options!==undefined)result.options=list(g.options,50).map(o=>{
+   if(g.options!==undefined)result.options=list(g.options,MAP_LIMITS.options).map(o=>{
      if(Array.isArray(o)&&o.length===2)return {id:text(o[0],80),title:text(o[1],300)};
      if(!o||typeof o!=='object')invalid();
      const out={id:text(o.id,80),title:text(o.title,300)};

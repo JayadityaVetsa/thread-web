@@ -3,6 +3,7 @@ import {similarity} from './embeddings.mjs';
 import {inferProjects} from './projects.mjs';
 import {compareGroups,label} from './merge.mjs';
 import {threadText,isAmbiguous} from './relate.mjs';
+import {MAP_LIMITS} from './limits.mjs';
 
 export function dayKey(time){
  const d=new Date(time);
@@ -184,18 +185,31 @@ function groupReadingList(events,groups,loose,encode){
    for(const id of ids)loose.delete(id);
  }
 }
+function capSections(sections,byId){
+ if(sections.length<=MAP_LIMITS.sections)return sections;
+ return sections.map((section,index)=>({
+   section,index,
+   newest:Math.max(0,...section.ids.map(id=>byId.get(id)?.time??0)),
+ })).sort((a,b)=>b.section.ids.length-a.section.ids.length||b.newest-a.newest||a.index-b.index)
+   .slice(0,MAP_LIMITS.sections).map(entry=>entry.section);
+}
 export function analyzeDay(events,encode,pasted=false,corrections={}){
  if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
  const byId=new Map(events.map(e=>[e.id,e]));
+ // A map needs at least one usable page. Failed rows stay in backups, but an
+ // all-failed map cannot satisfy the save and restore invariants.
+ if(!events.some(e=>e&&!e.failed))throw Error('No usable pages to map. Blocked pages stay in backups, but this day needs at least one usable page.');
  const {projects}=inferProjects(contextualize(events,encode),corrections,encode);
  // Enforce one owner per usable event even if an upstream rule or merge
  // returns overlapping source ids. Empty groups are dropped.
- const claimed=new Set(),groups=[];
+ const claimed=new Set(),groups=[],projectGroupIds=new Map(),groupEventIds=new Map();
  for(const p of projects){
    const ids=[...new Set((p.sourceIds??[]).filter(id=>byId.has(id)&&!byId.get(id).failed&&!claimed.has(id)))].sort((a,b)=>byId.get(a).time-byId.get(b).time);
    if(!ids.length)continue;
    const idSet=new Set(ids);
    const group={id:'g'+groups.length,title:p.title,ids};
+   projectGroupIds.set(p.id,group.id);
+   groupEventIds.set(group.id,idSet);
    if(p.kind)group.kind=p.kind;
    if(p.reason)group.reason=p.reason;
    if(p.days?.length)group.days=p.days;
@@ -203,18 +217,59 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
    const sources=(p.sources??[]).filter(id=>idSet.has(id));
    if(sources.length)group.sources=sources;
    const facts=(p.facts??[]).map(f=>({text:f.text,ids:(f.ids??[]).filter(id=>idSet.has(id))})).filter(f=>typeof f.text==='string'&&f.ids.length);
-   if(facts.length)group.facts=facts.slice(0,50);
-   if(p.sections?.length)group.sections=p.sections.map(s=>({id:s.id,title:s.title,ids:(s.sourceIds??s.ids??[]).filter(id=>idSet.has(id)),detail:s.detail,query:s.query}));
+   if(facts.length)group.facts=facts.slice(0,MAP_LIMITS.facts);
+   const sections=(p.sections??[]).map(s=>({
+     id:s.id,title:s.title,ids:[...new Set((s.sourceIds??s.ids??[]).filter(id=>idSet.has(id)))],detail:s.detail,query:s.query,
+   })).filter(s=>s.ids.length);
+   if(sections.length)group.sections=capSections(sections,byId);
+   const options=(p.options??[]).map(o=>{
+     if(Array.isArray(o)&&o.length===2)return {id:String(o[0]),title:String(o[1]),sourceIds:[]};
+     if(!o||typeof o!=='object')return null;
+     return {
+       id:typeof o.id==='string'?o.id:String(o.id??''),
+       title:typeof o.title==='string'?o.title:String(o.title??''),
+       sourceIds:[...new Set((o.sourceIds??o.ids??[]).filter(id=>idSet.has(id)))],
+     };
+   }).filter(o=>o&&o.id&&o.title&&o.sourceIds.length);
+   if(options.length)group.options=options.slice(0,MAP_LIMITS.options);
    if(p.nextQuestion?.text)group.nextQuestion={text:p.nextQuestion.text,ids:(p.nextQuestion.sourceIds??[]).filter(id=>idSet.has(id)),from:p.nextQuestion.from??p.nextQuestion.id};
    if(p.recap){
      const r=p.recap;
      group.recap={goal:r.goal,status:r.status,statusText:r.statusText,question:r.question,shift:r.shift,
        found:(r.found??[]).filter(f=>f&&f.text&&idSet.has(f.sourceId)).map(f=>({text:f.text,sourceId:f.sourceId})),
-       connections:(r.connections??[]).map(c=>typeof c==='string'?{text:c}:{text:c.text||''}).filter(c=>c.text).slice(0,3)};
+       connections:(r.connections??[]).map(c=>{
+         if(typeof c==='string')return c?{text:c}:null;
+         if(!c||typeof c!=='object'||!c.text)return null;
+         const out={text:String(c.text)};
+         if(typeof c.kind==='string'&&c.kind)out.kind=c.kind;
+         if(typeof c.other==='string'&&c.other)out._otherProject=c.other;
+         if(Array.isArray(c.sourceIds))out._sourceIds=c.sourceIds.filter(id=>typeof id==='string');
+         return out;
+       }).filter(Boolean).slice(0,3)};
      if(r.question&&!group.nextQuestion)group.nextQuestion={text:r.question,ids:[p.questionSource].filter(id=>idSet.has(id))};
    }
    ids.forEach(id=>claimed.add(id));
    groups.push(group);
+ }
+ // Project IDs change when groups are finalized. Map connection targets to
+ // final group IDs and keep only validated event references.
+ for(const group of groups){
+   const connections=group.recap?.connections;
+   if(!Array.isArray(connections)||!connections.length)continue;
+   const eventIds=groupEventIds.get(group.id);
+   group.recap.connections=connections.map(c=>{
+     const out={text:c.text};
+     if(c.kind)out.kind=c.kind;
+     if(c._otherProject&&projectGroupIds.has(c._otherProject)){
+       const mapped=projectGroupIds.get(c._otherProject);
+       if(mapped!==group.id)out.other=mapped;
+     }
+     if(c._sourceIds?.length){
+       const sourceIds=[...new Set(c._sourceIds.filter(id=>eventIds.has(id)))];
+       if(sourceIds.length)out.sourceIds=sourceIds;
+     }
+     return out;
+   }).slice(0,3);
  }
  // Every usable event must sit in exactly one group. Unassigned rows go to
  // loose, and query-only rows keep their own groups.

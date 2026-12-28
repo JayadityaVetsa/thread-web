@@ -473,4 +473,105 @@ check('relatedPages skips failed rows', () => {
   assert.equal(ids.includes('bad'), false);
 });
 
+check('analysis caps research sections and restores large search maps', () => {
+  const rows = [];
+  for (let i = 0; i < 101; i++) {
+    rows.push({ id: 'q' + i, url: 'https://www.google.com/search?q=' + encodeURIComponent('sqlite locking timeout page ' + i),
+      pageTitle: 'sqlite locking timeout page ' + i, time: clock + i * 120000 });
+    rows.push({ id: 'p' + i, url: 'https://sqlite.org/page' + i,
+      pageTitle: 'SQLite page ' + i + ' locking', time: clock + i * 120000 + 1000 });
+  }
+  const data = readDay(rows);
+  const out = analyzeDay(data.events, encode, false);
+  assert.ok(out.groups.length >= 1);
+  assert.equal(out.groups[0].sections.length, 100);
+  assert.ok(out.groups.every(g => (g.sections?.length ?? 0) <= 100));
+  const state = { events: data.events, ...out, notes: [], links: [], hidden: [], expanded: [],
+    positions: {}, name: 'Large search map', steps: [], pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(restored.groups.length, out.groups.length);
+  assert.equal(restored.groups[0].sections.length, 100);
+  const tooMany = structuredClone(file);
+  tooMany.groups[0].sections = Array.from({ length: 101 }, (_, i) => ({ id: 's' + i, title: 'Section ' + i, ids: [tooMany.groups[0].ids[0]] }));
+  assert.throws(() => restoreMap(tooMany, readDay(JSON.parse(JSON.stringify(tooMany)), []).events), /Thread map/);
+});
+
+check('analysis keeps comparison options and group references valid', () => {
+  const data = readDay([
+    { id: 'k0', url: 'https://www.keychron.com/products/keychron-k2', pageTitle: 'Keychron K2 review', time: clock },
+    { id: 'k1', url: 'https://nuphy.com/products/air75-v3', pageTitle: 'NuPhy Air75 review', time: clock + 1000 },
+    { id: 'k2', url: 'https://www.lofree.co/products/flow', pageTitle: 'Lofree Flow review', time: clock + 2000 },
+    { id: 'k3', url: 'https://example.org/keyboard-guide-quiet', pageTitle: 'Quiet mechanical keyboard guide', time: clock + 3000 },
+  ]);
+  const out = analyzeDay(data.events, encode, false);
+  const group = out.groups.find(g => g.title === 'Keyboard comparison') ?? out.groups.find(g => g.options?.length);
+  assert.ok(group?.options?.length, 'comparison options survive analyzeDay');
+  assert.deepEqual(group.options.map(o => o.id).sort(), ['flow', 'keychron-k2', 'nuphy-air75-v3']);
+  for (const option of group.options) {
+    assert.equal(typeof option.title, 'string');
+    assert.ok(option.sourceIds.length, 'option keeps its source visit');
+    assert.ok(option.sourceIds.every(id => group.ids.includes(id)));
+  }
+  const state = { events: data.events, ...out, notes: [], links: [], hidden: [], expanded: [],
+    positions: {}, name: 'Keyboard', steps: [], pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  const restoredGroup = restored.groups.find(g => g.options?.length);
+  assert.ok(restoredGroup, 'comparison options survive backup restore');
+  assert.deepEqual(restoredGroup.options.map(o => o.id).sort(), ['flow', 'keychron-k2', 'nuphy-air75-v3']);
+  assert.ok(restoredGroup.options.every(o => o.sourceIds.every(id => restoredGroup.ids.includes(id))));
+});
+
+check('backup restores connection targets and source references', () => {
+  const data = readDay([
+    { id: 'a', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock },
+    { id: 'b', url: 'https://example.org/beta', pageTitle: 'Beta guide', time: clock + M },
+  ]);
+  const g0 = { id: 'g0', title: 'First theme', ids: [data.events[0].id] };
+  const g1 = { id: 'g1', title: 'Second theme', ids: [data.events[1].id] };
+  g0.recap = { connections: [
+    { text: 'Other theme', kind: 'shared', other: g1.id, sourceIds: [g0.ids[0]] },
+    { text: 'Mostly harmless' },
+  ] };
+  const state = { events: data.events, groups: [g0, g1], notes: [], links: [], hidden: [], expanded: [],
+    positions: {}, steps: [], name: 'Connections', pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  const [rg0, rg1] = restored.groups;
+  assert.deepEqual(rg0.recap.connections, [
+    { text: 'Other theme', kind: 'shared', other: rg1.id, sourceIds: [rg0.ids[0]] },
+    { text: 'Mostly harmless' },
+  ]);
+  const bad = structuredClone(file);
+  bad.groups[0].recap.connections[0].other = 'missing';
+  assert.throws(() => restoreMap(bad, readDay(JSON.parse(JSON.stringify(bad)), []).events), /Thread map/);
+});
+
+check('restored group titles up to 600 characters restore cleanly', () => {
+  const data = readDay([{ id: 'a', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock }]);
+  const state = { events: data.events, groups: [{ id: 'g0', title: 'x'.repeat(600), ids: [data.events[0].id] }],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Long title', pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(restored.groups[0].title.length, 600);
+  const tooLong = structuredClone(file);
+  tooLong.groups[0].title = 'x'.repeat(601);
+  assert.throws(() => restoreMap(tooLong, readDay(JSON.parse(JSON.stringify(tooLong)), []).events), /Thread map/);
+});
+
+check('all-failed input is rejected with a clear error', () => {
+  const data = readDay([
+    { id: 'f0', url: 'https://sqlite.org/isolation.html', pageTitle: 'Just a moment...', time: clock },
+    { id: 'f1', url: 'https://sqlite.org/wal.html', pageTitle: 'Checking your browser', time: clock + M },
+  ]);
+  assert.equal(data.events.length, 2);
+  assert.ok(data.events.every(e => e.failed));
+  assert.throws(() => analyzeDay(data.events, encode, false), /No usable pages/);
+});
+
 console.log('core regressions passed:', passed);

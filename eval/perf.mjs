@@ -48,3 +48,18 @@ for (let i = 0; i < worstN; i++) {
   });
 }
 measure(`N=${worstN} shared-vocabulary`, worstRows);
+
+// Search-heavy input: 2,000 distinct Google queries. This exercises the
+// research tree and query grouping that small repeated-title sets miss.
+const searchRows = [];
+for (let i = 0; i < worstN; i++) {
+  const query = `sqlite locking timeout page ${i}`;
+  searchRows.push({
+    id: 's' + i,
+    url: 'https://www.google.com/search?q=' + encodeURIComponent(query),
+    pageTitle: query,
+    description: '',
+    time: clock + i * 1000,
+  });
+}
+measure(`N=${worstN} search-heavy`, searchRows);
