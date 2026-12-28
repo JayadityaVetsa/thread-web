@@ -526,12 +526,33 @@ export function isRemoteAsset(value) {
 export function cssAssets(source) {
   const found = [];
   const add = value => { const clean = cleanAsset(value); if (clean) found.push(clean); };
+  const scan = String(source ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
   let match;
   const urlPattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi;
-  while ((match = urlPattern.exec(source))) add(match[1] ?? match[2] ?? match[3]);
+  while ((match = urlPattern.exec(scan))) add(match[1] ?? match[2] ?? match[3]);
   const importPattern = /@import\s+(?:"([^"]+)"|'([^']+)')/gi;
-  while ((match = importPattern.exec(source))) add(match[1] ?? match[2]);
+  while ((match = importPattern.exec(scan))) add(match[1] ?? match[2]);
   return [...new Set(found)];
+}
+
+// Split srcset candidates without breaking commas inside data URLs.
+function srcsetAssets(value) {
+  const found = [];
+  const text = String(value ?? '');
+  let index = 0;
+  while (index < text.length) {
+    while (index < text.length && /[\s,]/.test(text[index])) index++;
+    if (index >= text.length) break;
+    const start = index;
+    while (index < text.length && !/\s/.test(text[index])) index++;
+    const token = text.slice(start, index);
+    const endsCandidate = token.endsWith(',');
+    const url = token.replace(/,+$/, '');
+    if (url) found.push(url);
+    if (endsCandidate) continue;
+    while (index < text.length && text[index] !== ',') index++;
+  }
+  return found;
 }
 
 // Return unique asset URLs from HTML src/href, srcset, inline style, and style
@@ -540,22 +561,21 @@ export function cssAssets(source) {
 export function htmlAssets(source) {
   const found = [];
   const add = value => { const clean = cleanAsset(value); if (clean) found.push(clean); };
+  // Anchor href values are navigation links, not loaded page assets.
+  const markup = String(source ?? '').replace(/<a\b[^>]*>/gi, '');
   let match;
   const attrPattern = /\b(?:src|href)\s*=\s*(["'])(.*?)\1/gi;
-  while ((match = attrPattern.exec(source))) add(match[2]);
+  while ((match = attrPattern.exec(markup))) add(match[2]);
   const srcsetPattern = /\bsrcset\s*=\s*(["'])(.*?)\1/gi;
-  while ((match = srcsetPattern.exec(source))) {
-    for (const candidate of match[2].split(',')) {
-      const url = candidate.trim().split(/\s+/)[0];
-      if (url) add(url);
-    }
+  while ((match = srcsetPattern.exec(markup))) {
+    for (const url of srcsetAssets(match[2])) add(url);
   }
   const styleAttrPattern = /\bstyle\s*=\s*(["'])([\s\S]*?)\1/gi;
-  while ((match = styleAttrPattern.exec(source))) {
+  while ((match = styleAttrPattern.exec(markup))) {
     for (const asset of cssAssets(match[2])) add(asset);
   }
   const styleBlockPattern = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-  while ((match = styleBlockPattern.exec(source))) {
+  while ((match = styleBlockPattern.exec(markup))) {
     for (const asset of cssAssets(match[1])) add(asset);
   }
   return [...new Set(found)];

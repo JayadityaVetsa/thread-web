@@ -222,6 +222,16 @@ assert.deepEqual(
   ['../img/x.png', 'bar.css', 'foo.css'],
   'CSS assets include url() and quoted @import references',
 );
+assert.deepEqual(
+  htmlAssets('<img srcset="data:image/svg+xml,%3Csvg%3E 1x, ./ok.png 2x" src="./ok.png"><a href="https://example.org/page">link</a>'),
+  ['./ok.png'],
+  'srcset data URLs and anchor navigation links are not treated as local assets',
+);
+assert.deepEqual(
+  cssAssets('/* url(https://evil.example/x.png) */ body{background:url(./ok.png)}'),
+  ['./ok.png'],
+  'CSS comments are ignored while scanning assets',
+);
 assert.equal(isRemoteAsset('https://cdn.example/x.js'), true);
 assert.equal(isRemoteAsset('//cdn.example/x.js'), true);
 assert.equal(isRemoteAsset('./local.js'), false);
