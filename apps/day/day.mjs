@@ -224,7 +224,7 @@ async function showLibrary(){
  render();
 }
 async function start(events,demo=false){
- modal('Mapping your day','<p>Connecting '+events.length+' visits on this device…</p>');
+ modal('Mapping your day','<p role="status">Connecting '+events.length+' visits on this device…</p>');
  const restore=pending?.backup&&events.length===pending.events.length;
  const result=restore?restoreMap(pending.backup,events):await run(events,{pasted:!!pending?.pasted});
  // Choose the initial layout once. Adding a note, accepting or dismissing
@@ -434,7 +434,7 @@ function edges(){
    }
    const refresh=()=>{
    const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
-   const close=Math.hypot(a.x-b.x,a.y-b.y)<225;
+   const close=Math.hypot(a.x-b.x,a.y-b.y)<270;
    const d=l.branch?'M'+a.x+' '+a.y+' L'+b.x+' '+b.y:'M'+a.x+' '+a.y+' C'+mx+' '+a.y+' '+mx+' '+b.y+' '+b.x+' '+b.y;
    path.setAttribute('d',d);
    if(tag){
@@ -546,7 +546,8 @@ function details(id,move=true){
    (recap.connections?.length?'<h3>Links to other work</h3>'+recap.connections.map(c=>'<p class="connection">'+esc(c.text)+'</p>').join(''):'')+
    '</section>':'';
  const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
- const sectionsHTML=g?.sections?.some(s=>s.ids.length)?'<details class="sections"><summary>'+g.sections.filter(s=>s.ids.length).length+' sections in this theme</summary>'+
+ const sectionCount=g?.sections?.filter(s=>s.ids.length).length??0;
+ const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
    g.sections.filter(s=>s.ids.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
  '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g&&!ext?btn('append','Add pages','plus',id):'')+'</div>'+
@@ -651,7 +652,8 @@ function findInMap(m,q,limit){
  if(q)for(const s of m.steps??[])match(s.target,s.body);
  for(const n of [...m.groups,...m.notes,...m.events]){
    if(hits.size>=limit)break;
-   match(n.id,n.titleOverride||(n.reopenUrl?label(n):n.title),n.reopenUrl,n.description,n.goal);
+   const extra=n.recap?[n.recap.goal,n.recap.statusText,n.recap.question,n.nextQuestion?.text,...(n.sections??[]).map(s=>s.title)].filter(Boolean):[n.nextQuestion?.text];
+   match(n.id,n.titleOverride||(n.reopenUrl?label(n):n.title),n.reopenUrl,n.description,n.goal,extra.join(' '));
  }
  return [...hits.values()].slice(0,limit);
 }

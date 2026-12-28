@@ -27,6 +27,9 @@ async function send(message) {
 async function render() {
   const response = await send({ type: 'projects:status' });
   if (!response?.ok) {
+    const pill = $('#status');
+    pill.classList.add('paused');
+    pill.querySelector('span').textContent = 'Unavailable';
     show('#notice', true);
     $('#notice').textContent = response?.error || 'Open this page from the Thread extension.';
     show('#resumeCard', false);
