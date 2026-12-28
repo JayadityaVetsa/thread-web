@@ -31,7 +31,7 @@ async function openPage(path) {
     const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
     if (existing?.id != null) {
       const patch = { active: true };
-      if (path.includes('#') && existing.url !== target) patch.url = target;
+      if (existing.url !== target) patch.url = target;
       await api.tabs.update(existing.id, patch);
       return;
     }
@@ -80,7 +80,8 @@ function render() {
   const warning = $('#captureWarning');
   if (warning) {
     warning.hidden = !status.captureError;
-    warning.textContent = status.captureError ? (status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.') : '';
+    $('#captureWarningText').textContent = status.captureError ? (status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.') : '';
+    $('#clearCaptureError').hidden = !status.captureError;
   }
   $('#mapUpdated').textContent = map?.updated ? 'Updated ' + fmt(map.updated) : '';
   $('#mapEmpty').hidden = Boolean(map && map.groups.length);
@@ -104,11 +105,14 @@ function showLoadError(message) {
   $('.danger').hidden = true;
 }
 
+let loadSeq = 0;
 async function load() {
+  const seq = ++loadSeq;
   const [statusResponse, snapshot] = await Promise.all([
     send({ type: 'projects:status' }),
     send({ type: 'projects:snapshot' }),
   ]);
+  if (seq !== loadSeq) return;
   if (!statusResponse?.ok) {
     showLoadError(statusResponse?.error || 'Open this page from the Thread extension.');
     return;
@@ -126,6 +130,7 @@ async function load() {
   state.events = Array.isArray(snapshot.value?.events) ? snapshot.value.events : [];
   render();
   await refreshHistoryAccess();
+  if (seq !== loadSeq) return;
 }
 
 async function refreshHistoryAccess() {
@@ -152,13 +157,18 @@ async function updateSettings(settings, message) {
 $('#paused').addEventListener('change', event => updateSettings({ paused: !event.target.checked }, event.target.checked ? 'Capture resumed' : 'Capture paused'));
 $('#rich').addEventListener('change', event => updateSettings(
   { richCapture: event.target.checked },
-  event.target.checked ? 'Search terms will be kept for new visits and imports' : 'Captured search terms removed. Saved maps stay unchanged.'
+  event.target.checked ? 'Search terms, sections, and variants will be kept for new visits and imports' : 'Captured search terms, sections, and variants removed. Saved maps stay unchanged.'
 ));
 $('#days').addEventListener('change', event => updateSettings({ days: Number(event.target.value) }, 'Retention updated'));
 
 $('#retryLoad').addEventListener('click', () => {
   $('#retryLoad').hidden = true;
   load();
+});
+$('#clearCaptureError').addEventListener('click', async () => {
+  const response = await send({ type: 'projects:error:clear' });
+  if (!response?.ok) return toast(response?.error || 'Could not clear the warning.', true);
+  await load();
 });
 
 $('#addHostForm').addEventListener('submit', async event => {

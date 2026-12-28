@@ -22,12 +22,21 @@ const welcomeHtmlText = readFileSync(new URL('../apps/extension/welcome.html', i
 const welcomeScriptText = readFileSync(new URL('../apps/extension/welcome.js', import.meta.url), 'utf8');
 const backgroundText = readFileSync(new URL('../apps/extension/background.js', import.meta.url), 'utf8');
 const projectsHtmlText = readFileSync(new URL('../apps/web/projects.html', import.meta.url), 'utf8');
+const popupScriptText = readFileSync(new URL('../apps/extension/popup.js', import.meta.url), 'utf8');
+const projectsScriptText = readFileSync(new URL('../apps/web/projects.mjs', import.meta.url), 'utf8');
+const popupHtmlText = readFileSync(new URL('../apps/extension/popup.html', import.meta.url), 'utf8');
 check('onboarding actions wait for settings load', /<button id="start"[^>]*disabled/.test(welcomeHtmlText) && /<button id="sample"[^>]*disabled/.test(welcomeHtmlText) && /id="retry"/.test(welcomeHtmlText) && welcomeScriptText.includes('settingsReady'));
 check('onboarding copy describes permission cleanup truthfully', !/gives the permission back straight away/i.test(welcomeHtmlText) && /tries to remove/i.test(welcomeHtmlText));
 check('privacy copy separates captures from saved maps', projectsHtmlText.includes('Saved maps and backups stay unchanged') && projectsHtmlText.includes('AI assistants') && projectsHtmlText.includes('historyAccess'));
 check('worker serializes startup work and keeps the alarm', backgroundText.includes('async function ensureAlarm') && backgroundText.includes('chrome.alarms.get') && backgroundText.includes('eventsEqual(pruned, state.events)') && !backgroundText.includes('async function badgesRefresh'));
 check('worker records and clears capture errors', backgroundText.includes('async function noteCaptureError') && backgroundText.includes('clearCaptureError') && backgroundText.includes('KEYS.error'));
-check('projects page includes capture warning and history cleanup controls', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('removeHistoryAccess'));
+check('worker keeps capture errors in session and clears them on success', backgroundText.includes('readCaptureError') && backgroundText.includes('chrome.storage.session') && backgroundText.includes("projects:error:clear") && backgroundText.includes("message?.type === 'projects:settings:set'"));
+check('worker creates the cleanup alarm with a callback-compatible call', backgroundText.includes('chrome.alarms.create(ALARM, { periodInMinutes: 360 }, done)'));
+check('worker keeps opener across an initial non-http tab update', backgroundText.includes("!/^https?:\\/\\//i.test(String(url ?? ''))"));
+check('projects page includes capture warning, clear control, and history cleanup', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('id="clearCaptureError"') && projectsHtmlText.includes('removeHistoryAccess'));
+check('popup exposes a dismiss control for capture errors', popupHtmlText.includes('id="noticeText"') && popupHtmlText.includes('id="clearError"'));
+check('popup and projects guard stale loads and replace stale tab hashes', popupScriptText.includes('renderSeq') && projectsScriptText.includes('loadSeq') && popupScriptText.includes('if (existing.url !== target) patch.url = target') && projectsScriptText.includes('if (existing.url !== target) patch.url = target'));
+check('projects copy names search terms, sections, and variants', projectsHtmlText.includes('search terms, sections, and variants') && projectsScriptText.includes('search terms, sections, and variants'));
 check('onboarding search terms checkbox is unchecked by default', /id="rich"/.test(welcomeHtmlText) && !/<input[^>]*id="rich"[^>]*checked/.test(welcomeHtmlText));
 check('onboarding mirrors stored rich setting', welcomeScriptText.includes("$('#rich').checked = settings.richCapture"));
 check('worker has no raw late-title fallback', !/slice\(0,\s*180\)/.test(backgroundText) && !/String\(title\)\.trim\(\)/.test(backgroundText));
@@ -75,6 +84,38 @@ for (const url of [
 ]) {
   check('public page not mistaken for AI chat ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
 }
+for (const url of [
+  'https://platform.openai.com/docs/api-reference/messages',
+  'https://docs.example.org/assistant/guide',
+  'https://example.org/chat-docs/guide',
+]) {
+  check('public docs path allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+}
+check('chat page path still blocked', sanitizeProjectUrl('https://example.com/chat/notes') === null);
+
+// Sensitive account, health, banking, console, and webmail pages are blocked.
+for (const url of [
+  'https://www.mycreditunion.org/accounts/summary', 'https://www.geico.com/claims/status',
+  'https://www.cityhospital.org/patients/123', 'https://www.mybank.com/accounts/123',
+  'https://www.example.org/authentication/step1', 'https://example.org/profiles/alice',
+  'https://example.org/payments/card', 'https://example.org/prescriptions/123',
+  'https://example.org/invoices/2026', 'https://example.org/banking/transfer',
+  'https://example.org/appointments/123', 'https://example.org/statements/2026',
+  'https://example.org/receipts/42', 'https://example.org/claim-status',
+  'https://example.org/claim/123', 'https://example.org/notifications',
+  'https://console.aws.amazon.com/ec2/home', 'https://console.cloud.google.com/compute/instances',
+  'https://cloud.digitalocean.com/droplets', 'https://app.netlify.com/teams/x/overview',
+  'https://gmail.com/', 'https://www.gmail.com/', 'https://hotmail.com/', 'https://aol.com/',
+]) {
+  check('sensitive page blocked in basic mode ' + url, sanitizeProjectUrl(url) === null);
+  check('sensitive page blocked in rich mode ' + url, researchAddress(url) === null);
+}
+for (const url of ['https://gmail.com/', 'https://hotmail.com/', 'https://aol.com/']) {
+  check('webmail skipped by basic capture ' + url, captureVisit({ url, title: 'Inbox' }, normalizeSettings({})).event === undefined);
+  check('webmail skipped by rich capture ' + url, captureVisit({ url, title: 'Inbox' }, { ...normalizeSettings({}), richCapture: true }).event === undefined);
+}
+check('public article with account words still allowed', sanitizeProjectUrl('https://example.org/articles/how-to-manage-accounts')?.reopenUrl === 'https://example.org/articles/how-to-manage-accounts');
+check('public health article still allowed', sanitizeProjectUrl('https://example.org/health/how-to-lower-blood-pressure')?.reopenUrl === 'https://example.org/health/how-to-lower-blood-pressure');
 
 // Rich mode only keeps strict docs sections and product variants.
 const safeSection = researchAddress('https://sqlite.org/wal.html#section', []);
@@ -120,6 +161,12 @@ check('search title stays the query', titled.find(e => e.id === search.event.id)
 const slugEvent = { ...page.event, pageTitle: 'wal' };
 const renamed = updateTitle([slugEvent], slugEvent.id, 'Write-Ahead Logging — SQLite');
 check('slug title replaced by tab title', renamed[0].pageTitle === 'Write-Ahead Logging — SQLite');
+const meaningfulTitle = { ...page.event, pageTitle: 'Loading…' };
+const replacedTitle = updateTitle([meaningfulTitle], meaningfulTitle.id, 'Write-Ahead Logging — SQLite');
+check('late title replaces a provisional title', replacedTitle[0].pageTitle === 'Write-Ahead Logging — SQLite');
+const firstTitle = { ...page.event, pageTitle: 'Initial title' };
+const newerTitle = updateTitle([firstTitle], firstTitle.id, 'Better tab title');
+check('late title replaces an earlier safe title', newerTitle[0].pageTitle === 'Better tab title');
 const removed = updateTitle([slugEvent], slugEvent.id, 'Attention Required! | Cloudflare');
 check('late interstitial removal', removed.length === 0);
 const unsafeTitle = updateTitle([slugEvent], slugEvent.id, 'Contact user@example.com — verification code 1234567890123456');
@@ -131,6 +178,11 @@ check('url-like late title rejected', passwordTitle[0].pageTitle === 'wal');
 const firstAdd = addVisitResult([], page.event, base, 2000);
 const duplicateAdd = addVisitResult(firstAdd.events, { ...page.event, id: 'dup-second', time: 22000 }, base, 22000);
 check('folded duplicate returns stored id', duplicateAdd.folded && duplicateAdd.eventId === page.event.id && duplicateAdd.events.length === 1);
+const foldNow = 10 * 86400000;
+const expiredBeforeFold = { ...page.event, id: 'expired-before-fold', time: foldNow - 2 * 86400000, reopenUrl: 'https://sqlite.org/old.html', url: 'https://sqlite.org/old.html' };
+const freshForFold = { ...page.event, id: 'fresh-before-fold', time: foldNow - 30000, reopenUrl: 'https://sqlite.org/fold.html', url: 'https://sqlite.org/fold.html' };
+const foldedCleanup = addVisitResult([expiredBeforeFold, freshForFold], { ...freshForFold, id: 'dup-for-fold', time: foldNow }, { ...base, days: 1 }, foldNow);
+check('folded duplicate still expires old visits', foldedCleanup.folded && foldedCleanup.events.length === 1 && foldedCleanup.events[0].id === 'fresh-before-fold');
 
 const old = Date.now() - 40 * 86400000;
 const oldEvent = { ...page.event, id: 'old', time: old };
@@ -167,6 +219,21 @@ const prunedOff = pruneEvents(richEvents, { ...base, richCapture: false }, 70000
 check('prune removes rich data when off', prunedOff.every(e => !e.query && !e.reopenUrl.includes('q=')));
 check('redactRichEvents is pure and safe', redactRichEvents(richEvents).length === 2 && redactRichEvents(null).length === 0);
 check('forgetResearch drops search and strips variant', forgetResearch(search.event) === null && forgetResearch(richVariant.event)?.reopenUrl === 'https://nuphy.com/products/air75-v3');
+const richYouTube = captureVisit({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Video title' }, { ...base, richCapture: true }, { time: 4100 }).event;
+const safeYouTube = redactRichEvents([richYouTube])[0];
+check('rich-off keeps safe YouTube video identity', safeYouTube?.reopenUrl === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' && !safeYouTube.rich && !safeYouTube.query && safeYouTube.pageTitle === 'Video title');
+const richItem = captureVisit({ url: 'https://news.ycombinator.com/item?id=12345', title: 'HN item' }, { ...base, richCapture: true }, { time: 4200 }).event;
+check('rich-off keeps safe HN item identity', redactRichEvents([richItem])[0]?.reopenUrl === 'https://news.ycombinator.com/item?id=12345');
+const richPage = captureVisit({ url: 'https://example.org/list?page=2', title: 'List page 2' }, { ...base, richCapture: true }, { time: 4300 }).event;
+check('rich-off keeps safe page parameter', redactRichEvents([richPage])[0]?.reopenUrl === 'https://example.org/list?page=2');
+const richSection = captureVisit({ url: 'https://sqlite.org/wal.html#section', title: 'WAL section' }, { ...base, richCapture: true }, { time: 4400 }).event;
+const strippedSection = redactRichEvents([richSection])[0];
+check('rich-off strips section to base page', strippedSection?.reopenUrl === 'https://sqlite.org/wal.html' && !strippedSection.exactKind);
+check('forgetResearch keeps safe public parameters', forgetResearch(richYouTube)?.reopenUrl === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' && forgetResearch(richPage)?.reopenUrl === 'https://example.org/list?page=2');
+const failedRich = { id: 'failed-rich', time: 4500, url: 'https://www.youtube.com/watch', reopenUrl: null, failed: true, rich: true, query: 'private query', pageTitle: 'private query', title: 'watch' };
+const safeFailed = redactRichEvents([failedRich])[0];
+check('rich-off preserves failed-row semantics safely', safeFailed?.failed === true && safeFailed.reopenUrl === null && safeFailed.url === 'https://www.youtube.com/watch' && !safeFailed.query && !JSON.stringify(safeFailed).includes('private query'));
+check('forgetResearch preserves safe failed row', forgetResearch(failedRich)?.failed === true && forgetResearch(failedRich).reopenUrl === null && !forgetResearch(failedRich).query);
 
 // Kept pages survive retention and appear in status/snapshot while the user's map names them.
 const oldNamed = { ...page.event, id: 'cap-named', captureId: 'cap-named', titleOverride: 'My page', time: old, reopenUrl: 'https://sqlite.org/named.html', url: 'https://sqlite.org/named.html' };
@@ -271,6 +338,21 @@ const excludeAgain = handleMessage({ type: 'projects:exclude', host: 'https://ww
 check('exclude already excluded host is idempotent', excludeAgain.ok && excludeAgain.alreadyExcluded === true && excludeAgain.host === 'example.com' && excludeAgain.value.excludedHosts.length === 1);
 const unexcluded = handleMessage({ type: 'projects:unexclude', host: 'https://www.Example.com/foo' }, { events: [], settings: { ...base, excludedHosts: ['example.com'] } });
 check('unexclude normalizes URL input', unexcluded.ok && unexcluded.value.excludedHosts.length === 0);
+const malformedHosts = handleMessage({ type: 'projects:settings:set', settings: { excludedHosts: 'oops' } }, { events: [], settings: { ...base, excludedHosts: ['keep.org'] } }, 700000);
+check('malformed excluded host list rejected', malformedHosts.ok === false && /list/i.test(malformedHosts.error || ''));
+const expiredForExclude = { ...page.event, id: 'expired-exclude', time: old, reopenUrl: 'https://sqlite.org/old-exclude.html', url: 'https://sqlite.org/old-exclude.html' };
+const prunedExclude = handleMessage({ type: 'projects:exclude', host: 'neon.com' }, { events: [expiredForExclude], settings: { ...base, days: 14 } }, Date.now());
+check('exclude prunes expired events', prunedExclude.ok && prunedExclude.effects.events.length === 0 && prunedExclude.effects.removed === 1);
+const prunedUnexclude = handleMessage({ type: 'projects:unexclude', host: 'neon.com' }, { events: [expiredForExclude], settings: { ...base, days: 14, excludedHosts: ['neon.com'] } }, Date.now());
+check('unexclude prunes expired events', prunedUnexclude.ok && prunedUnexclude.effects.events.length === 0);
+const clearedCaptureError = handleMessage({ type: 'projects:error:clear' }, { events: [], settings: base, map: null, error: { time: 5 } }, 700000);
+check('error clear returns an explicit clear effect', clearedCaptureError.ok && clearedCaptureError.effects?.error === null);
+const overlapSave = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }, { id: 'g1', title: 'B', ids: ['v0'] }] }), expected: null }, state);
+check('day save rejects overlapping group ownership', overlapSave.ok === false);
+const longTitleSave = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'T'.repeat(301), ids: ['v0'] }] }), expected: null }, state);
+check('day save allows group titles up to 600 characters', longTitleSave.ok === true);
+const tooLongTitleSave = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'T'.repeat(601), ids: ['v0'] }] }), expected: null }, state);
+check('day save rejects group titles over 600 characters', tooLongTitleSave.ok === false);
 
 if (failed) { console.error('extension checks failed:', failed); process.exit(1); }
 console.log('extension checks passed');

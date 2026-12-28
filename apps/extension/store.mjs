@@ -3,7 +3,7 @@
 // metadata and the tab title the browser already shows.
 import {
   sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText, normalizeHost,
-  retain, withheldRule, isGoogleSearchHost, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
+  retain, withheldRule, isGoogleSearchHost, redactResearch, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
 } from './projects-capture.mjs';
 
 export const KEYS = Object.freeze({
@@ -104,14 +104,12 @@ export function redactRichEvents(events) {
   for (const event of events) {
     if (!event || typeof event !== 'object') continue;
     const search = isSearchEvent(event);
+    const failed = event.failed === true;
     const wasRich = search || event.rich === true || !!event.basic || event.exactKind === 'Section' || event.exactKind === 'Variant';
-    if (!wasRich) { out.push(event); continue; }
-    if (search) continue;
-    const base = sanitizeProjectUrl(event.url || event.reopenUrl, []);
-    if (!base?.reopenUrl) continue;
-    const { rich, basic, query, pageTitle, description, headings, activeMs, switches, exactKind, ...rest } = event;
-    const safeTitle = cleanText(pageTitle ?? '', 180);
-    out.push({ ...rest, ...base, pageTitle: safeTitle || base.title });
+    if (!failed && !wasRich) { out.push(event); continue; }
+    if (search && !failed) continue;
+    const safe = redactResearch(event);
+    if (safe) out.push(safe);
   }
   return out;
 }
@@ -124,7 +122,12 @@ export function addVisitResult(events, event, settings, now = event.time, keep =
   // Basic mode must not retain rich events left over from an earlier setting.
   const list = rules.richCapture ? raw : redactRichEvents(raw);
   const recent = [...list].reverse().find(e => e.reopenUrl === event.reopenUrl && !e.query);
-  if (recent && event.time - recent.time < 60000) return { events: list, eventId: recent.id, folded: true };
+  if (recent && event.time - recent.time < 60000) {
+    // A folded duplicate still expires old visits and clears dangling parents.
+    const cleaned = retain(list, Math.max(now, event.time), rules.days, keep);
+    const stored = cleaned.find(e => e.id === recent.id);
+    return { events: cleaned, eventId: stored?.id ?? null, folded: true };
+  }
   const sorted = [...list, event].sort((a, b) => a.time - b.time);
   const next = retain(sorted, Math.max(now, event.time), rules.days, keep);
   const stored = next.find(e => e.id === event.id);
@@ -147,7 +150,7 @@ export function updateTitle(events, id, rawTitle) {
     if (e.id !== id) return e;
     if (e.query) return e;
     if (e.pageTitle === title) return e;
-    if (e.pageTitle && e.pageTitle !== e.title && e.pageTitle !== hostOf(e.reopenUrl)) return e;
+    // Raw tab titles are provisional. Any later safe title replaces them.
     return { ...e, pageTitle: title };
   });
 }
@@ -238,7 +241,7 @@ export function validSavedMap(next) {
   if (!next || typeof next !== 'object' || Array.isArray(next)) return false;
   if (!Array.isArray(next.events) || !Array.isArray(next.groups)) return false;
   if (next.events.length < 1 || next.events.length > EVENT_LIMIT || next.groups.length < 1 || next.groups.length > 4000) return false;
-  const eventIds = new Set(), groupIds = new Set(), noteIds = new Set();
+  const eventIds = new Set(), groupIds = new Set(), noteIds = new Set(), claimed = new Set();
   for (const e of next.events) {
     if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
     if (typeof e.id !== 'string' || !e.id || e.id.length > 100 || eventIds.has(e.id)) return false;
@@ -248,11 +251,12 @@ export function validSavedMap(next) {
   for (const g of next.groups) {
     if (!g || typeof g !== 'object' || Array.isArray(g)) return false;
     if (typeof g.id !== 'string' || !g.id || g.id.length > 100 || groupIds.has(g.id)) return false;
-    if (typeof g.title !== 'string' || g.title.length > 300 || !Array.isArray(g.ids) || !g.ids.length) return false;
+    if (typeof g.title !== 'string' || g.title.length > 600 || !Array.isArray(g.ids) || !g.ids.length) return false;
     const seen = new Set();
     for (const id of g.ids) {
-      if (typeof id !== 'string' || !eventIds.has(id) || seen.has(id)) return false;
+      if (typeof id !== 'string' || !eventIds.has(id) || seen.has(id) || claimed.has(id)) return false;
       seen.add(id);
+      claimed.add(id);
     }
     groupIds.add(g.id);
   }
@@ -334,6 +338,9 @@ export function handleMessage(message, state, now = Date.now()) {
       return { ok: true, value: settings };
     case 'projects:settings:set': {
       const incoming = message.settings && typeof message.settings === 'object' ? message.settings : {};
+      if (incoming.excludedHosts !== undefined && !Array.isArray(incoming.excludedHosts)) {
+        return { ok: false, error: 'Excluded sites must be a list.' };
+      }
       let hosts;
       const rejectedHosts = [], overLimitHosts = [];
       if (Array.isArray(incoming.excludedHosts)) {
@@ -367,12 +374,12 @@ export function handleMessage(message, state, now = Date.now()) {
       const host = normalizeHost(message.host);
       if (!host) return { ok: false, error: 'Enter a site name such as example.com.' };
       if (settings.excludedHosts.includes(host)) {
-        const filtered = filterExcluded(events, settings);
+        const filtered = pruneEvents(filterExcluded(events, settings), settings, now, keep);
         return { ok: true, value: settings, host, alreadyExcluded: true, effects: { events: filtered, removed: events.length - filtered.length } };
       }
       if (settings.excludedHosts.length >= 100) return { ok: false, error: 'You can exclude up to 100 sites. Remove one first.' };
       const next = addExcludedHost(settings, host);
-      const filtered = filterExcluded(events, next);
+      const filtered = pruneEvents(filterExcluded(events, next), next, now, keep);
       return {
         ok: true,
         value: next,
@@ -382,10 +389,12 @@ export function handleMessage(message, state, now = Date.now()) {
     }
     case 'projects:unexclude': {
       const next = removeExcludedHost(settings, message.host);
-      return { ok: true, value: next, effects: { events } };
+      return { ok: true, value: next, effects: { events: pruneEvents(events, next, now, keep) } };
     }
     case 'projects:clear':
       return { ok: true, value: { events: [] }, effects: { events: [] } };
+    case 'projects:error:clear':
+      return { ok: true, value: { cleared: true }, effects: { error: null } };
     case 'day:save': {
       const next = message.map;
       if (!validSavedMap(next)) return { ok: false, error: 'Invalid map.' };

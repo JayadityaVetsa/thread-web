@@ -2,9 +2,9 @@ export const EVENT_LIMIT = 2000;
 // Long enough to come back weeks later. Settings can shorten it.
 export const DEFAULT_DAYS = 90;
 export const MAX_AGE_MS = DEFAULT_DAYS * 86400000;
-const privateHost = /(?:^|\.)(?:accounts?|auth|sso|login|signin|mail|webmail|outlook|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin)(?:\.|$)/i;
-const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos)\.google\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
-const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth|account|profile|settings|checkout|payment|billing|order|orders|prescription|patient|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
+const privateHost = /(?:^|\.)(?:accounts?|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin)(?:\.|$)/i;
+const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos)\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
+const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
 // One of these means the page is about a person's own affairs.
 const personal=/(?:^|[-_])(?:my|your|results?|records?|appointments?|claims?|history|visits?|tests?|confirmation|status|policy|forms?|summary|requests?|refills?|customer|statement|invoice|receipt)(?:[-_]|$)/i;
 // A readable article slug ("knee-pain-running") names a topic. An account screen
@@ -32,12 +32,16 @@ function isAiAssistantHost(hostname){
 }
 const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|messages|threads)(?:\/|$)/i;
 const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
-export function privateAddressPath(path){
+const docChatTerm=/^(?:chats?|conversations?|messages?|assistant|threads?)(?:[-_].*)?$/i;
+function isDocsContext(name,path){
+  return /^docs\./i.test(name)||/(?:^|\/)(?:docs?|documentation|reference|manual|api-reference)(?:\/|$)/i.test(path)||/(?:^|[-_])docs?(?:[-_/]|$)/i.test(path);
+}
+export function privateAddressPath(path,docContext=false){
   if(!privatePath.test(path))return false;
   if(credential.test(path))return true;
   const segments=path.split('/').filter(Boolean),
     article=segments.some(s=>articleSlug(s,grammar.test(s)||segments.some(x=>/^health[-_][a-z]/i.test(x))?3:/[a-z]\d{8,}$/i.test(s)?4:5))&&!segments.some(s=>personal.test(s));
-  return segments.some(s=>privatePath.test(s)&&!articleSlug(s)&&!(article&&section.test(s)));
+  return segments.some(s=>privatePath.test(s)&&!articleSlug(s)&&!(article&&section.test(s))&&!(docContext&&docChatTerm.test(s)));
 }
 // Normalize one user-supplied site to a bare host name. Accept URLs, paths
 // and a leading www. so that one rule covers the whole site. Return '' when
@@ -109,11 +113,12 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     const name = u.hostname, path = decodeURIComponent(u.pathname);
     if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|onion|lan|corp)$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
     const transactionDoc=/^(www\.)?sqlite\.org$/.test(name)&&path==='/lang_transaction.html';
-    if(isAiAssistantHost(name)||(!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
+    const docContext=isDocsContext(name,path);
+    if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
     // A named reference topic ending in "_settings" is distinct from a settings screen.
     const screened=/^docs\./i.test(name)||/^\/docs\//i.test(path)
       ?path.replace(/(\/(?:concepts|reference|api)\/[a-z][\w-]*_)settings(?=\/?$)/i,'$1topic'):path;
-    if (privateHost.test(name) || privateProvider.test(name) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened)) || path.length > 230) return null;
+    if (privateHost.test(name) || privateProvider.test(name) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext)) || path.length > 230) return null;
     // Path slugs can contain personal identifiers or escaping designed to hide them.
     if (!/^[a-zA-Z0-9/_.~+()-]*$/.test(path) || u.pathname !== path || /[a-f0-9]{24,}|[a-zA-Z0-9]{40,}/.test(path)) return null;
     // Long, readable product and article slugs used to trip the token filter.
@@ -198,16 +203,35 @@ export function researchAddress(raw,hosts=[]){
   if(!safe?.reopenUrl)return base;
   return {...safe,reopenUrl:u.href,exactKind:'Clean link',rich:true,basic:base};
 }
+// Turn a rich event back into a safe basic event. Keep a safe public parameter
+// from reopenUrl (video, item or page identity); otherwise fall back to the
+// clean base address. Sections and variants become their base page. A blocked
+// row keeps its failed marker and never regains a reopen address.
+export function redactResearch(event){
+  if(!event||typeof event!=='object')return null;
+  let safe=null,reopenUrl=null;
+  const candidates=[event.reopenUrl,event.url].filter(value=>typeof value==='string'&&value);
+  for(const candidate of candidates){
+    const info=sanitizeProjectUrl(candidate,[]);
+    if(!info?.url)continue;
+    if(event.failed){safe=info;break;}
+    if(info.reopenUrl){safe=info;reopenUrl=info.reopenUrl;break;}
+  }
+  if(!safe)return null;
+  const {rich,basic,query,pageTitle,description,headings,activeMs,switches,exactKind,reopenUrl:ignoredReopen,url:ignoredUrl,failed,...rest}=event;
+  if(event.failed){
+    return {...rest,...safe,url:safe.url,reopenUrl:null,failed:true,pageTitle:safe.title};
+  }
+  const title=cleanText(pageTitle??'',180)||safe.title;
+  return {...rest,...safe,url:safe.url,reopenUrl,pageTitle:title};
+}
 export function forgetResearch(event){
   if(!event||typeof event!=='object')return event;
   let search=!!event.query;
   if(!search){try{const u=new URL(event.reopenUrl||event.url||'');search=isGoogleSearchHost(u.hostname)&&u.pathname==='/search'&&u.searchParams.has('q')}catch{}}
-  if(search)return null;
-  if(!event.rich&&event.exactKind!=='Section'&&event.exactKind!=='Variant'&&!event.basic)return event;
-  const base=sanitizeProjectUrl(event.url||event.reopenUrl,[]);
-  if(!base?.reopenUrl)return null;
-  const {rich,basic,query,pageTitle,description,headings,activeMs,switches,exactKind,...rest}=event;
-  return {...rest,...base,pageTitle:cleanText(pageTitle??'',180)||base.title,...(event.failed?{reopenUrl:null}:{})};
+  if(search&&!event.failed)return null;
+  if(!event.rich&&event.exactKind!=='Section'&&event.exactKind!=='Variant'&&!event.basic&&!event.failed)return event;
+  return redactResearch(event);
 }
 // Visits someone named, noted, moved or decided on stay until they delete
 // them. Only untouched visits follow the retention period and the size limit.

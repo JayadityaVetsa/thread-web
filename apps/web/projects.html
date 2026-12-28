@@ -17,7 +17,7 @@
   <h1>What Thread knows, and what it never keeps.</h1>
   <p class="lead">Everything on this page stays in this browser. Thread has no account, no server and no analytics.</p>
   <div id="notice" class="empty" role="status" aria-live="polite" hidden></div>
-  <div id="captureWarning" class="empty" role="alert" hidden></div>
+  <div id="captureWarning" class="empty" role="alert" hidden><span id="captureWarningText"></span> <button id="clearCaptureError" class="ghost" type="button" hidden>Dismiss</button></div>
   <button id="retryLoad" class="ghost" type="button" hidden>Try again</button>
 
   <section class="stats" aria-label="Saved activity">
@@ -43,7 +43,7 @@
         Thread still has Chrome history access. <button id="removeHistoryAccess" class="ghost" type="button">Remove history access</button>
       </div>
       <label class="switch"><input type="checkbox" id="paused"><span>Capture new visits<small>Turn off to pause saving any new pages.</small></span></label>
-      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording, safe page sections, and product variants so searches connect to pages. Turning this off removes stored search terms from captured visits. Saved maps and backups stay unchanged.</small></span></label>
+      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms and rich details<small>Keeps clean Google search wording, safe page sections, and product variants so searches connect to pages. Turning this off removes stored search terms, sections, and variants from captured visits. Saved maps and backups stay unchanged.</small></span></label>
       <label class="field">Keep visits for
         <select id="days">
           <option value="1">1 day</option>

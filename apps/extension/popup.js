@@ -19,7 +19,7 @@ async function openPage(path) {
     const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
     if (existing?.id != null) {
       const patch = { active: true };
-      if (path.includes('#') && existing.url !== target) patch.url = target;
+      if (existing.url !== target) patch.url = target;
       await api.tabs.update(existing.id, patch);
       return;
     }
@@ -36,15 +36,23 @@ async function send(message) {
   }
 }
 
-function showError(text) {
-  const notice = $('#notice');
-  notice.hidden = false;
-  notice.textContent = text;
+function showError(text, canDismiss = false) {
+  $('#notice').hidden = false;
+  $('#noticeText').textContent = text;
+  $('#clearError').hidden = !canDismiss;
+}
+function hideNotice() {
+  $('#notice').hidden = true;
+  $('#noticeText').textContent = '';
+  $('#clearError').hidden = true;
 }
 
+let renderSeq = 0;
 async function render() {
+  const seq = ++renderSeq;
   show('#retry', false);
   const response = await send({ type: 'projects:status' });
+  if (seq !== renderSeq) return;
   if (!response?.ok) {
     const pill = $('#status');
     pill.classList.add('paused');
@@ -64,8 +72,8 @@ async function render() {
   statusPill.classList.toggle('paused', status.paused);
   statusPill.querySelector('span').textContent = status.paused ? 'Paused' : 'Capturing';
   $('#captureToggle').checked = !status.paused;
-  if (status.captureError) showError(status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.');
-  else { $('#notice').hidden = true; $('#notice').textContent = ''; }
+  if (status.captureError) showError(status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.', true);
+  else hideNotice();
   $('#captureCard').hidden = false;
 
   const steps = status.map?.pending ?? [];
@@ -109,6 +117,11 @@ $('#retry').addEventListener('click', () => {
   const pill = $('#status');
   pill.querySelector('span').textContent = 'Checking…';
   render();
+});
+$('#clearError').addEventListener('click', async () => {
+  const response = await send({ type: 'projects:error:clear' });
+  if (!response?.ok) return showError(response?.error || 'Could not clear the warning.', true);
+  await render();
 });
 $('#captureToggle').addEventListener('change', async event => {
   const paused = !event.target.checked;

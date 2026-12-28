@@ -7,10 +7,35 @@ import {
 
 const ALARM = 'thread-maintenance';
 let queue = Promise.resolve();
+// Keep the safe error flag in session storage when possible. Session storage
+// is small and separate from the local quota that often causes the failure.
+async function readCaptureError() {
+  try {
+    if (chrome.storage.session) {
+      const data = await chrome.storage.session.get(KEYS.error);
+      if (data?.[KEYS.error]) return data[KEYS.error];
+    }
+  } catch {}
+  try {
+    const data = await chrome.storage.local.get(KEYS.error);
+    return data?.[KEYS.error] ?? null;
+  } catch { return null; }
+}
 async function noteCaptureError() {
-  try { await chrome.storage.local.set({ [KEYS.error]: { time: Date.now() } }); } catch {}
+  const value = { time: Date.now() };
+  let saved = false;
+  try {
+    if (chrome.storage.session) {
+      await chrome.storage.session.set({ [KEYS.error]: value });
+      saved = true;
+    }
+  } catch {}
+  if (!saved) {
+    try { await chrome.storage.local.set({ [KEYS.error]: value }); } catch {}
+  }
 }
 async function clearCaptureError() {
+  try { if (chrome.storage.session) await chrome.storage.session.remove(KEYS.error); } catch {}
   try { await chrome.storage.local.remove(KEYS.error); } catch {}
 }
 const serial = task => (queue = queue.then(task).catch(error => {
@@ -19,12 +44,12 @@ const serial = task => (queue = queue.then(task).catch(error => {
 }));
 
 async function read() {
-  const data = await chrome.storage.local.get([KEYS.events, KEYS.settings, KEYS.map, KEYS.error]);
+  const data = await chrome.storage.local.get([KEYS.events, KEYS.settings, KEYS.map]);
   return {
     events: Array.isArray(data[KEYS.events]) ? data[KEYS.events] : [],
     settings: normalizeSettings(data[KEYS.settings]),
     map: data[KEYS.map] ?? null,
-    error: data[KEYS.error] ?? null,
+    error: await readCaptureError(),
   };
 }
 
@@ -33,8 +58,7 @@ async function write(patch) {
   if ('events' in patch) out[KEYS.events] = patch.events;
   if ('settings' in patch) out[KEYS.settings] = patch.settings;
   if ('map' in patch) out[KEYS.map] = patch.map;
-  if ('error' in patch) out[KEYS.error] = patch.error;
-  await chrome.storage.local.set(out);
+  if (Object.keys(out).length) await chrome.storage.local.set(out);
 }
 
 async function ensureSettings() {
@@ -59,8 +83,19 @@ async function badge(map) {
 
 async function ensureAlarm() {
   try { if (await chrome.alarms.get(ALARM)) return; } catch {}
-  try { await chrome.alarms.create(ALARM, { periodInMinutes: 360 }); }
-  catch (error) { console.warn('Thread could not create the cleanup alarm:', error?.message || error); }
+  try {
+    let result;
+    const done = () => {
+      if (chrome.runtime?.lastError) console.warn('Thread could not create the cleanup alarm:', chrome.runtime.lastError.message);
+    };
+    try {
+      // Callback form works on Chrome 109; the Promise form starts in Chrome 111.
+      result = chrome.alarms.create(ALARM, { periodInMinutes: 360 }, done);
+    } catch {
+      result = chrome.alarms.create(ALARM, { periodInMinutes: 360 });
+    }
+    if (result && typeof result.then === 'function') await result;
+  } catch (error) { console.warn('Thread could not create the cleanup alarm:', error?.message || error); }
 }
 
 async function maintenance() {
@@ -111,6 +146,9 @@ async function recordUrl(tabId, url, title, openerTabId) {
     await saveTabState(tabs);
     return;
   }
+  // An initial about:blank or other non-HTTP update is not a real page and
+  // must not hide the opener link from the first HTTPS navigation.
+  if (!tabs[tabId] && !/^https?:\/\//i.test(String(url ?? ''))) return;
   // The opener link belongs to the tab's first navigation only. Later pages
   // in the same tab must not attach to whatever the opener tab shows now.
   const firstNavigation = !tabs[tabId];
@@ -212,6 +250,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (response.effects && 'events' in response.effects) patch.events = response.effects.events;
         if (response.effects && 'map' in response.effects) patch.map = response.effects.map;
         if (Object.keys(patch).length) await write(patch);
+        const clearsError = message?.type === 'projects:error:clear' || message?.type === 'projects:settings:set' ||
+          message?.type === 'projects:exclude' || message?.type === 'projects:unexclude' || message?.type === 'projects:clear';
+        if (clearsError) await clearCaptureError();
         if (response.effects && 'map' in response.effects) await badge(response.effects.map);
         if (message?.type === 'projects:clear') {
           await write({ events: [] });
