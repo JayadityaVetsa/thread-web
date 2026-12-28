@@ -71,6 +71,7 @@ for (const url of [
   'https://pi.math.cornell.edu/~alpha',
   'https://community.example.org/threads/alpha.123',
   'https://example.org/forums/threads/topic.123',
+  'https://example.org/community/threads/topic.123',
 ]) {
   check('public page not mistaken for AI chat ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
 }

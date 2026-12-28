@@ -31,7 +31,7 @@ function isAiAssistantHost(hostname){
   return [...aiAssistantHosts].some(domain=>host===domain||host.endsWith('.'+domain));
 }
 const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|messages|threads)(?:\/|$)/i;
-const publicThreadPath=/^(?:\/forums?)?\/threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
+const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 export function privateAddressPath(path){
   if(!privatePath.test(path))return false;
   if(credential.test(path))return true;
