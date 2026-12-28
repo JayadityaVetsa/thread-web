@@ -134,6 +134,9 @@ assert.deepEqual(disallowedRuntimeImports('const p = x; const o = { import() { r
 assert.deepEqual(disallowedRuntimeImports("import('https://evil.example/x.js')\n{ const a = 1; }"), ['https://evil.example/x.js'], 'remote dynamic import followed by an ASI block fails closed');
 assert.deepEqual(disallowedRuntimeImports("import(remote)\n{ const a = 1; }"), ['<computed dynamic import>'], 'computed dynamic import followed by an ASI block fails closed');
 assert.deepEqual(disallowedRuntimeImports('const o = { import() { return 1; } }; class A { import(x) { return x; } }'), [], 'object and class methods named import remain allowed');
+assert.deepEqual(disallowedRuntimeImports('const o = { import(x)\n{ return x; } }; class A {\n import(x)\n { return x; }\n}'), [], 'multiline object and class methods named import remain allowed');
+assert.deepEqual(disallowedRuntimeImports("class A { static { import(remote)\n{ const a = 1; } } }"), ['<computed dynamic import>'], 'dynamic import in a class static block followed by an ASI block fails closed');
+assert.deepEqual(disallowedRuntimeImports("const o = { m() { return import(remote)\n{ const a = 1; } } };"), ['<computed dynamic import>'], 'dynamic import in a method body followed by an ASI block fails closed');
 assert.deepEqual(
   disallowedRuntimeImports("import(('node:fs')); import(('./ok.mjs'));"),
   ['node:fs'],

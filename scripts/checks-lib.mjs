@@ -7,7 +7,7 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'yield', 'await', 'else', 'do', 'new', 'default',
 ]);
 const CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'with', 'switch', 'catch']);
-const BLOCK_PREFIX_KEYWORDS = new Set(['else', 'do', 'try', 'finally', 'catch']);
+const BLOCK_PREFIX_KEYWORDS = new Set(['else', 'do', 'try', 'finally', 'catch', 'static']);
 const OPERATORS = [
   '>>>=', '===', '!==', '>>>', '**=', '<<=', '>>=', '&&=', '||=', '??=', '...',
   '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>',
@@ -99,6 +99,8 @@ function tokenize(source) {
     if (value === '{') {
       let block = !prev || (prev.type === 'punct' && ((prev.value === ')' && prev.controlParen === true) || prev.value === ';' || prev.value === '{')) ||
         (prev.type === 'id' && BLOCK_PREFIX_KEYWORDS.has(prev.value));
+      const functionBody = (prev?.type === 'punct' && prev.value === '=>') ||
+        (prev?.type === 'punct' && prev.value === ')' && prev.controlParen !== true);
       if (prev?.type === 'punct' && prev.value === ')') {
         let depth = 0, open = -1;
         for (let index = tokens.length - 1; index >= 0; index--) {
@@ -117,9 +119,11 @@ function tokenize(source) {
         }
       }
       const classIndex = classKeyword();
-      if (classIndex >= 0) block = statementStart(classIndex);
+      const classBody = classIndex >= 0;
+      if (classBody) block = statementStart(classIndex);
       braceStack.push(block);
-      emit({ type: 'punct', value });
+      const role = classBody ? 'class' : functionBody ? 'function' : block ? 'block' : 'object';
+      emit({ type: 'punct', value, role });
       return;
     }
     if (value === '}') {
@@ -244,8 +248,11 @@ function scanModuleImports(source) {
     if (after?.type !== 'punct' || (after.value !== ')' && after.value !== ',')) return null;
     return { value, next: index };
   };
+  const braceContexts = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
+    if (token.type === 'punct' && token.value === '{') { braceContexts.push(token); continue; }
+    if (token.type === 'punct' && token.value === '}') { braceContexts.pop(); continue; }
     if (token.type !== 'id') continue;
     if (token.value === 'import') {
       const prev = tokens[i - 1];
@@ -262,7 +269,12 @@ function scanModuleImports(source) {
           if (part.value === '(') depth++;
           else if (part.value === ')' && --depth === 0) { closes = j; break; }
         }
-        if (closes >= 0 && tokens[closes + 1]?.type === 'punct' && tokens[closes + 1].value === '{' && !tokens[closes + 1].newlineBefore) continue;
+        const enclosing = braceContexts[braceContexts.length - 1];
+        const memberStart = prev && ((prev.type === 'punct' && ['{', ',', ';', '}'].includes(prev.value)) ||
+          (prev.type === 'id' && ['async', 'static', 'get', 'set'].includes(prev.value)) ||
+          (prev.type === 'punct' && prev.value === '*'));
+        const methodContext = !!enclosing && (enclosing.role === 'object' || enclosing.role === 'class') && memberStart;
+        if (closes >= 0 && tokens[closes + 1]?.type === 'punct' && tokens[closes + 1].value === '{' && methodContext) continue;
         const argument = parenthesizedSpecifier(i + 2);
         if (argument) add(argument.value);
         else computed++;
