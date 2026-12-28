@@ -11,6 +11,7 @@ export const KEYS = Object.freeze({
   settings: 'thread.capture.settings',
   tabs: 'thread.capture.tabs',
   map: 'thread.day.capture',
+  error: 'thread.capture.error',
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -158,6 +159,12 @@ export function pruneEvents(events, settings, now = Date.now(), keep = new Set()
   return retain(safe, now, rules.days, keep);
 }
 
+// Compare the cleaned list with stored data so content-only cleanup is saved.
+export function eventsEqual(a, b) {
+  try { return JSON.stringify(Array.isArray(a) ? a : []) === JSON.stringify(Array.isArray(b) ? b : []); }
+  catch { return false; }
+}
+
 // Capture ids that belong to pages the user touched in the saved map.
 export function mapKeptIds(map) {
   const kept = new Set();
@@ -227,6 +234,71 @@ export function mapSummary(map) {
 
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.
 // Kept pure so the message contract can be tested without Chrome.
+export function validSavedMap(next) {
+  if (!next || typeof next !== 'object' || Array.isArray(next)) return false;
+  if (!Array.isArray(next.events) || !Array.isArray(next.groups)) return false;
+  if (next.events.length < 1 || next.events.length > EVENT_LIMIT || next.groups.length < 1 || next.groups.length > 4000) return false;
+  const eventIds = new Set(), groupIds = new Set(), noteIds = new Set();
+  for (const e of next.events) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
+    if (typeof e.id !== 'string' || !e.id || e.id.length > 100 || eventIds.has(e.id)) return false;
+    if (typeof e.time !== 'number' || !Number.isFinite(e.time)) return false;
+    eventIds.add(e.id);
+  }
+  for (const g of next.groups) {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) return false;
+    if (typeof g.id !== 'string' || !g.id || g.id.length > 100 || groupIds.has(g.id)) return false;
+    if (typeof g.title !== 'string' || g.title.length > 300 || !Array.isArray(g.ids) || !g.ids.length) return false;
+    const seen = new Set();
+    for (const id of g.ids) {
+      if (typeof id !== 'string' || !eventIds.has(id) || seen.has(id)) return false;
+      seen.add(id);
+    }
+    groupIds.add(g.id);
+  }
+  const notes = next.notes === undefined ? [] : next.notes;
+  if (!Array.isArray(notes) || notes.length > 2000) return false;
+  for (const n of notes) {
+    if (!n || typeof n !== 'object' || Array.isArray(n)) return false;
+    if (typeof n.id !== 'string' || !n.id || n.id.length > 100 || noteIds.has(n.id)) return false;
+    if (typeof n.title !== 'string' || n.title.length > 600) return false;
+    if (n.kind !== undefined && !['note', 'word'].includes(n.kind)) return false;
+    if (n.titleOverride !== undefined && (typeof n.titleOverride !== 'string' || n.titleOverride.length > 600)) return false;
+    noteIds.add(n.id);
+  }
+  const knownIds = new Set([...eventIds, ...groupIds, ...noteIds]);
+  const links = next.links === undefined ? [] : next.links;
+  if (!Array.isArray(links) || links.length > 6000) return false;
+  for (const l of links) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
+    if (typeof l.a !== 'string' || typeof l.b !== 'string' || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
+    if (l.ids !== undefined && (!Array.isArray(l.ids) || l.ids.length > EVENT_LIMIT || !l.ids.every(id => typeof id === 'string'))) return false;
+    if (l.reason !== undefined && typeof l.reason !== 'string') return false;
+    if (l.score !== undefined && (typeof l.score !== 'number' || !Number.isFinite(l.score))) return false;
+  }
+  const hidden = next.hidden === undefined ? [] : next.hidden;
+  if (!Array.isArray(hidden) || hidden.length > 6000 || !hidden.every(k => typeof k === 'string' && k.length <= 220)) return false;
+  const steps = next.steps === undefined ? [] : next.steps;
+  if (!Array.isArray(steps) || steps.length > 2000) return false;
+  for (const s of steps) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+    if (typeof s.target !== 'string' || !knownIds.has(s.target)) return false;
+    if (typeof s.body !== 'string' || !s.body.trim() || s.body.length > 280 || typeof s.done !== 'boolean') return false;
+  }
+  const expanded = next.expanded === undefined ? [] : next.expanded;
+  if (!Array.isArray(expanded) || expanded.length > 4000 || !expanded.every(id => typeof id === 'string' && knownIds.has(id))) return false;
+  if (next.positions !== undefined) {
+    if (!next.positions || typeof next.positions !== 'object' || Array.isArray(next.positions)) return false;
+    for (const pos of Object.values(next.positions)) {
+      if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+      if (typeof pos.x !== 'number' || !Number.isFinite(pos.x) || typeof pos.y !== 'number' || !Number.isFinite(pos.y)) return false;
+      if (Math.abs(pos.x) > 1000000 || Math.abs(pos.y) > 1000000) return false;
+    }
+  }
+  if (next.name !== undefined && (typeof next.name !== 'string' || next.name.length > 100)) return false;
+  return true;
+}
+
 export function handleMessage(message, state, now = Date.now()) {
   const events = Array.isArray(state.events) ? state.events : [];
   const settings = normalizeSettings(state.settings);
@@ -240,6 +312,10 @@ export function handleMessage(message, state, now = Date.now()) {
           ...settings,
           count: snapshotEvents(events, settings, now, keep).length,
           map: mapSummary(map),
+          captureError: state.error && typeof state.error === 'object' ? {
+            time: Number.isFinite(Number(state.error.time)) ? Number(state.error.time) : 0,
+            message: 'Thread could not save recent data. Browser storage may be full or unavailable.',
+          } : null,
         },
       };
     case 'projects:snapshot': {
@@ -312,18 +388,7 @@ export function handleMessage(message, state, now = Date.now()) {
       return { ok: true, value: { events: [] }, effects: { events: [] } };
     case 'day:save': {
       const next = message.map;
-      const validEntry = (value, listKey) => value && typeof value === 'object' && !Array.isArray(value) &&
-        typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 100 &&
-        (listKey !== 'groups' || Array.isArray(value.ids) && value.ids.every(id => typeof id === 'string'));
-      const optionalList = key => next?.[key] === undefined || Array.isArray(next[key]);
-      const invalidMap = !next || typeof next !== 'object' || Array.isArray(next) ||
-        !Array.isArray(next.events) || !Array.isArray(next.groups) ||
-        next.events.length > EVENT_LIMIT || next.groups.length > 4000 ||
-        !next.events.every(e => validEntry(e, 'events')) ||
-        !next.groups.every(g => validEntry(g, 'groups')) ||
-        !['notes', 'links', 'hidden', 'steps', 'expanded'].every(optionalList) ||
-        (next.positions !== undefined && (typeof next.positions !== 'object' || next.positions === null || Array.isArray(next.positions)));
-      if (invalidMap) return { ok: false, error: 'Invalid map.' };
+      if (!validSavedMap(next)) return { ok: false, error: 'Invalid map.' };
       const current = map?.revision ?? null;
       if ((message.expected ?? null) !== current) return { ok: false, error: 'Map changed in another tab.' };
       return {

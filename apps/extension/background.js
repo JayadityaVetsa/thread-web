@@ -2,19 +2,29 @@
 // answers requests from the Thread pages, and never sends data over a network.
 import {
   KEYS, normalizeSettings, captureVisit, addVisitResult, mapKeptIds, updateTitle, pruneEvents,
-  filterExcluded, handleMessage, mapSummary,
+  filterExcluded, handleMessage, mapSummary, eventsEqual,
 } from './store.mjs';
 
 const ALARM = 'thread-maintenance';
 let queue = Promise.resolve();
-const serial = task => (queue = queue.then(task).catch(error => console.warn('Thread capture task failed:', error?.message || error)));
+async function noteCaptureError() {
+  try { await chrome.storage.local.set({ [KEYS.error]: { time: Date.now() } }); } catch {}
+}
+async function clearCaptureError() {
+  try { await chrome.storage.local.remove(KEYS.error); } catch {}
+}
+const serial = task => (queue = queue.then(task).catch(error => {
+  console.warn('Thread capture task failed:', error?.message || error);
+  return noteCaptureError();
+}));
 
 async function read() {
-  const data = await chrome.storage.local.get([KEYS.events, KEYS.settings, KEYS.map]);
+  const data = await chrome.storage.local.get([KEYS.events, KEYS.settings, KEYS.map, KEYS.error]);
   return {
     events: Array.isArray(data[KEYS.events]) ? data[KEYS.events] : [],
     settings: normalizeSettings(data[KEYS.settings]),
     map: data[KEYS.map] ?? null,
+    error: data[KEYS.error] ?? null,
   };
 }
 
@@ -23,6 +33,7 @@ async function write(patch) {
   if ('events' in patch) out[KEYS.events] = patch.events;
   if ('settings' in patch) out[KEYS.settings] = patch.settings;
   if ('map' in patch) out[KEYS.map] = patch.map;
+  if ('error' in patch) out[KEYS.error] = patch.error;
   await chrome.storage.local.set(out);
 }
 
@@ -46,20 +57,18 @@ async function badge(map) {
   } catch {}
 }
 
-async function applyEffects(effects) {
-  if (!effects) return;
-  const patch = {};
-  if ('events' in effects) patch.events = effects.events;
-  if ('map' in effects) patch.map = effects.map;
-  if (Object.keys(patch).length) await write(patch);
-  if ('map' in effects) await badge(effects.map);
+async function ensureAlarm() {
+  try { if (await chrome.alarms.get(ALARM)) return; } catch {}
+  try { await chrome.alarms.create(ALARM, { periodInMinutes: 360 }); }
+  catch (error) { console.warn('Thread could not create the cleanup alarm:', error?.message || error); }
 }
 
 async function maintenance() {
   const state = await read();
   const pruned = pruneEvents(filterExcluded(state.events, state.settings), state.settings, Date.now(), mapKeptIds(state.map));
-  if (pruned.length !== state.events.length) await write({ events: pruned });
+  if (!eventsEqual(pruned, state.events)) await write({ events: pruned });
   await badge(state.map);
+  if (state.error) await clearCaptureError();
 }
 
 async function tabState() {
@@ -121,6 +130,7 @@ async function recordUrl(tabId, url, title, openerTabId) {
   await write({ events: added.events });
   tabs[tabId] = { eventId: added.eventId, url: result.event.url, time: now };
   await saveTabState(tabs);
+  if (state.error) await clearCaptureError();
 }
 
 async function recordTitle(tabId, title) {
@@ -145,21 +155,17 @@ async function recordTitle(tabId, title) {
 chrome.runtime.onInstalled.addListener(details => {
   serial(async () => {
     await ensureSettings();
+    await ensureAlarm();
     await maintenance();
-    chrome.alarms.create(ALARM, { periodInMinutes: 360 });
     if (details.reason === 'install') {
       await chrome.tabs.create({ url: chrome.runtime.getURL('apps/extension/welcome.html') });
     }
   });
 });
 
-async function badgesRefresh() {
-  const state = await read();
-  await badge(state.map);
-}
-
 chrome.runtime.onStartup.addListener(() => serial(async () => {
   await ensureSettings();
+  await ensureAlarm();
   await maintenance();
 }));
 
@@ -228,4 +234,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[KEYS.map]) badge(changes[KEYS.map].newValue);
 });
 
-ensureSettings().catch(() => {});
+// Serialize startup work with capture and settings messages so defaults never
+// overwrite a concurrent user choice.
+serial(async () => {
+  await ensureSettings();
+  await ensureAlarm();
+});

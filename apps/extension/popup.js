@@ -64,8 +64,8 @@ async function render() {
   statusPill.classList.toggle('paused', status.paused);
   statusPill.querySelector('span').textContent = status.paused ? 'Paused' : 'Capturing';
   $('#captureToggle').checked = !status.paused;
-  $('#notice').hidden = true;
-  $('#notice').textContent = '';
+  if (status.captureError) showError(status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.');
+  else { $('#notice').hidden = true; $('#notice').textContent = ''; }
   $('#captureCard').hidden = false;
 
   const steps = status.map?.pending ?? [];

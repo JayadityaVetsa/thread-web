@@ -17,6 +17,7 @@
   <h1>What Thread knows, and what it never keeps.</h1>
   <p class="lead">Everything on this page stays in this browser. Thread has no account, no server and no analytics.</p>
   <div id="notice" class="empty" role="status" aria-live="polite" hidden></div>
+  <div id="captureWarning" class="empty" role="alert" hidden></div>
   <button id="retryLoad" class="ghost" type="button" hidden>Try again</button>
 
   <section class="stats" aria-label="Saved activity">
@@ -38,8 +39,11 @@
 
     <section class="card">
       <h2>Privacy controls</h2>
+      <div id="historyAccess" class="empty" role="alert" hidden>
+        Thread still has Chrome history access. <button id="removeHistoryAccess" class="ghost" type="button">Remove history access</button>
+      </div>
       <label class="switch"><input type="checkbox" id="paused"><span>Capture new visits<small>Turn off to pause saving any new pages.</small></span></label>
-      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording so searches connect to pages. Turning this off removes stored search terms and keeps only clean addresses.</small></span></label>
+      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording and safe page sections so searches connect to pages. Turning this off removes stored search terms from captured visits. Saved maps and backups stay unchanged.</small></span></label>
       <label class="field">Keep visits for
         <select id="days">
           <option value="1">1 day</option>
@@ -50,14 +54,14 @@
           <option value="90">90 days</option>
         </select>
       </label>
-      <p class="muted">Always skipped: accounts, email, banking, health, payments, password pages and private addresses. Only addresses and page titles are kept, never page content, form fields or passwords.</p>
+      <p class="muted">Always skipped: accounts, email, AI assistants, banking, health, payments, password pages and private addresses. Basic capture keeps only clean addresses and safe titles; rich capture can add search terms and safe sections. Thread never keeps page content, form fields or passwords.</p>
     </section>
   </div>
 
   <div class="columns">
     <section class="card">
       <h2>Excluded sites</h2>
-      <p class="muted">Thread never saves pages from these sites. A full address or path is reduced to its site name; example.com also covers www.example.com. Adding a site removes its saved visits.</p>
+      <p class="muted">Thread never saves pages from these sites. A full address or path is reduced to its site name; example.com also covers www.example.com. Adding a site removes its captured visits. Saved map pages stay until you remove them in Thread.</p>
       <form id="addHostForm" class="row">
         <input id="addHost" type="text" class="grow" spellcheck="false" autocomplete="off" placeholder="example.com" aria-label="Site to exclude">
         <button class="ghost" type="submit">Exclude site</button>
@@ -66,7 +70,7 @@
     </section>
     <section class="card">
       <h2>Saved sites</h2>
-      <p class="muted">Sites with saved visits. Exclude any site to remove its visits now.</p>
+      <p class="muted">Sites with captured visits. Exclude any site to remove its captured visits now.</p>
       <div id="siteList" class="sites"></div>
     </section>
   </div>

@@ -33,6 +33,32 @@ function notice(text, error = false) {
   el.classList.toggle('error', error);
 }
 
+let settingsReady = false;
+function setReady(ready, showRetry = false) {
+  settingsReady = ready;
+  for (const id of ['start', 'sample']) $('#' + id).disabled = !ready;
+  $('#retry').hidden = !showRetry;
+}
+
+async function loadSettings() {
+  setReady(false);
+  notice('Loading settings…');
+  try {
+    const response = await send({ type: 'projects:settings:get' });
+    if (!response?.ok || !response.value) throw Error(response?.error || 'Open this page from the Thread extension.');
+    const settings = response.value;
+    $('#days').value = String(settings.days);
+    // Search terms are opt-in. Never check this box for the user.
+    $('#rich').checked = settings.richCapture;
+    $('#hosts').value = settings.excludedHosts.join('\n');
+    setReady(true);
+    notice('');
+  } catch (error) {
+    notice(error?.message || 'Could not load settings. Reload and try again.', true);
+    setReady(false, true);
+  }
+}
+
 async function save(extra = {}) {
   const { hosts, rejected } = hostsFrom($('#hosts').value);
   if (rejected.length) {
@@ -61,6 +87,7 @@ async function save(extra = {}) {
 }
 
 $('#start').addEventListener('click', async () => {
+  if (!settingsReady) { notice('Settings are not ready. Choose Try again before you start.', true); return; }
   try {
     await save();
     const target = api ? api.runtime.getURL('index.html') : 'index.html';
@@ -71,6 +98,7 @@ $('#start').addEventListener('click', async () => {
 });
 
 $('#sample').addEventListener('click', async () => {
+  if (!settingsReady) { notice('Settings are not ready. Choose Try again before you start.', true); return; }
   try {
     await save();
     const target = api ? api.runtime.getURL('index.html#sample') : 'index.html#sample';
@@ -81,20 +109,6 @@ $('#sample').addEventListener('click', async () => {
 });
 
 $('#hosts').addEventListener('input', () => $('#hosts').removeAttribute('aria-invalid'));
+$('#retry').addEventListener('click', () => loadSettings());
 
-(async () => {
-  try {
-    const response = await send({ type: 'projects:settings:get' });
-    if (!response?.ok) {
-      notice(response?.error || 'Open this page from the Thread extension.', true);
-      return;
-    }
-    const settings = response.value;
-    $('#days').value = String(settings.days);
-    // Search terms are opt-in. Never check this box for the user.
-    $('#rich').checked = settings.richCapture;
-    $('#hosts').value = settings.excludedHosts.join('\n');
-  } catch (error) {
-    notice(error?.message || 'Could not load settings. Reload and try again.', true);
-  }
-})();
+loadSettings();

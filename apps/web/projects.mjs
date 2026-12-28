@@ -77,6 +77,11 @@ function render() {
   $('#themeCount').textContent = map ? map.groups.length : 0;
   $('#themeRange').textContent = map ? map.visits + (map.visits === 1 ? ' mapped visit' : ' mapped visits') : 'No map yet';
   $('#stepCount').textContent = map ? map.pending.length : 0;
+  const warning = $('#captureWarning');
+  if (warning) {
+    warning.hidden = !status.captureError;
+    warning.textContent = status.captureError ? (status.captureError.message || 'Thread could not save recent data. Browser storage may be full or unavailable.') : '';
+  }
   $('#mapUpdated').textContent = map?.updated ? 'Updated ' + fmt(map.updated) : '';
   $('#mapEmpty').hidden = Boolean(map && map.groups.length);
   $('#mapGroups').innerHTML = (map?.groups ?? []).map(g =>
@@ -93,6 +98,7 @@ function render() {
 function showLoadError(message) {
   $('#notice').hidden = false;
   $('#notice').textContent = message;
+  if ($('#captureWarning')) $('#captureWarning').hidden = true;
   $('#retryLoad').hidden = false;
   document.querySelectorAll('section.card,section.stats').forEach(el => el.hidden = true);
   $('.danger').hidden = true;
@@ -119,6 +125,17 @@ async function load() {
   state.status = statusResponse.value;
   state.events = Array.isArray(snapshot.value?.events) ? snapshot.value.events : [];
   render();
+  await refreshHistoryAccess();
+}
+
+async function refreshHistoryAccess() {
+  const el = $('#historyAccess');
+  if (!el) return;
+  if (!api?.permissions?.contains) { el.hidden = true; return; }
+  try {
+    const has = await api.permissions.contains({ permissions: ['history'] });
+    el.hidden = !has;
+  } catch { el.hidden = true; }
 }
 
 async function updateSettings(settings, message) {
@@ -135,7 +152,7 @@ async function updateSettings(settings, message) {
 $('#paused').addEventListener('change', event => updateSettings({ paused: !event.target.checked }, event.target.checked ? 'Capture resumed' : 'Capture paused'));
 $('#rich').addEventListener('change', event => updateSettings(
   { richCapture: event.target.checked },
-  event.target.checked ? 'Search terms will be kept for new visits' : 'Stored search terms removed. Only clean addresses are saved.'
+  event.target.checked ? 'Search terms will be kept for new visits and imports' : 'Captured search terms removed. Saved maps stay unchanged.'
 ));
 $('#days').addEventListener('change', event => updateSettings({ days: Number(event.target.value) }, 'Retention updated'));
 
@@ -154,7 +171,7 @@ $('#addHostForm').addEventListener('submit', async event => {
   $('#addHost').value = '';
   toast(response.alreadyExcluded
     ? accepted + ' was already excluded.'
-    : accepted + ' excluded. Its saved visits were removed.');
+    : accepted + ' excluded. Its captured visits were removed.');
   await load();
 });
 
@@ -185,8 +202,19 @@ $('#siteList').addEventListener('click', async event => {
   pendingExclude = '';
   const response = await send({ type: 'projects:exclude', host });
   if (!response?.ok) return toast(response?.error || 'Could not exclude that site.', true);
-  toast(host + ' excluded. Its saved visits were removed.');
+  toast(host + ' excluded. Its captured visits were removed.');
   await load();
+});
+
+$('#removeHistoryAccess').addEventListener('click', async () => {
+  if (!api?.permissions?.remove) return;
+  try {
+    const removed = await api.permissions.remove({ permissions: ['history'] });
+    toast(removed ? 'History access removed.' : 'Chrome still has history access. Remove it in Chrome extension settings.', !removed);
+  } catch {
+    toast('Could not remove history access. Remove it in Chrome extension settings.', true);
+  }
+  await refreshHistoryAccess();
 });
 
 $('#clear').addEventListener('click', () => $('#confirm').showModal());

@@ -3,7 +3,7 @@
 import {
   normalizeSettings, captureVisit, addVisit, addVisitResult, mapKeptIds, redactRichEvents,
   updateTitle, filterExcluded, snapshotEvents, pruneEvents, handleMessage, addExcludedHost,
-  removeExcludedHost, KEYS, DEFAULT_SETTINGS,
+  removeExcludedHost, eventsEqual, KEYS, DEFAULT_SETTINGS,
 } from '../apps/extension/store.mjs';
 import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
@@ -21,6 +21,13 @@ function check(name, condition, detail = '') {
 const welcomeHtmlText = readFileSync(new URL('../apps/extension/welcome.html', import.meta.url), 'utf8');
 const welcomeScriptText = readFileSync(new URL('../apps/extension/welcome.js', import.meta.url), 'utf8');
 const backgroundText = readFileSync(new URL('../apps/extension/background.js', import.meta.url), 'utf8');
+const projectsHtmlText = readFileSync(new URL('../apps/web/projects.html', import.meta.url), 'utf8');
+check('onboarding actions wait for settings load', /<button id="start"[^>]*disabled/.test(welcomeHtmlText) && /<button id="sample"[^>]*disabled/.test(welcomeHtmlText) && /id="retry"/.test(welcomeHtmlText) && welcomeScriptText.includes('settingsReady'));
+check('onboarding copy describes permission cleanup truthfully', !/gives the permission back straight away/i.test(welcomeHtmlText) && /tries to remove/i.test(welcomeHtmlText));
+check('privacy copy separates captures from saved maps', projectsHtmlText.includes('Saved maps and backups stay unchanged') && projectsHtmlText.includes('AI assistants') && projectsHtmlText.includes('historyAccess'));
+check('worker serializes startup work and keeps the alarm', backgroundText.includes('async function ensureAlarm') && backgroundText.includes('chrome.alarms.get') && backgroundText.includes('eventsEqual(pruned, state.events)') && !backgroundText.includes('async function badgesRefresh'));
+check('worker records and clears capture errors', backgroundText.includes('async function noteCaptureError') && backgroundText.includes('clearCaptureError') && backgroundText.includes('KEYS.error'));
+check('projects page includes capture warning and history cleanup controls', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('removeHistoryAccess'));
 check('onboarding search terms checkbox is unchecked by default', /id="rich"/.test(welcomeHtmlText) && !/<input[^>]*id="rich"[^>]*checked/.test(welcomeHtmlText));
 check('onboarding mirrors stored rich setting', welcomeScriptText.includes("$('#rich').checked = settings.richCapture"));
 check('worker has no raw late-title fallback', !/slice\(0,\s*180\)/.test(backgroundText) && !/String\(title\)\.trim\(\)/.test(backgroundText));
@@ -46,6 +53,32 @@ for (const host of ['google.xx', 'google.ss', 'google.com.evil', 'notgoogle.com'
   check('google lookalike host rejected ' + host, !info?.query && !info?.reopenUrl);
 }
 check('google search host allowlist is shared', isGoogleSearchHost('www.google.co.uk') && isGoogleSearchHost('google.com.br') && !isGoogleSearchHost('google.xx'));
+
+// AI assistant pages are private in both basic and rich capture.
+for (const url of [
+  'https://notebooklm.google.com/notebook/12345678-1234-1234-1234-123456789abc',
+  'https://aistudio.google.com/app/prompts/new', 'https://poe.com/', 'https://character.ai/',
+  'https://you.com/', 'https://pi.ai/', 'https://www.deepseek.com/', 'https://chat.qwen.ai/',
+  'https://www.meta.ai/', 'https://chat.mistral.ai/', 'https://huggingchat.com/',
+  'https://www.phind.com/', 'https://blackbox.ai/', 'https://example.com/chat/notes',
+]) {
+  check('ai host rejected in basic mode ' + url, sanitizeProjectUrl(url) === null);
+  check('ai host rejected in rich mode ' + url, researchAddress(url) === null);
+}
+check('public forum thread still allowed', sanitizeProjectUrl('https://forums.example.com/threads/topic.123')?.reopenUrl === 'https://forums.example.com/threads/topic.123');
+
+// Rich mode only keeps strict docs sections and product variants.
+const safeSection = researchAddress('https://sqlite.org/wal.html#section', []);
+check('rich docs section kept', safeSection?.exactKind === 'Section' && safeSection?.reopenUrl === 'https://sqlite.org/wal.html#section');
+const safeVariant = researchAddress('https://nuphy.com/products/air75-v3?variant=123', []);
+check('rich product variant kept', safeVariant?.exactKind === 'Variant' && safeVariant?.reopenUrl === 'https://nuphy.com/products/air75-v3?variant=123');
+for (const url of [
+  'https://example.com/article#alice-smith', 'https://example.com/article#invoice-2026',
+  'https://example.com/article#meeting-notes', 'https://example.com/article#session-12345',
+  'https://sqlite.org/wal.html?variant=12', 'https://example.com/page?variant=12',
+]) {
+  check('unsafe rich fragment or variant rejected ' + url, !researchAddress(url, [])?.reopenUrl);
+}
 
 // Capture respects pause, protocol, exclusions and privacy.
 const base = normalizeSettings({});
@@ -109,20 +142,22 @@ check('host removal', removeExcludedHost(hosts, 'https://www.example.com/x').exc
 check('excluded() normalizes saved hosts', excluded('https://example.com/x', ['www.example.com']) && excluded('https://www.example.com/x', ['example.com']));
 
 // Turning off rich capture removes stored search terms and rich details.
-const richVariant = captureVisit({ url: 'https://sqlite.org/wal.html?variant=12', title: 'WAL variant' }, { ...base, richCapture: true }, { time: 4000 });
-check('rich variant stored while enabled', richVariant.event?.exactKind === 'Variant' && richVariant.event?.reopenUrl === 'https://sqlite.org/wal.html?variant=12');
+const richVariant = captureVisit({ url: 'https://nuphy.com/products/air75-v3?variant=123', title: 'WAL variant' }, { ...base, richCapture: true }, { time: 4000 });
+check('rich variant stored while enabled', richVariant.event?.exactKind === 'Variant' && richVariant.event?.reopenUrl === 'https://nuphy.com/products/air75-v3?variant=123');
+const cleanRichVariant = pruneEvents([richVariant.event], { ...base, richCapture: false }, 700000);
+check('content-only cleanup changes events without changing length', cleanRichVariant.length === 1 && cleanRichVariant[0].reopenUrl === 'https://nuphy.com/products/air75-v3' && !eventsEqual([richVariant.event], cleanRichVariant) && eventsEqual(cleanRichVariant, pruneEvents(cleanRichVariant, { ...base, richCapture: false }, 700000)));
 const richEvents = [search.event, richVariant.event, page.event].filter(Boolean);
 const richOffState = { events: richEvents, settings: { ...base, richCapture: true }, map: null };
 const switchedOff = handleMessage({ type: 'projects:settings:set', settings: { richCapture: false } }, richOffState, 700000);
 const offEvents = switchedOff.effects?.events ?? [];
 check('rich off removes stored searches', switchedOff.ok && offEvents.length === 2 && !offEvents.some(e => e.id === search.event.id) && offEvents.some(e => e.id === page.event.id));
-check('rich off removes queries and variants', offEvents.every(e => !e.query && !e.rich && !e.reopenUrl.includes('q=') && !e.reopenUrl.includes('variant=') && e.reopenUrl === 'https://sqlite.org/wal.html'));
+check('rich off removes queries and variants', offEvents.every(e => !e.query && !e.rich && !e.reopenUrl.includes('q=') && !e.reopenUrl.includes('variant=')) && offEvents.some(e => e.reopenUrl === 'https://sqlite.org/wal.html') && offEvents.some(e => e.reopenUrl === 'https://nuphy.com/products/air75-v3'));
 const snapOff = snapshotEvents(richEvents, { ...base, richCapture: false }, 700000);
-check('snapshot hides rich data when off', snapOff.length === 2 && snapOff.every(e => !e.query && e.reopenUrl === 'https://sqlite.org/wal.html'));
+check('snapshot hides rich data when off', snapOff.length === 2 && snapOff.every(e => !e.query && !e.reopenUrl.includes('variant=')) && snapOff.some(e => e.reopenUrl === 'https://sqlite.org/wal.html'));
 const prunedOff = pruneEvents(richEvents, { ...base, richCapture: false }, 700000);
 check('prune removes rich data when off', prunedOff.every(e => !e.query && !e.reopenUrl.includes('q=')));
 check('redactRichEvents is pure and safe', redactRichEvents(richEvents).length === 2 && redactRichEvents(null).length === 0);
-check('forgetResearch drops search and strips variant', forgetResearch(search.event) === null && forgetResearch(richVariant.event)?.reopenUrl === 'https://sqlite.org/wal.html');
+check('forgetResearch drops search and strips variant', forgetResearch(search.event) === null && forgetResearch(richVariant.event)?.reopenUrl === 'https://nuphy.com/products/air75-v3');
 
 // Kept pages survive retention and appear in status/snapshot while the user's map names them.
 const oldNamed = { ...page.event, id: 'cap-named', captureId: 'cap-named', titleOverride: 'My page', time: old, reopenUrl: 'https://sqlite.org/named.html', url: 'https://sqlite.org/named.html' };
@@ -156,27 +191,53 @@ check('status includes kept old pages', keptStatus.ok && keptStatus.value.count 
 // Message contract used by day.mjs.
 const state = { events, settings: { ...base, richCapture: true }, map: null };
 const status = handleMessage({ type: 'projects:status' }, state, 700000);
-check('status ok', status.ok && status.value.excludedHosts.length === 0 && status.value.count === events.length);
+check('status ok', status.ok && status.value.excludedHosts.length === 0 && status.value.count === events.length && status.value.captureError === null);
+const warnedStatus = handleMessage({ type: 'projects:status' }, { events: [], settings: base, map: null, error: { time: 12345 } });
+check('status surfaces capture write error safely', warnedStatus.ok && warnedStatus.value.captureError?.time === 12345 && /could not save/i.test(warnedStatus.value.captureError?.message || ''));
 const snapshot = handleMessage({ type: 'projects:snapshot' }, state, 700000);
 check('snapshot events have reopenUrl', snapshot.ok && snapshot.value.events.every(e => typeof e.reopenUrl === 'string'));
-const firstSave = handleMessage({ type: 'day:save', map: { events: [], groups: [], steps: [{ body: 'Read WAL docs', done: false }] }, expected: null }, state);
+const validSaveMap = (extra = {}) => ({
+  events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html', url: 'https://sqlite.org/wal.html', title: 'WAL', pageTitle: 'WAL' }],
+  groups: [{ id: 'g0', title: 'SQLite', ids: ['v0'] }],
+  notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], ...extra,
+});
+const richSaveMap = validSaveMap({
+  notes: [{ id: 'n0', kind: 'note', title: 'Remember WAL' }],
+  links: [{ a: 'v0', b: 'n0', user: true, ids: ['v0'] }],
+  steps: [{ target: 'g0', body: 'Read WAL docs', done: false }],
+  expanded: ['g0'], positions: { g0: { x: 10, y: 20 } },
+});
+check('day save accepts a full valid map', handleMessage({ type: 'day:save', map: richSaveMap, expected: null }, state).ok);
+const failedRowMap = validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, reopenUrl: null, title: 'Just a moment...' }] });
+check('day save allows ungrouped failed restore rows', handleMessage({ type: 'day:save', map: failedRowMap, expected: null }, state).ok);
+const firstSave = handleMessage({ type: 'day:save', map: validSaveMap({ steps: [{ target: 'g0', body: 'Read WAL docs', done: false }] }), expected: null }, state);
 check('first map save accepted', firstSave.ok);
-const stale = handleMessage({ type: 'day:save', map: { events: [], groups: [] }, expected: 'wrong' }, { ...state, map: { ...firstSave.value, revision: 'r2' } });
+const stale = handleMessage({ type: 'day:save', map: validSaveMap(), expected: 'wrong' }, { ...state, map: { ...firstSave.value, revision: 'r2' } });
 check('stale map save rejected', stale.ok === false);
 const clear = handleMessage({ type: 'projects:clear' }, state);
 check('clear removes events', clear.ok && clear.effects.events.length === 0);
 const setPaused = handleMessage({ type: 'projects:settings:set', settings: { paused: true } }, state);
 check('settings set returns effects', setPaused.ok && setPaused.value.paused === true && Array.isArray(setPaused.effects.events));
-const save2 = handleMessage({ type: 'day:save', map: { events: [], groups: [] }, expected: null }, state);
-const ok2 = handleMessage({ type: 'day:save', map: { events: [], groups: [], revision: 'r1' }, expected: null }, state);
+const save2 = handleMessage({ type: 'day:save', map: validSaveMap(), expected: null }, state);
+const ok2 = handleMessage({ type: 'day:save', map: validSaveMap({ revision: 'r1' }), expected: null }, state);
 check('revision stored', ok2.ok && ok2.value.revision === 'r1' && save2.ok);
 const malformedSave = handleMessage({ type: 'day:save', map: { events: [null], groups: [] }, expected: null }, state);
 check('day save rejects malformed entries', malformedSave.ok === false && /invalid map/i.test(malformedSave.error || ''));
-const badGroupSave = handleMessage({ type: 'day:save', map: { events: [], groups: [{ id: 'g0', title: 'Theme', ids: 'v0' }] }, expected: null }, state);
+const badGroupSave = handleMessage({ type: 'day:save', map: { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', title: 'Theme', ids: 'v0' }] }, expected: null }, state);
 check('day save rejects malformed groups', badGroupSave.ok === false);
-const oversizedSave = handleMessage({ type: 'day:save', map: { events: Array.from({ length: 2001 }, (_, i) => ({ id: 'v' + i })), groups: [] }, expected: null }, state);
+const oversizedSave = handleMessage({ type: 'day:save', map: { events: Array.from({ length: 2001 }, (_, i) => ({ id: 'v' + i, time: i })), groups: [{ id: 'g0', title: 'X', ids: ['v0'] }] }, expected: null }, state);
 check('day save rejects over-limit maps', oversizedSave.ok === false && /invalid map/i.test(oversizedSave.error || ''));
-const stale2 = handleMessage({ type: 'day:save', map: { events: [], groups: [], revision: 'r2' }, expected: null }, { ...state, map: ok2.value });
+const nullStepSave = handleMessage({ type: 'day:save', map: validSaveMap({ steps: [null] }), expected: null }, state);
+check('day save rejects null steps', nullStepSave.ok === false);
+const danglingGroupSave = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'Theme', ids: ['missing'] }] }), expected: null }, state);
+check('day save rejects dangling group references', danglingGroupSave.ok === false);
+const duplicateEventSave = handleMessage({ type: 'day:save', map: validSaveMap({ events: [{ id: 'v0', time: 1 }, { id: 'v0', time: 2 }] }), expected: null }, state);
+check('day save rejects duplicate event ids', duplicateEventSave.ok === false);
+const badNoteSave = handleMessage({ type: 'day:save', map: validSaveMap({ notes: [null] }), expected: null }, state);
+check('day save rejects malformed notes', badNoteSave.ok === false);
+const danglingStepSave = handleMessage({ type: 'day:save', map: validSaveMap({ steps: [{ target: 'nope', body: 'Read', done: false }] }), expected: null }, state);
+check('day save rejects dangling step targets', danglingStepSave.ok === false);
+const stale2 = handleMessage({ type: 'day:save', map: validSaveMap({ revision: 'r2' }), expected: null }, { ...state, map: ok2.value });
 check('second save needs current revision', stale2.ok === false);
 check('retention days', DEFAULT_DAYS === 90 && retain([], Date.now(), 90).length === 0);
 
