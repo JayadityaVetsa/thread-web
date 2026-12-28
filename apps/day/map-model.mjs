@@ -13,6 +13,34 @@ const isHttpsUrl = value => canonicalPageAddress(value);
 const isBoundedNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const isCaptureId = value => (typeof value === 'string' && value.length > 0 && value.length <= 100) || (typeof value === 'number' && Number.isFinite(value));
 
+export const WORKSPACE_LIMITS = Object.freeze({ notes: 2000, groups: 4000, links: 6000 });
+export function workspaceLimitMessage(kind) {
+  if (kind === 'notes') return 'This map is at the 2,000-note limit. Remove a note before adding another.';
+  if (kind === 'groups') return 'This map is at the 4,000-theme limit. Remove a theme before adding another.';
+  if (kind === 'links') return 'This map is at the 6,000-link limit. Remove a link before adding another.';
+  return 'This map has reached a size limit.';
+}
+export function workspaceSaveProblem(map) {
+  if (!isRecord(map) || !Array.isArray(map.events) || !map.events.length || map.events.length > 2000) return 'This map has invalid or too many visits.';
+  if (!Array.isArray(map.groups) || !map.groups.length || map.groups.length > WORKSPACE_LIMITS.groups) return 'This map has invalid or too many themes.';
+  if (map.notes !== undefined && (!Array.isArray(map.notes) || map.notes.length > WORKSPACE_LIMITS.notes)) return 'This map has too many notes.';
+  if (map.links !== undefined && (!Array.isArray(map.links) || map.links.length > WORKSPACE_LIMITS.links)) return 'This map has too many links.';
+  if (map.steps !== undefined && (!Array.isArray(map.steps) || map.steps.length > 2000)) return 'This map has too many next steps.';
+  if (map.sources !== undefined && (!Array.isArray(map.sources) || map.sources.length > Math.min(MAP_LIMITS.sources, map.events.length))) return 'This map has too many capture links.';
+  return '';
+}
+export function normalizeRevision(value) {
+  return typeof value === 'string' && SAFE_MAP_ID.test(value) ? value : null;
+}
+export function groupQuestion(group) {
+  if (!isRecord(group)) return { text: '', target: '', source: '' };
+  const recap = isRecord(group.recap) && typeof group.recap.question === 'string' && group.recap.question.trim() ? group.recap.question : '';
+  const next = isRecord(group.nextQuestion) && typeof group.nextQuestion.text === 'string' && group.nextQuestion.text.trim() ? group.nextQuestion.text : '';
+  if (recap) return { text: recap, target: group.id ?? '', source: 'recap' };
+  if (next) return { text: next, target: group.id ?? '', source: 'nextQuestion' };
+  return { text: '', target: '', source: '' };
+}
+
 export function mapDisplayName(map) {
   if (!isRecord(map)) return '';
   if (typeof map.name === 'string' && map.name.trim()) return map.name;
@@ -107,6 +135,7 @@ export function normalizeStoredMap(raw) {
       fail('This saved map has invalid visit data.');
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
+    if (event.failed !== undefined && typeof event.failed !== 'boolean') fail('This saved map has invalid visit data.');
     eventIds.add(event.id);
     const failed = event.failed === true;
     if (failed) {
@@ -146,7 +175,9 @@ export function normalizeStoredMap(raw) {
     if ('tabId' in clean && !isBoundedNumber(clean.tabId, 0, Number.MAX_SAFE_INTEGER)) delete clean.tabId;
     return clean;
   });
+  events.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const eventIdSet = new Set(events.map(event => event.id));
+  const usableIds = new Set(events.filter(event => event.failed !== true).map(event => event.id));
   for (const event of events) {
     for (const key of ['linkParentId', 'sameTabParentId']) {
       if (event[key] !== undefined && (!isSafeId(event[key]) || event[key] === event.id || !eventIdSet.has(event[key]))) delete event[key];
@@ -192,7 +223,7 @@ export function normalizeStoredMap(raw) {
   if (!Array.isArray(rawNotes) || rawNotes.length > 2000) fail('This saved map has invalid notes.');
   const noteIds = new Set(), notes = [];
   for (const note of rawNotes) {
-    if (!isRecord(note) || !isSafeId(note.id)) fail('This saved map has invalid notes.');
+    if (!isRecord(note) || !isSafeId(note.id) || note.id === 'loose') fail('This saved map has invalid notes.');
     if (eventIds.has(note.id) || rawGroupIds.has(note.id) || noteIds.has(note.id)) fail('This saved map repeats an item id.');
     noteIds.add(note.id);
     const clean = {
@@ -231,8 +262,10 @@ export function normalizeStoredMap(raw) {
     if (typeof id !== 'string') return undefined;
     if (noteIds.has(id)) return id;
     if (groupAlias.has(id)) return groupAlias.get(id);
-    if (rawGroupIds.has(id) && !groupIds.has(id)) return null;
-    return known(id) ? id : undefined;
+    if (groupIds.has(id)) return id;
+    if (rawGroupIds.has(id)) return null;
+    if (eventIds.has(id)) return usableIds.has(id) ? id : null;
+    return undefined;
   };
   const resolveGroupRef = id => {
     if (typeof id !== 'string') return null;
@@ -243,7 +276,7 @@ export function normalizeStoredMap(raw) {
   const cleanRefs = (value, valid) => unique((Array.isArray(value) ? value : []).filter(id => typeof id === 'string' && valid(id)));
   const cleanMetadata = group => {
     const next = { ...group };
-    if (Array.isArray(group.sources)) next.sources = cleanRefs(group.sources, id => eventIds.has(id));
+    if (Array.isArray(group.sources)) next.sources = cleanRefs(group.sources, id => usableIds.has(id));
     else delete next.sources;
     for (const [key, limit] of [['goal', MAP_LIMITS.groupGoal], ['reason', MAP_LIMITS.groupReason], ['titleOverride', MAP_LIMITS.groupTitleOverride]]) {
       if (key in next) {
@@ -266,7 +299,7 @@ export function normalizeStoredMap(raw) {
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(f[key])) {
             had = true;
-            item[key] = cleanRefs(f[key], id => eventIds.has(id));
+            item[key] = cleanRefs(f[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else delete item[key];
         }
@@ -289,7 +322,7 @@ export function normalizeStoredMap(raw) {
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(s[key])) {
             had = true;
-            item[key] = cleanRefs(s[key], id => eventIds.has(id));
+            item[key] = cleanRefs(s[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else delete item[key];
         }
@@ -321,7 +354,7 @@ export function normalizeStoredMap(raw) {
         for (const key of ['sourceIds', 'ids']) {
           if (Array.isArray(o[key])) {
             had = true;
-            item[key] = cleanRefs(o[key], id => eventIds.has(id));
+            item[key] = cleanRefs(o[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else if (key in item) delete item[key];
         }
@@ -334,8 +367,8 @@ export function normalizeStoredMap(raw) {
     if ('nextQuestion' in group) {
       if (isRecord(group.nextQuestion) && typeof group.nextQuestion.text === 'string') {
         const q = { ...group.nextQuestion, text: group.nextQuestion.text.slice(0, MAP_LIMITS.nextQuestion) };
-        q.ids = cleanRefs(q.ids, id => eventIds.has(id));
-        if (Array.isArray(q.sourceIds)) q.sourceIds = cleanRefs(q.sourceIds, id => eventIds.has(id));
+        q.ids = cleanRefs(q.ids, id => usableIds.has(id));
+        if (Array.isArray(q.sourceIds)) q.sourceIds = cleanRefs(q.sourceIds, id => usableIds.has(id));
         else delete q.sourceIds;
         if (typeof q.from === 'string') q.from = q.from.slice(0, MAP_LIMITS.nextQuestionFrom);
         else delete q.from;
@@ -354,10 +387,10 @@ export function normalizeStoredMap(raw) {
         }
         if ('found' in r) {
           r.found = (Array.isArray(r.found) ? r.found : []).flatMap(f => {
-            if (!isRecord(f) || typeof f.text !== 'string' || typeof f.sourceId !== 'string' || !eventIds.has(f.sourceId)) return [];
+            if (!isRecord(f) || typeof f.text !== 'string' || typeof f.sourceId !== 'string' || !usableIds.has(f.sourceId)) return [];
             const item = { ...f, text: f.text.slice(0, MAP_LIMITS.recapText), sourceId: f.sourceId };
             for (const key of ['ids', 'sourceIds']) {
-              if (Array.isArray(f[key])) item[key] = cleanRefs(f[key], id => eventIds.has(id));
+              if (Array.isArray(f[key])) item[key] = cleanRefs(f[key], id => usableIds.has(id));
               else if (key in item) delete item[key];
             }
             return [item];
@@ -376,7 +409,7 @@ export function normalizeStoredMap(raw) {
               else delete item.other;
             }
             for (const key of ['ids', 'sourceIds']) {
-              if (Array.isArray(c[key])) item[key] = cleanRefs(c[key], id => eventIds.has(id));
+              if (Array.isArray(c[key])) item[key] = cleanRefs(c[key], id => usableIds.has(id));
               else if (key in item) delete item[key];
             }
             return [item];
@@ -401,7 +434,7 @@ export function normalizeStoredMap(raw) {
     if (a === b) return [];
     if (link.ids !== undefined && !Array.isArray(link.ids)) fail('This saved map has invalid links.');
     const clean = { ...link, a, b };
-    if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => eventIds.has(id)).slice(0, MAP_LIMITS.linkIds);
+    if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => usableIds.has(id)).slice(0, MAP_LIMITS.linkIds);
     clean.reason = typeof link.reason === 'string' ? link.reason.slice(0, MAP_LIMITS.linkReason) : '';
     if (typeof link.score !== 'number' || !Number.isFinite(link.score) || Math.abs(link.score) > 1000000) delete clean.score;
     return [clean];

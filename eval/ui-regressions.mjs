@@ -2,7 +2,7 @@
 // Round-2 UI model and history-import regression checks. Node-only, no DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, storedMapRecord, researchSearchFields, remapThemeConnections, isLastUsablePage } from '../apps/day/map-model.mjs';
+import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, storedMapRecord, researchSearchFields, remapThemeConnections, isLastUsablePage, WORKSPACE_LIMITS, workspaceLimitMessage, workspaceSaveProblem, groupQuestion, normalizeRevision } from '../apps/day/map-model.mjs';
 import { MAP_LIMITS } from '../packages/core/limits.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
 import { validSavedMap } from '../apps/extension/store.mjs';
@@ -194,15 +194,13 @@ check('normalized legacy maps pass saved-map validation', () => {
 check('normalizeStoredMap aligns failed flags and link scores with save and restore', () => {
   const now = 1767225600000;
   for (const failed of ['false', 'true', 1, 0, null, {}, []]) {
-    const map = normalizeStoredMap({
+    assert.throws(() => normalizeStoredMap({
       events: [
         { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
         { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', failed },
       ],
       groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
-    });
-    assert.equal('failed' in map.events[1], false, 'non-true failed flag is removed for ' + JSON.stringify(failed));
-    assert.equal(validSavedMap(map), true);
+    }), /invalid visit data/, 'non-boolean failed flag rejected for ' + JSON.stringify(failed));
   }
   const failedMap = normalizeStoredMap({
     events: [
@@ -636,7 +634,10 @@ check('research options, facts, connections, search, rename, and previews are wi
   assert.ok(script.includes('researchHTML+optionsHTML+recapHTML'));
   assert.ok(script.includes("const other=isRecordValue(c)&&typeof c.other==='string'&&node(c.other)?c.other:'';"));
   assert.ok(script.includes('researchSearchFields(n).join(\' \')'));
-  assert.ok(script.includes("case 'questionStep':stepEditor(id,'',group(id)?.recap?.question||group(id)?.nextQuestion?.text||'');break;"));
+  assert.ok(script.includes("case 'questionStep':stepEditor(id,'',groupQuestion(group(id)).text);break;"));
+  assert.ok(script.includes("const question=groupQuestion(g);"));
+  assert.ok(script.includes("question.source==='recap'"));
+  assert.equal(script.includes('g.nextQuestion?.text||g.recap?.question'), false, 'Resume uses the shared question precedence helper');
   assert.ok(script.includes("btn('link','Link','link',id)+mini('rename','Edit','edit',id)"));
   assert.equal(script.includes("(e?'':mini('rename','Edit','edit',id))" ), false);
   assert.equal(searchTitle({ id: 'v0', title: 'old', titleOverride: 'New page' }, () => undefined), 'New page');
@@ -1014,6 +1015,158 @@ check('round 6 layout, merge, input, search, focus, and touch guards are wired',
   const undoAt = script.indexOf(" case 'undo':if(previous){");
   const undoClearAt = script.indexOf('linkOrigin=\'\';', undoAt);
   assert.ok(undoAt > 0 && undoClearAt > undoAt, 'undo clears link origin');
+});
+
+check('round 7 normalization rejects loose notes, sorts events, and drops failed references', () => {
+  const now = 1767225600000;
+  const raw = {
+    events: [
+      { id: 'v0', time: now + 300, reopenUrl: 'https://example.org/a' },
+      { id: 'f1', time: now + 100, url: 'https://example.org/c', reopenUrl: null, failed: true },
+      { id: 'v1', time: now + 200, reopenUrl: 'https://example.org/b' },
+    ],
+    groups: [{
+      id: 'g0', title: 'Theme', ids: ['v0', 'f1', 'v1'], sources: ['v0', 'f1'],
+      facts: [{ text: 'Fact A', ids: ['v0'] }, { text: 'Only failed', ids: ['f1'] }],
+      sections: [{ id: 's0', title: 'A', ids: ['v0'] }, { id: 's1', title: 'Gone', ids: ['f1'] }],
+      options: [{ id: 'o0', title: 'A', sourceIds: ['v0'] }, { id: 'o1', title: 'Gone', sourceIds: ['f1'] }],
+      nextQuestion: { text: 'Which?', ids: ['v1', 'f1'], sourceIds: ['v0', 'f1'] },
+      recap: { found: [{ text: 'A', sourceId: 'v0' }, { text: 'Gone', sourceId: 'f1' }], connections: [{ text: 'To A', sourceIds: ['v0', 'f1'] }] },
+    }],
+    links: [{ a: 'g0', b: 'v1', ids: ['v0', 'f1'] }, { a: 'g0', b: 'f1' }],
+    hidden: ['g0:v0', 'g0:f1'],
+    steps: [{ target: 'v0', body: 'Keep', done: false }, { target: 'f1', body: 'Drop', done: false }],
+    expanded: ['f1', 'g0'],
+    positions: { g0: { x: 1, y: 2 }, f1: { x: 4, y: 5 } },
+    notes: [{ id: 'n0', title: 'Note' }],
+  };
+  const map = normalizeStoredMap(raw);
+  assert.deepEqual(map.events.map(e => e.id), ['f1', 'v1', 'v0'], 'events normalize chronologically');
+  const g = map.groups[0];
+  assert.deepEqual(g.ids, ['v0', 'v1'], 'failed rows leave themes');
+  assert.deepEqual(g.sources, ['v0']);
+  assert.deepEqual(g.facts, [{ text: 'Fact A', ids: ['v0'] }]);
+  assert.deepEqual(g.sections, [{ id: 's0', title: 'A', ids: ['v0'] }]);
+  assert.deepEqual(g.options, [{ id: 'o0', title: 'A', sourceIds: ['v0'] }]);
+  assert.deepEqual(g.nextQuestion, { text: 'Which?', ids: ['v1'], sourceIds: ['v0'] });
+  assert.deepEqual(g.recap.found, [{ text: 'A', sourceId: 'v0' }]);
+  assert.deepEqual(g.recap.connections, [{ text: 'To A', sourceIds: ['v0'] }]);
+  assert.deepEqual(map.links.map(l => [l.a, l.b, l.ids]), [['g0', 'v1', ['v0']]]);
+  assert.deepEqual(map.hidden, ['g0:v0']);
+  assert.deepEqual(map.steps, [{ target: 'v0', body: 'Keep', done: false }]);
+  assert.deepEqual(map.expanded, ['g0']);
+  assert.deepEqual(Object.keys(map.positions), ['g0']);
+  assert.equal(validSavedMap(map), true);
+  assert.throws(() => normalizeStoredMap({
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    notes: [{ id: 'loose', title: 'Reserved' }],
+  }), /invalid notes/, 'note id loose is reserved for the reading-list bucket');
+  const tied = normalizeStoredMap({
+    events: [
+      { id: 'v2', time: now, reopenUrl: 'https://example.org/b' },
+      { id: 'v1', time: now, reopenUrl: 'https://example.org/a' },
+    ],
+    groups: [{ id: 'g0', title: 'A', ids: ['v2', 'v1'] }],
+  });
+  assert.deepEqual(tied.events.map(e => e.id), ['v1', 'v2'], 'equal times sort stably by id');
+});
+
+check('round 7 workspace limits and save guard helpers are enforced', () => {
+  assert.deepEqual(WORKSPACE_LIMITS, { notes: 2000, groups: 4000, links: 6000 });
+  assert.match(workspaceLimitMessage('notes'), /2,000-note/);
+  assert.match(workspaceLimitMessage('groups'), /4,000-theme/);
+  assert.match(workspaceLimitMessage('links'), /6,000-link/);
+  const now = 1767225600000;
+  const valid = {
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    notes: [], links: [], steps: [], sources: [],
+  };
+  assert.equal(workspaceSaveProblem(valid), '');
+  assert.match(workspaceSaveProblem({ ...valid, notes: Array.from({ length: 2001 }, () => ({})) }), /too many notes/);
+  assert.match(workspaceSaveProblem({ ...valid, groups: Array.from({ length: 4001 }, () => ({})) }), /too many themes/);
+  assert.match(workspaceSaveProblem({ ...valid, links: Array.from({ length: 6001 }, () => ({})) }), /too many links/);
+  assert.match(workspaceSaveProblem({ ...valid, events: Array.from({ length: 2001 }, () => ({})) }), /too many visits/);
+  assert.match(workspaceSaveProblem({ ...valid, steps: Array.from({ length: 2001 }, () => ({})) }), /too many next steps/);
+  assert.match(workspaceSaveProblem({ ...valid, sources: Array.from({ length: MAP_LIMITS.sources + 1 }, () => []) }), /too many capture links/);
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  for (const snippet of [
+    'function limitReached(kind,fieldId){',
+    "if(state.notes.length>=WORKSPACE_LIMITS.notes){limitReached('notes','text');return}",
+    "if(id&&state.links.length>=WORKSPACE_LIMITS.links){limitReached('links','text');return}",
+    "if(state.links.length>=WORKSPACE_LIMITS.links){toast(workspaceLimitMessage('links'),false,8000);return}",
+    "if(!id&&state.groups.length>=WORKSPACE_LIMITS.groups){limitReached('groups','newTheme');return}",
+    'const problem=workspaceSaveProblem(state);',
+    "return markSaveFailed(problem+' Your map is not saved. Download a copy before leaving.');",
+  ]) assert.ok(script.includes(snippet), snippet);
+});
+
+check('round 7 erase tolerates unavailable IndexedDB and clears the active saved map', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  const clearAt = script.indexOf(" case 'clear':{");
+  const block = script.slice(clearAt, script.indexOf('function fail(err', clearAt));
+  assert.equal(block.includes('if(!ext&&uid)await discard(uid);'), false, 'erase no longer awaits discard unguarded');
+  assert.ok(block.includes("try{localStorage.removeItem(key)}catch{}"), 'erase removes the web map regardless of library cleanup');
+  assert.ok(block.includes("if(uid){try{await discard(uid)}catch{/* Library cleanup is best effort; the map is already erased. */}}"), 'erase ignores IndexedDB cleanup failures');
+  assert.ok(block.indexOf('localStorage.removeItem(key)') < block.indexOf('discard(uid)'), 'active map removal happens before optional library cleanup');
+  assert.ok(block.includes("if(!await deleteExtensionMap(revision))return;"), 'extension erase keeps its serialized delete path');
+});
+
+check('round 7 dense map hint, fit zoom, and locate/expand guidance are wired', () => {
+  const css = readFileSync(new URL('../apps/day/day.css', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(css.includes('.panTip{display:block'), 'desktop dense hint is visible');
+  assert.equal(css.includes('.panTip{display:none}'), false);
+  for (const snippet of [
+    'const dense=denseLayout(),compact=innerWidth<680,minZoom=dense?.18:compact?.4:.5;',
+    "if($('.panTip')&&!dense)$('.panTip').hidden=(width+280)*zoom<=availW&&(height+105)*zoom<=availH;",
+    "const dense=!!owner&&denseLayout();",
+    "else if(dense&&!point)toast('Dense map shows themes only. Open List to find this page.');",
+    "if(state.expanded.includes(id)&&denseLayout())toast('Dense map shows themes only. Open List to see pages in this theme.');",
+  ]) assert.ok(script.includes(snippet), snippet);
+});
+
+check('round 7 shared question helper, revision normalization, and restore metadata are wired', () => {
+  const both = { id: 'g0', recap: { question: 'Visible recap?' }, nextQuestion: { text: 'Hidden next?', ids: ['v0'] } };
+  assert.deepEqual(groupQuestion(both), { text: 'Visible recap?', target: 'g0', source: 'recap' });
+  assert.deepEqual(groupQuestion({ id: 'g1', nextQuestion: { text: 'Only next?', ids: ['v0'] } }), { text: 'Only next?', target: 'g1', source: 'nextQuestion' });
+  assert.deepEqual(groupQuestion({ id: 'g2', recap: { question: '   ' }, nextQuestion: { text: 'Fallback?' } }), { text: 'Fallback?', target: 'g2', source: 'nextQuestion' });
+  assert.deepEqual(groupQuestion({ id: 'g3' }), { text: '', target: '', source: '' });
+  assert.equal(normalizeRevision('good-rev1'), 'good-rev1');
+  for (const bad of ['bad id!', '', 1, {}, null, undefined]) assert.equal(normalizeRevision(bad), null);
+  const now = 1767225600000;
+  const map = normalizeStoredMap({
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    sources: [['cap-1', 'https://example.org/a']], demo: true, revision: 'rev-1',
+  });
+  assert.deepEqual(map.sources, [['cap-1', 'https://example.org/a']]);
+  assert.equal(map.demo, true);
+  assert.equal(map.revision, 'rev-1');
+  const invalidRevision = normalizeStoredMap({
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    revision: { bad: true },
+  });
+  assert.equal('revision' in invalidRevision, false);
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  for (const snippet of [
+    "const question=groupQuestion(g);",
+    "if(question.text&&question.target)suggest(question.target,'Open question · '+title(g));",
+    "case 'questionStep':stepEditor(id,'',groupQuestion(group(id)).text);break;",
+    "question.source==='recap'?",
+    "question.source==='nextQuestion'?",
+    "const restoredSources=restore&&Array.isArray(result.sources)?result.sources:null;",
+    "const restoredDemo=restore&&typeof result.demo==='boolean'?result.demo:null;",
+    "sources:restoredSources??(captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[]),demo:restoredDemo??demo",
+    'revision=normalizeRevision(rawState?.revision);',
+    'if(state){revision=normalizeRevision(state.revision);captured=!!state.sources?.length;}',
+    'const times=state.events.map(e=>e.time),from=fmt(Math.min(...times)),to=fmt(Math.max(...times));',
+    'for(const e of [...state.events].sort((a,b)=>a.time-b.time).reverse())if(!e.query&&eventUsable(e))suggest(e.id,\'Recent source · \'+fmt(e.time));',
+  ]) assert.ok(script.includes(snippet), snippet);
+  assert.equal(script.includes('revision=rawState?.revision??null'), false, 'boot does not keep a raw invalid revision');
+  assert.equal(script.includes('const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);'), false, 'heading range is chronological');
 });
 
 if (failed) {

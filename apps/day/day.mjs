@@ -5,7 +5,7 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
-import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,storedMapRecord,researchSearchFields,remapThemeConnections,isLastUsablePage} from './map-model.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,storedMapRecord,researchSearchFields,remapThemeConnections,isLastUsablePage,WORKSPACE_LIMITS,workspaceLimitMessage,workspaceSaveProblem,groupQuestion,normalizeRevision} from './map-model.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -45,6 +45,13 @@ function requireField(id,message){
  if(field.value.trim())return true;
  field.setCustomValidity(message);field.setAttribute('aria-invalid','true');field.reportValidity();field.focus();
  return false;
+}
+function limitReached(kind,fieldId){
+ const message=workspaceLimitMessage(kind);
+ const field=fieldId?$('#'+fieldId):null;
+ if(field){field.setCustomValidity(message);field.reportValidity();field.focus();}
+ toast(message,false,8000);
+ return true;
 }
 function controlKey(el){
  if(!el?.dataset?.op)return null;
@@ -146,6 +153,8 @@ function save(){
      saveChain=saveChain.then(task,task).catch(()=>false);
    }else{
      if(!current())return false;
+     const problem=workspaceSaveProblem(state);
+     if(problem)return markSaveFailed(problem+' Your map is not saved. Download a copy before leaving.');
      try{
        const data=JSON.stringify(state);
        localStorage.setItem(key,data);stored=data;clearSaveProblem();
@@ -400,9 +409,11 @@ async function start(events,demo=false){
    result.groups[0].title='Reading list';
    result.expanded=result.groups[0].ids.length<=AUTO_EXPAND_LIMIT?['loose']:[];
  }
- captured=!!jobPending?.native&&!demo;
+ const restoredSources=restore&&Array.isArray(result.sources)?result.sources:null;
+ const restoredDemo=restore&&typeof result.demo==='boolean'?result.demo:null;
+ captured=restoredSources?restoredSources.length>0:!!jobPending?.native&&!demo;
  // A demo is saved in localStorage. Leave any saved extension map in place.
- await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:jobPending?.name||'',pasted:!!jobPending?.pasted,...result,sources:captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[],demo},
+ await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:jobPending?.name||'',pasted:!!jobPending?.pasted,...result,sources:restoredSources??(captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[]),demo:restoredDemo??demo},
    ()=>dialog.open&&dialogToken===myDialog&&pending===jobPending);
 }
 const openSteps=m=>Array.isArray(m?.steps)?m.steps.filter(s=>isRecordValue(s)&&!s.done):[];
@@ -426,7 +437,7 @@ function draw(fit=false){
  const panelBefore=active?.dataset?.op&&active.closest('aside')?{op:active.dataset.op,id:active.dataset.id??''}:null;
  byId=new Map(state.events.map(e=>[e.id,e]));
  views();
- const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);
+ const times=state.events.map(e=>e.time),from=fmt(Math.min(...times)),to=fmt(Math.max(...times));
  const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
  main.className=view;
  if(view==='map'){
@@ -650,13 +661,13 @@ function edges(){
 function fitMap(){
  const xs=layout.map(n=>n.x),ys=layout.map(n=>n.y),w=main.clientWidth,h=main.clientHeight;
  const left=Math.min(...xs),top=Math.min(...ys),width=Math.max(...xs)-left,height=Math.max(...ys)-top;
- const compact=innerWidth<680,minZoom=compact?.4:.5;
+ const dense=denseLayout(),compact=innerWidth<680,minZoom=dense?.18:compact?.4:.5;
  const availW=Math.max(150,w-56),availH=Math.max(150,h-(compact?190:190));
  zoom=limit(Math.min(availW/(width+280),availH/(height+105)),minZoom,1.12);
  const topPad=compact?116:120,bottomPad=compact?78:72;
  x=w/2-zoom*(left+width/2);
  y=topPad+(h-topPad-bottomPad)/2-zoom*(top+height/2);
- if($('.panTip'))$('.panTip').hidden=(width+280)*zoom<=availW&&(height+105)*zoom<=availH;
+ if($('.panTip')&&!dense)$('.panTip').hidden=(width+280)*zoom<=availW&&(height+105)*zoom<=availH;
 }
 function transform(){
  if(!$('.world'))return;
@@ -714,11 +725,10 @@ function resumeView(){
  for(const q of summary.open.slice(0,2))suggest(q.ids.at(-1),'Search without a saved source');
  for(const q of summary.repeated)suggest(q.ids.at(-1),'Searched '+q.ids.length+' times');
  for(const g of state.groups){
-   const question=g.nextQuestion?.text||g.recap?.question;
-   const target=g.nextQuestion?.ids?.[0]??g.ids.find(id=>byId.has(id)&&!byId.get(id).query);
-   if(question&&target)suggest(target,'Open question · '+title(g));
+   const question=groupQuestion(g);
+   if(question.text&&question.target)suggest(question.target,'Open question · '+title(g));
  }
- for(const e of [...state.events].reverse())if(!e.query&&eventUsable(e))suggest(e.id,'Recent source · '+fmt(e.time));
+ for(const e of [...state.events].sort((a,b)=>a.time-b.time).reverse())if(!e.query&&eventUsable(e))suggest(e.id,'Recent source · '+fmt(e.time));
  return '<div class="eyebrow">'+esc(mapName(state))+'</div><h1>Pick up where you left off</h1>'+
    (remaining?tasks(false):'<p>'+(steps.length?'All caught up. ':'')+'Choose a suggestion below or open any map item to save your next step. Thread will bring you back here when you return.</p>')+
    (ideas.length?'<section><h2>Worth revisiting</h2>'+ideas.join('')+'</section>':'')+
@@ -743,6 +753,7 @@ function details(id,move=true){
  document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
  const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+mini('rename','Edit','edit',id)+(g&&g.id!=='loose'&&mergeTargets(id).length?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
  const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason??''))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids??[])+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
+ const question=groupQuestion(g);
  const recap=isRecordValue(g?.recap)?g.recap:null;
  const found=Array.isArray(recap?.found)?recap.found.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
  const connections=Array.isArray(recap?.connections)?recap.connections:[];
@@ -754,11 +765,11 @@ function details(id,move=true){
    (recap.goal?'<div class="eyebrow">RESEARCH GOAL</div><p class="goalText">'+esc(recap.goal)+'</p>':'')+
    (recap.statusText?'<p class="statusLine">'+esc(recap.statusText)+'</p>':'')+
    (found.length?'<h3>What you found</h3><ul class="found">'+found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
-   (recap.question?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(recap.question)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
+   (question.source==='recap'?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(question.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
    (recap.shift?'<p class="shift">'+esc(recap.shift)+'</p>':'')+
    (connections.length?'<h3>Links to other work</h3>'+connections.map(connectionHTML).join(''):'')+
    '</section>':'';
- const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
+ const questionHTML=question.source==='nextQuestion'?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(question.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
  const sectionList=Array.isArray(g?.sections)?g.sections.filter(s=>isRecordValue(s)&&Array.isArray(s.ids)&&s.ids.length):[];
  const sectionCount=sectionList.length;
  const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
@@ -811,6 +822,7 @@ function detach(id,erase=false){
 }
 function link(a,b){
  if(!a||!b||a===b)return;
+ if(state.links.length>=WORKSPACE_LIMITS.links){toast(workspaceLimitMessage('links'),false,8000);return}
  const k=pairKey(a,b);
  linkFrom='';
  change(()=>{state.hidden=state.hidden.filter(h=>h!==k);state.links=state.links.filter(l=>pairKey(l.a,l.b)!==k);state.links.push({a,b,user:true})},'Link added');
@@ -823,6 +835,10 @@ function edit(kind,id){
 function saveText(id){
  const value=$('#text').value.trim(),kind=dialog.dataset.kind;
  if(!requireField('text','Enter some text.'))return;
+ if(kind!=='rename'){
+   if(state.notes.length>=WORKSPACE_LIMITS.notes){limitReached('notes','text');return}
+   if(id&&state.links.length>=WORKSPACE_LIMITS.links){limitReached('links','text');return}
+ }
  dialog.close();
  change(()=>{
    if(kind==='rename'){node(id).titleOverride=value;return}
@@ -981,7 +997,7 @@ async function act(op,id,targetId){
  case 'map':case 'list':case 'insights':case 'resume':
    view=op;focus=linkFrom='';draw(op==='map');main.scrollTop=0;break;
  case 'step':stepEditor(id);break;
- case 'questionStep':stepEditor(id,'',group(id)?.recap?.question||group(id)?.nextQuestion?.text||'');break;
+ case 'questionStep':stepEditor(id,'',groupQuestion(group(id)).text);break;
  case 'editStep':stepEditor(state.steps[id].target,id);break;
  case 'saveStep':{
    const field=$('#stepText'),body=field.value.trim(),index=field.dataset.index;
@@ -1004,6 +1020,7 @@ async function act(op,id,targetId){
  case 'locate':{
    const owner=state.groups.find(g=>g.ids.includes(id));
    const hidden=!!owner&&owner.ids.indexOf(id)>=MAX_EXPANDED_CHILDREN;
+   const dense=!!owner&&denseLayout();
    if(owner&&(state.expanded.length!==1||state.expanded[0]!==owner.id)){
      previous=structuredClone(state);state.expanded=[owner.id];save();
    }
@@ -1011,6 +1028,7 @@ async function act(op,id,targetId){
    const point=layout.find(n=>n.id===id);
    if(point){x=main.clientWidth/2-point.x*zoom;y=main.clientHeight/2-point.y*zoom;transform()}
    if(hidden)toast('Showing the first '+MAX_EXPANDED_CHILDREN+' pages on the map. Open List to see all.');
+   else if(dense&&!point)toast('Dense map shows themes only. Open List to find this page.');
    details(id);break;
  }
  case 'library':await showLibrary();break;
@@ -1045,6 +1063,7 @@ async function act(op,id,targetId){
  case 'place':{
    const text=$('#newTheme').value.trim();
    if(!id&&!requireField('newTheme','Enter a theme name.'))return;
+   if(!id&&state.groups.length>=WORKSPACE_LIMITS.groups){limitReached('groups','newTheme');return}
    const target=id||'g'+crypto.randomUUID();
    dialog.close();
    change(()=>{
@@ -1163,7 +1182,8 @@ async function act(op,id,targetId){
  case 'expand':
    state.expanded=state.expanded.includes(id)?state.expanded.filter(i=>i!==id):[id];
    view='map';focus='';save();draw(true);
-   if(state.expanded.includes(id)&&(group(id)?.ids.length??0)>MAX_EXPANDED_CHILDREN)toast('Showing the first '+MAX_EXPANDED_CHILDREN+' pages on the map. Open List to see all.');
+   if(state.expanded.includes(id)&&denseLayout())toast('Dense map shows themes only. Open List to see pages in this theme.');
+   else if(state.expanded.includes(id)&&(group(id)?.ids.length??0)>MAX_EXPANDED_CHILDREN)toast('Showing the first '+MAX_EXPANDED_CHILDREN+' pages on the map. Open List to see all.');
    break;
  case 'fit':fitMap();transform();break;
  case 'arrange':change(()=>{state.positions={}},'Map arranged');fitMap();transform();break;
@@ -1205,8 +1225,6 @@ async function act(op,id,targetId){
  case 'clear':{
    if(!current())return;
    const wasDemo=!!state?.demo,uid=state?.uid;
-   if(!ext&&uid)await discard(uid);
-   if(!current())return;
    if(ext&&!wasDemo){
      clearing=true;
      try{
@@ -1214,7 +1232,12 @@ async function act(op,id,targetId){
        if(stale)return;
        if(!await deleteExtensionMap(revision))return;
      }finally{clearing=false}
-   }else if(!ext)revision=null;
+   }else if(!ext){
+     try{localStorage.removeItem(key)}catch{}
+     stored=null;
+     if(uid){try{await discard(uid)}catch{/* Library cleanup is best effort; the map is already erased. */}}
+     revision=null;
+   }
    stored=null;
    captured=false;state=null;try{localStorage.removeItem(key)}catch{}dialog.close();clearSaveProblem();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom=linkOrigin='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
  }
@@ -1419,7 +1442,7 @@ async function boot(){
      const data=await chrome.storage.local.get(captureKey);
      rawState=data[captureKey];
      if(rawState!==undefined&&rawState!==null)bootRecovery={source:'extension',raw:rawState};
-     captured=!!rawState?.sources?.length;revision=rawState?.revision??null;
+     captured=!!rawState?.sources?.length;revision=normalizeRevision(rawState?.revision);
      chrome.storage.onChanged.addListener((changes,area)=>{
        if(area!=='local'||!changes[captureKey])return;
        const map=changes[captureKey].newValue;
@@ -1440,6 +1463,8 @@ async function boot(){
      }
      state=normalizeStoredMap(parsed);
    }else state=undefined;
+   if(state){revision=normalizeRevision(state.revision);captured=!!state.sources?.length;}
+   else{captured=false;if(!bootRecovery)revision=null;}
    if(state){view=initialView();draw(true)}else home();
    bootRecovery=null;
    await handleHash();
