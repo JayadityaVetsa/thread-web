@@ -1,5 +1,6 @@
 // Pure map helpers shared by the workspace and Node regression tests.
 // Keep this module free of DOM and extension globals.
+import { MAP_LIMITS } from '../../packages/core/limits.mjs';
 
 const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const clone = value => typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
@@ -39,7 +40,7 @@ export function normalizeStoredMap(raw) {
   if (!Array.isArray(raw.groups) || !raw.groups.length) fail('This saved map has no themes.');
   if (raw.groups.length > 4000) fail('This saved map has too many themes.');
 
-  const eventIds = new Set();
+  const eventIds = new Set(), failedIds = new Set();
   const events = raw.events.map(event => {
     const time = typeof event?.time === 'number' ? event.time :
       typeof event?.time === 'string' && event.time.trim() ? Number(event.time) : NaN;
@@ -48,34 +49,43 @@ export function normalizeStoredMap(raw) {
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
     eventIds.add(event.id);
+    if (event.failed === true) failedIds.add(event.id);
     return { ...event, time };
   });
 
-  const seenGroups = new Set(), groupIds = new Set(), claimed = new Set(), groups = [];
+  const seenGroups = new Set(), rawGroupIds = new Set(), groupIds = new Set(), claimed = new Set();
+  const groupAlias = new Map(), owner = new Map(), groups = [];
   for (const group of raw.groups) {
     if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.length > 100 || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
       fail('This saved map has invalid theme data.');
     }
     if (seenGroups.has(group.id)) fail('This saved map repeats a theme id.');
     seenGroups.add(group.id);
+    rawGroupIds.add(group.id);
     for (const id of group.ids) {
       if (!eventIds.has(id)) fail('This saved map points to a missing visit.');
     }
+    const uniqueIds = unique(group.ids);
     const ids = [];
-    for (const id of unique(group.ids)) {
-      if (claimed.has(id)) continue;
+    for (const id of uniqueIds) {
+      if (failedIds.has(id) || claimed.has(id)) continue;
       claimed.add(id);
       ids.push(id);
     }
-    if (!ids.length) continue;
+    if (!ids.length) {
+      // A dropped theme keeps a link to the first theme that took its visits.
+      const firstOwner = uniqueIds.map(id => owner.get(id)).find(Boolean);
+      if (firstOwner) groupAlias.set(group.id, firstOwner);
+      continue;
+    }
     groupIds.add(group.id);
+    for (const id of ids) owner.set(id, group.id);
     groups.push({
       ...group,
       title: typeof group.title === 'string' ? group.title.slice(0, 600) : 'Untitled',
       ids,
     });
   }
-  if (!groups.length) fail('This saved map has no themes.');
 
   const rawNotes = raw.notes === undefined ? [] : raw.notes;
   if (!Array.isArray(rawNotes) || rawNotes.length > 2000) fail('This saved map has invalid notes.');
@@ -94,7 +104,34 @@ export function normalizeStoredMap(raw) {
     notes.push(clean);
   }
 
+  // Older maps can leave a usable page outside every theme. Add those pages to
+  // the reading list so every saved page has one owner and backups restore.
+  const unowned = [...eventIds].filter(id => !failedIds.has(id) && !claimed.has(id));
+  if (unowned.length) {
+    let loose = groups.find(g => g.id === 'loose');
+    if (!loose) {
+      let id = 'loose', n = 1;
+      while (groupIds.has(id) || noteIds.has(id) || eventIds.has(id)) id = 'loose-' + (++n);
+      loose = { id, title: 'Reading list', ids: [] };
+      groupIds.add(id);
+      groups.push(loose);
+    }
+    for (const id of unowned) {
+      loose.ids.push(id);
+      claimed.add(id);
+    }
+  }
+  if (!groups.length) fail('This saved map has no themes.');
+
   const known = id => eventIds.has(id) || groupIds.has(id) || noteIds.has(id);
+  // References to a dropped theme point to its first owner when possible.
+  // Empty or unknown references return null or undefined for the caller.
+  const resolveRef = id => {
+    if (typeof id !== 'string') return undefined;
+    if (groupAlias.has(id)) return groupAlias.get(id);
+    if (rawGroupIds.has(id) && !groupIds.has(id)) return null;
+    return known(id) ? id : undefined;
+  };
   const cleanRefs = (value, valid) => unique((Array.isArray(value) ? value : []).filter(id => typeof id === 'string' && valid(id)));
   const cleanMetadata = group => {
     const next = { ...group };
@@ -125,7 +162,7 @@ export function normalizeStoredMap(raw) {
         if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
         facts.push(item);
       }
-      next.facts = facts;
+      next.facts = facts.slice(0, MAP_LIMITS.facts);
     }
 
     if ('sections' in group) {
@@ -147,7 +184,7 @@ export function normalizeStoredMap(raw) {
         if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
         sections.push(item);
       }
-      next.sections = sections;
+      next.sections = sections.slice(0, MAP_LIMITS.sections);
     }
 
     if ('options' in group) {
@@ -170,7 +207,7 @@ export function normalizeStoredMap(raw) {
         if (had && empty) continue;
         options.push(item);
       }
-      next.options = options;
+      next.options = options.slice(0, MAP_LIMITS.options);
     }
 
     if ('nextQuestion' in group) {
@@ -199,20 +236,24 @@ export function normalizeStoredMap(raw) {
               else if (key in item) delete item[key];
             }
             return [item];
-          });
+          }).slice(0, MAP_LIMITS.recapFound);
         }
         if ('connections' in r) {
           r.connections = (Array.isArray(r.connections) ? r.connections : []).flatMap(c => {
             if (typeof c === 'string') return [c];
             if (!isRecord(c) || typeof c.text !== 'string') return [];
             const item = { ...c, text: c.text };
-            if (typeof item.other === 'string' && !known(item.other)) delete item.other;
+            if (typeof item.other === 'string') {
+              const ref = resolveRef(item.other);
+              if (ref) item.other = ref;
+              else delete item.other;
+            }
             for (const key of ['ids', 'sourceIds']) {
               if (Array.isArray(c[key])) item[key] = cleanRefs(c[key], id => eventIds.has(id));
               else if (key in item) delete item[key];
             }
             return [item];
-          });
+          }).slice(0, MAP_LIMITS.recapConnections);
         }
         if ('options' in r) r.options = (Array.isArray(r.options) ? r.options : []).filter(x => typeof x === 'string');
         next.recap = r;
@@ -223,28 +264,40 @@ export function normalizeStoredMap(raw) {
 
   const rawLinks = raw.links === undefined ? [] : raw.links;
   if (!Array.isArray(rawLinks) || rawLinks.length > 6000) fail('This saved map has invalid links.');
-  const links = rawLinks.map(link => {
-    if (!isRecord(link) || typeof link.a !== 'string' || typeof link.b !== 'string' || !known(link.a) || !known(link.b)) {
+  const links = rawLinks.flatMap(link => {
+    if (!isRecord(link) || typeof link.a !== 'string' || typeof link.b !== 'string') {
       fail('This saved map has invalid links.');
     }
+    const a = resolveRef(link.a), b = resolveRef(link.b);
+    if (a === null || b === null) return [];
+    if (a === undefined || b === undefined) fail('This saved map has invalid links.');
+    if (a === b) return [];
     if (link.ids !== undefined && !Array.isArray(link.ids)) fail('This saved map has invalid links.');
-    const clean = { ...link, a: link.a, b: link.b };
-    if (Array.isArray(link.ids)) clean.ids = link.ids.filter(id => typeof id === 'string').slice(0, 2000);
+    const clean = { ...link, a, b };
+    if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => eventIds.has(id));
     clean.reason = typeof link.reason === 'string' ? link.reason : '';
     if (typeof link.score !== 'number' || !Number.isFinite(link.score)) delete clean.score;
-    return clean;
+    return [clean];
   });
 
   const rawHidden = raw.hidden === undefined ? [] : raw.hidden;
   if (!Array.isArray(rawHidden) || rawHidden.length > 6000 || !rawHidden.every(key => typeof key === 'string')) fail('This saved map has invalid hidden links.');
   const cleanHidden = rawHidden.flatMap(key => {
     const parts = key.split(':');
-    return parts.length === 2 && parts.every(known) ? [parts.slice().sort().join(':')] : [];
+    if (parts.length !== 2) return [];
+    const refs = parts.map(resolveRef);
+    if (refs.some(ref => !ref)) return [];
+    if (refs[0] === refs[1]) return [];
+    return [refs.slice().sort().join(':')];
   });
 
   const rawExpanded = raw.expanded === undefined ? [] : raw.expanded;
-  if (!Array.isArray(rawExpanded) || rawExpanded.length > 4000 || !rawExpanded.every(id => typeof id === 'string' && known(id))) fail('This saved map has invalid expanded themes.');
-  const expanded = unique(rawExpanded);
+  if (!Array.isArray(rawExpanded) || rawExpanded.length > 4000 || !rawExpanded.every(id => typeof id === 'string')) fail('This saved map has invalid expanded themes.');
+  const expanded = unique(rawExpanded.flatMap(id => {
+    const ref = resolveRef(id);
+    if (ref === undefined) fail('This saved map has invalid expanded themes.');
+    return ref ? [ref] : [];
+  }));
 
   const rawSteps = raw.steps === undefined ? [] : raw.steps;
   if (!Array.isArray(rawSteps) || rawSteps.length > 2000) fail('This saved map has invalid next steps.');
@@ -254,16 +307,18 @@ export function normalizeStoredMap(raw) {
       fail('This saved map has invalid next steps.');
     }
     const body = step.body.trim().slice(0, 280);
-    if (body && known(step.target)) steps.push({ target: step.target, body, done: step.done });
+    const target = resolveRef(step.target);
+    if (body && target) steps.push({ target, body, done: step.done });
   }
 
   const positions = raw.positions === undefined ? {} : raw.positions;
   if (!isRecord(positions)) fail('This saved map has invalid layout data.');
   const cleanPositions = {};
   for (const [id, point] of Object.entries(positions)) {
-    if (!known(id) || !isRecord(point) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    const ref = resolveRef(id);
+    if (!ref || !isRecord(point) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
     if (Math.abs(point.x) > 1000000 || Math.abs(point.y) > 1000000) continue;
-    cleanPositions[id] = { x: point.x, y: point.y };
+    cleanPositions[ref] = { x: point.x, y: point.y };
   }
 
   return {
@@ -389,7 +444,7 @@ function mergeSections(lists, mapId) {
     index.set(key, records.length);
     records.push(section);
   }
-  return records;
+  return records.slice(0, MAP_LIMITS.sections);
 }
 
 function mergeFacts(lists, mapId) {
@@ -412,7 +467,7 @@ function mergeFacts(lists, mapId) {
     index.set(key, records.length);
     records.push(fact);
   }
-  return records;
+  return records.slice(0, MAP_LIMITS.facts);
 }
 
 function mergeFound(lists, mapId) {
@@ -429,7 +484,7 @@ function mergeFound(lists, mapId) {
     seen.add(key);
     records.push(item);
   }
-  return records;
+  return records.slice(0, MAP_LIMITS.recapFound);
 }
 
 function mergeConnections(lists, mapId, selfId) {
@@ -456,7 +511,7 @@ function mergeConnections(lists, mapId, selfId) {
     seen.add(key);
     records.push(item);
   }
-  return records.slice(0, 20);
+  return records.slice(0, MAP_LIMITS.recapConnections);
 }
 
 function mergeOptions(lists, mapId) {
@@ -480,7 +535,7 @@ function mergeOptions(lists, mapId) {
     index.set(key, records.length);
     records.push(option);
   }
-  return records.slice(0, 50);
+  return records.slice(0, MAP_LIMITS.options);
 }
 
 function combinedText(values, limit) {

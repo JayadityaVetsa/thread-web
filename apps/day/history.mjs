@@ -38,9 +38,9 @@ export async function chromeVisits(api,startTime,endTime){
    if(remains)warning='Chrome still has history access for Thread. Remove it in Chrome extension settings.';
  }
  if(failure){
-   const error=failure instanceof Error?failure:Error(String(failure));
-   if(warning)error.message=error.message?error.message+' '+warning:warning;
-   throw error;
+   // Some browser errors (DOMException) have a read-only message property.
+   const message=typeof failure?.message==='string'?failure.message:String(failure??'');
+   throw Error([message,warning].filter(Boolean).join(' ')||'Could not read history.');
  }
  return {rows:rows.sort((a,b)=>a.time-b.time),warning};
 }

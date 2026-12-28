@@ -46,7 +46,8 @@ function modal(heading,body){
  if(!dialog.open)dialog.showModal();
  const title=dialog.querySelector('h2');
  if(title)title.tabIndex=-1;
- const target=dialog.querySelector('input:not([type=checkbox]),textarea')||dialog.querySelector('.primary')||dialog.querySelector('button')||title;
+ const destructive=dialog.querySelector('.primary[data-op="clear"],.primary[data-op="confirmForget"],.primary[data-op="resetBroken"]');
+ const target=dialog.querySelector('input:not([type=checkbox]),textarea')||(destructive?null:dialog.querySelector('.primary'))||dialog.querySelector('.heading button')||dialog.querySelector('button:not(.primary)')||dialog.querySelector('button')||title;
  target?.focus({preventScroll:true});
 }
 function showSaveProblem(message){
@@ -281,7 +282,7 @@ async function switchMap(next,guard=()=>true){
    if(!current()||!guard())return false;
  }
  const last=state;state=next;
- if(!save()){state=last;throw Error('This map is too large to save. Select fewer visits.')}
+ if(!save()){state=last;clearSaveProblem();throw Error('This map is too large to save. Select fewer visits.')}
  if(!ext)await discard(state.uid);
  pending=null;previous=null;focus='';linkFrom='';view=initialView();panel.hidden=true;review=null;
  dialog.close();main.scrollTop=0;

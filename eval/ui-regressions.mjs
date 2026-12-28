@@ -96,6 +96,73 @@ check('normalizeStoredMap repairs old overlap maps and rejects structural damage
   for (const value of bad) assert.throws(() => normalizeStoredMap(value), /Download a copy or start fresh/);
 });
 
+check('normalizeStoredMap remaps references and repairs ownership gaps', () => {
+  const raw = {
+    events: [
+      { id: 'v0', time: 1, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: 2, reopenUrl: 'https://example.org/b' },
+      { id: 'v2', time: 3, reopenUrl: 'https://example.org/c' },
+      { id: 'v3', time: 4, failed: true, reopenUrl: null },
+    ],
+    groups: [
+      { id: 'g0', title: 'First', ids: ['v0', 'v1', 'v3'] },
+      { id: 'g1', title: 'Second', ids: ['v0'] },
+    ],
+    links: [{ a: 'g0', b: 'g1' }, { a: 'g0', b: 'v1' }],
+    hidden: ['g0:g1'],
+    expanded: ['g1'],
+    steps: [{ target: 'g1', body: 'Old step', done: false }],
+    positions: { g1: { x: 1, y: 2 } },
+    notes: [{ id: 'n0', title: 'Note' }],
+  };
+  const fixed = normalizeStoredMap(raw);
+  assert.deepEqual(fixed.groups.map(g => [g.id, g.ids]), [['g0', ['v0', 'v1']], ['loose', ['v2']]], 'failed rows leave themes and unowned pages join the reading list');
+  assert.deepEqual(fixed.links.map(l => [l.a, l.b]), [['g0', 'v1']], 'links that become self-links are removed');
+  assert.deepEqual(fixed.hidden, []);
+  assert.deepEqual(fixed.expanded, ['g0']);
+  assert.deepEqual(fixed.steps.map(s => s.target), ['g0']);
+  assert.deepEqual(fixed.positions, { g0: { x: 1, y: 2 } });
+  const source = readDay([
+    { id: 'v0', url: 'https://example.org/a', pageTitle: 'A', time: 1000 },
+    { id: 'v1', url: 'https://example.org/b', pageTitle: 'B', time: 2000 },
+    { id: 'v2', url: 'https://example.org/c', pageTitle: 'C', time: 3000 },
+    { id: 'v3', url: 'https://example.org/d', pageTitle: 'Just a moment...', time: 4000 },
+  ]);
+  const live = normalizeStoredMap({ ...raw, events: source.events });
+  assert.equal(live.events.find(e => e.id === 'v3').failed, true);
+  assert.deepEqual(live.groups.map(g => [g.id, g.ids]), [['g0', ['v0', 'v1']], ['loose', ['v2']]]);
+  const file = mapFile({ ...live, name: '', pasted: false });
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(restoreMap(file, reread.events).groups.length, 2, 'repaired map restores from backup');
+  assert.equal(validSavedMap(live), true);
+});
+
+check('normalizeStoredMap trims legacy research lists to restore limits', () => {
+  const raw = {
+    events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }],
+    groups: [{
+      id: 'g0', title: 'Big', ids: ['v0'],
+      facts: Array.from({ length: 60 }, (_, i) => ({ text: 'Fact ' + i, ids: ['v0'] })),
+      sections: Array.from({ length: 120 }, (_, i) => ({ id: 's' + i, title: 'S ' + i, ids: ['v0'] })),
+      options: Array.from({ length: 60 }, (_, i) => ({ id: 'o' + i, title: 'O ' + i, sourceIds: ['v0'] })),
+      recap: {
+        found: Array.from({ length: 60 }, (_, i) => ({ text: 'Found ' + i, sourceId: 'v0' })),
+        connections: Array.from({ length: 25 }, (_, i) => ({ text: 'Link ' + i })),
+      },
+    }],
+  };
+  const fixed = normalizeStoredMap(raw);
+  const g = fixed.groups[0];
+  assert.equal(g.facts.length, 50);
+  assert.equal(g.sections.length, 100);
+  assert.equal(g.options.length, 50);
+  assert.equal(g.recap.found.length, 50);
+  assert.equal(g.recap.connections.length, 20);
+  const file = mapFile({ ...fixed, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false });
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(restoreMap(file, reread.events).groups[0].sections.length, 100);
+});
+
 check('normalized legacy maps pass saved-map validation', () => {
   const now = 1767225600000;
   const map = normalizeStoredMap({
@@ -113,8 +180,9 @@ check('normalized legacy maps pass saved-map validation', () => {
     name: 'x'.repeat(150),
   });
   assert.equal(map.events[0].time, now);
-  assert.equal(map.groups.length, 1);
+  assert.equal(map.groups.length, 2);
   assert.equal(map.groups[0].title, 'Untitled');
+  assert.deepEqual(map.groups[1].ids, ['v1'], 'a page without a theme joins the reading list');
   assert.equal(map.notes[1].kind, 'note');
   assert.deepEqual(map.steps, [{ target: 'v0', body: 'Read this', done: false }]);
   assert.equal(map.positions.v0, undefined);
@@ -234,6 +302,8 @@ check('workspace source keeps save warning, link cleanup, and all-failed guard',
   assert.match(script, /reviewPlan\(/);
   assert.match(script, /removeItemReferences\(state\.groups,id\)/);
   assert.match(script, /if\(linkFrom&&!\['select','link','from','close'\]\.includes\(op\)\)linkFrom=''/);
+  assert.match(script, /if\(!save\(\)\)\{state=last;clearSaveProblem\(\)/);
+  assert.match(script, /destructive\?null:dialog\.querySelector\('\.primary'\)/);
 });
 
 check('mergeThemeRecords keeps sections, facts, recap, questions and options from both themes', () => {
@@ -287,6 +357,25 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
   assert.deepEqual(merged.nextQuestion.ids, ['p1', 'p3'], 'merged questions keep only event references');
   assert.deepEqual(merged.options.map(o => o.id), ['o1', 'o2']);
   assert.deepEqual(merged.options[0].sourceIds, ['p1', 'p2']);
+
+  const heavyLeft = { id: 'h1', title: 'Heavy A', ids: ['v0'],
+    facts: Array.from({ length: 40 }, (_, i) => ({ text: 'Fact A' + i, ids: ['v0'] })),
+    sections: Array.from({ length: 70 }, (_, i) => ({ id: 'a' + i, title: 'Section A' + i, ids: ['v0'] })),
+    recap: { found: Array.from({ length: 40 }, (_, i) => ({ text: 'Found A' + i, sourceId: 'v0' })) } };
+  const heavyRight = { id: 'h2', title: 'Heavy B', ids: ['v1'],
+    facts: Array.from({ length: 40 }, (_, i) => ({ text: 'Fact B' + i, ids: ['v1'] })),
+    sections: Array.from({ length: 70 }, (_, i) => ({ id: 'b' + i, title: 'Section B' + i, ids: ['v1'] })),
+    recap: { found: Array.from({ length: 40 }, (_, i) => ({ text: 'Found B' + i, sourceId: 'v1' })) } };
+  const heavy = mergeThemeRecords(heavyLeft, heavyRight);
+  assert.equal(heavy.sections.length, 100, 'merged themes respect the section limit');
+  assert.equal(heavy.facts.length, 50, 'merged themes respect the fact limit');
+  assert.equal(heavy.recap.found.length, 50, 'merged themes respect the finding limit');
+  const heavyEvents = readDay([
+    { id: 'a1', url: 'https://example.org/a', pageTitle: 'A', time: 1 },
+    { id: 'b1', url: 'https://example.org/b', pageTitle: 'B', time: 2 },
+  ]).events;
+  const heavyFile = mapFile({ events: heavyEvents, groups: [heavy], notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Heavy', pasted: false });
+  assert.equal(restoreMap(heavyFile, readDay(JSON.parse(JSON.stringify(heavyFile)), []).events).groups[0].sections.length, 100, 'merged heavy map restores from backup');
 });
 
 function fakeChrome(permissions, visits = [{ url: 'https://example.org/a', title: 'A' }]) {
@@ -347,6 +436,18 @@ await checkAsync('chromeVisits returns rows and a warning only when history acce
   try {
     await assert.rejects(() => chromeVisits(failedRead, 0, 100), /History is unavailable\..*still has history access/);
   } finally { console.warn = originalWarn2; }
+
+  const domFailed = fakeChrome({
+    request: async () => true,
+    remove: async () => false,
+    contains: async () => true,
+  });
+  domFailed.history.search = async () => { throw new DOMException('History blocked.', 'NotAllowedError'); };
+  const originalWarn3 = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(() => chromeVisits(domFailed, 0, 100), /History blocked\..*still has history access/);
+  } finally { console.warn = originalWarn3; }
 });
 
 if (failed) {
