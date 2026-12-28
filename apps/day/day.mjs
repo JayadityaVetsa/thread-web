@@ -54,6 +54,7 @@ function controlKey(el){
  return {where,op:el.dataset.op,id:el.dataset.id??'',target:el.dataset.target??'',index:el.dataset.index??'',owner};
 }
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36,LAYOUT_LARGE_NODES=320;
+const denseLayout=()=>state.groups.length+state.notes.length>LAYOUT_LARGE_NODES;
 const mergeTargets=id=>state.groups.filter(g=>g.id!==id&&g.id!=='loose');
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
 function modal(heading,body){
@@ -434,7 +435,7 @@ function draw(fit=false){
      $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
        (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
    }
-   $('.caption').insertAdjacentHTML('beforeend','<small class="panTip">Drag to explore</small>');
+   $('.caption').insertAdjacentHTML('beforeend','<small class="panTip">'+(denseLayout()?'Dense map. Open List for all pages.':'Drag to explore')+'</small>');
    renderMap();if(fit)fitMap();transform();
  }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
@@ -529,13 +530,14 @@ function separate(nodes){
  }
 function place(){
  const nodes=[],springs=[],gold=2.399963,expandedId=state.expanded[0];
+ const useGrid=denseLayout(),gridCols=Math.ceil(Math.sqrt(Math.max(1,state.groups.length+state.notes.length)));
  state.groups.forEach((g,i)=>{
    const pinned=pinnedPoint(g.id),angle=i*gold,radius=i?175+120*Math.sqrt(i):0;
-   nodes.push({id:g.id,kind:'theme',x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:250,h:84,pinned:!!pinned});
+   nodes.push({id:g.id,kind:'theme',x:pinned?pinned.x:useGrid?(i%gridCols)*300:Math.cos(angle)*radius,y:pinned?pinned.y:useGrid?Math.floor(i/gridCols)*140:Math.sin(angle)*radius,w:250,h:84,pinned:!!pinned});
  });
  state.notes.forEach((n,i)=>{
-   const pinned=pinnedPoint(n.id),angle=i*gold+1.3,radius=310+100*Math.sqrt(i+1);
-   nodes.push({id:n.id,kind:n.kind,x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:190,h:70,pinned:!!pinned});
+   const pinned=pinnedPoint(n.id),angle=i*gold+1.3,radius=310+100*Math.sqrt(i+1),slot=state.groups.length+i;
+   nodes.push({id:n.id,kind:n.kind,x:pinned?pinned.x:useGrid?(slot%gridCols)*300:Math.cos(angle)*radius,y:pinned?pinned.y:useGrid?Math.floor(slot/gridCols)*140:Math.sin(angle)*radius,w:190,h:70,pinned:!!pinned});
  });
  const pointIds=new Set(nodes.map(n=>n.id)),nodeById=new Map(nodes.map(n=>[n.id,n]));
  const owners=new Map(state.groups.flatMap(g=>g.ids.map(id=>[id,g.id])));
