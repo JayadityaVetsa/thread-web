@@ -240,11 +240,14 @@ const isMapObject = value => !!value && typeof value === 'object' && !Array.isAr
 const isMapId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
 const isMapText = (value, limit) => typeof value === 'string' && value.length <= limit;
 const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && new Set(value).size === value.length && value.every(id => typeof id === 'string' && eventIds.has(id));
+const isHttpsUrl = value => {
+  if (typeof value !== 'string' || !value || value.length > 4000) return false;
+  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+};
 
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.
 // Kept pure so the message contract can be tested without Chrome. Validation
-// enforces the shared limits and map shape; backup restore separately matches
-// visits to freshly filtered URLs.
+// enforces the shared limits and backup-restorable map shape.
 export function validSavedMap(next) {
   if (!isMapObject(next)) return false;
   if (!Array.isArray(next.events) || !Array.isArray(next.groups)) return false;
@@ -254,6 +257,13 @@ export function validSavedMap(next) {
     if (!isMapObject(e) || !isMapId(e.id) || eventIds.has(e.id)) return false;
     if (typeof e.time !== 'number' || !Number.isFinite(e.time)) return false;
     if (e.failed !== undefined && typeof e.failed !== 'boolean') return false;
+    if (e.failed === true) {
+      if (!isHttpsUrl(e.url) || (e.reopenUrl !== undefined && e.reopenUrl !== null)) return false;
+    } else {
+      const urlOk = e.url === undefined || isHttpsUrl(e.url);
+      const reopenOk = e.reopenUrl === undefined || isHttpsUrl(e.reopenUrl);
+      if (!urlOk || !reopenOk || (e.url === undefined && e.reopenUrl === undefined)) return false;
+    }
     eventIds.add(e.id);
     if (e.failed === true) failedIds.add(e.id);
   }

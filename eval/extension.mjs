@@ -114,6 +114,21 @@ for (const url of ['https://example.org/a;b', 'https://example.org/docs/guide'])
   check('safe public path punctuation allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url && researchAddress(url)?.reopenUrl === url);
 }
 for (const url of [
+  'https://example.org/a%22b', 'https://example.org/a%23b', 'https://example.org/a%26b', 'https://example.org/a%3Fb',
+  'https://example.org/a%25b', 'https://example.org/a%252Fb', 'https://example.org/a%255Cb',
+  'https://example.org/a%2522b', 'https://example.org/a%2523b',
+]) {
+  check('encoded punctuation and double encoding rejected ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
+for (const url of [
+  'https://docs.python.org/3/reference/foo_settings', 'https://docs.python.org/3/concepts/my_settings',
+  'https://example.org/docs/reference/foo_settings',
+]) {
+  check('docs settings topic allowed and not classified as account or health ' + url,
+    sanitizeProjectUrl(url)?.reopenUrl === url && researchAddress(url)?.reopenUrl === url &&
+    !['account', 'health'].includes(withheldRule(url)));
+}
+for (const url of [
   'https://www.youtube.com/@veritasium', 'https://www.youtube.com/@veritasium/videos',
   'https://en.wikipedia.org/wiki/Caf%C3%A9', 'https://en.wikipedia.org/wiki/M%C3%BCnchen',
   'https://en.wikipedia.org/wiki/Don%27t_Repeat_Yourself', 'https://example.org/paper%20title',
@@ -321,8 +336,15 @@ const richSaveMap = validSaveMap({
   expanded: ['g0'], positions: { g0: { x: 10, y: 20 } },
 });
 check('day save accepts a full valid map', handleMessage({ type: 'day:save', map: richSaveMap, expected: null }, state).ok);
-const failedRowMap = validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, reopenUrl: null, title: 'Just a moment...' }] });
+const failedRowMap = validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, url: 'https://sqlite.org/wal.html', reopenUrl: null, title: 'Just a moment...' }] });
 check('day save allows ungrouped failed restore rows', handleMessage({ type: 'day:save', map: failedRowMap, expected: null }, state).ok);
+for (const [name, event] of Object.entries({
+  'url only': { id: 'v0', time: 700000, url: 'https://sqlite.org/wal.html' },
+  'reopenUrl only': { id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html' },
+})) {
+  const singleUrlMap = validSaveMap({ events: [event], groups: [{ id: 'g0', title: 'SQLite', ids: ['v0'] }] });
+  check('day save accepts a usable event with ' + name, handleMessage({ type: 'day:save', map: singleUrlMap, expected: null }, state).ok);
+}
 const firstSave = handleMessage({ type: 'day:save', map: validSaveMap({ steps: [{ target: 'g0', body: 'Read WAL docs', done: false }] }), expected: null }, state);
 check('first map save accepted', firstSave.ok);
 const stale = handleMessage({ type: 'day:save', map: validSaveMap(), expected: 'wrong' }, { ...state, map: { ...firstSave.value, revision: 'r2' } });
@@ -447,6 +469,11 @@ const collisionCases = {
   'duplicate link ids': validSaveMap({ links: [{ a: 'g0', b: 'v0', ids: ['v0', 'v0'] }] }),
   'duplicate fact ids': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'Fact', ids: ['v0', 'v0'] }] }] }),
   'long recap option': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { options: ['o'.repeat(301)] } }] }),
+  'usable event without url': validSaveMap({ events: [{ id: 'v0', time: 700000 }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'failed event without url': validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, reopenUrl: null }] }),
+  'failed event with reopen url': validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html' }] }),
+  'usable event with insecure url': validSaveMap({ events: [{ id: 'v0', time: 700000, url: 'http://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with bad reopen url': validSaveMap({ events: [{ id: 'v0', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'javascript:alert(1)' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
 };
 for (const [name, map] of Object.entries(collisionCases)) {
   check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
