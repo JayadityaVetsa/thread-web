@@ -46,6 +46,7 @@ main{position:relative;height:calc(100dvh - 72px);overflow:auto}
 .map{overflow:hidden}
 .canvas{position:absolute;inset:0;touch-action:none;cursor:grab;user-select:none}
 .canvas:active{cursor:grabbing}
+.canvas:focus-visible{outline:3px solid #3755ef;outline-offset:-3px}
 .world{position:absolute;transform-origin:0 0}
 .lines{position:absolute;width:1px;height:1px;overflow:visible;pointer-events:none}
 .lines path{fill:none;stroke:var(--blue);stroke-width:1.7}
@@ -121,6 +122,10 @@ dialog:has(#visits) #go{position:sticky;bottom:0;background:white;padding-block:
 .sampleSource.cite{color:var(--muted);text-decoration:none}.cite{display:block;text-decoration:underline;text-underline-offset:3px;color:var(--blue);font-size:14px;margin:10px 0;overflow-wrap:anywhere}
 #toast{position:fixed;bottom:88px;left:50%;transform:translateX(-50%);background:var(--ink);color:white;padding:11px 18px;border-radius:14px;z-index:5;width:max-content;max-width:90vw}
 #toast button{margin-left:12px;color:white;background:#364260}
+#saveWarning{position:fixed;top:80px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;max-width:min(92vw,680px);padding:10px 14px;border:1px solid #d9a441;border-radius:14px;background:#fff7e6;color:var(--ink);box-shadow:var(--shadow);z-index:6;font-size:14px}
+#saveWarning span{font-weight:600;line-height:1.35}
+#saveWarning button{border:1px solid #d9a441;background:white;color:var(--ink);padding:7px 10px;font-size:13px}
+#saveWarning button:hover{background:#fff0d4}
 .recap .goalText{color:var(--ink);font-weight:600;margin:5px 0 8px}
 .recap .statusLine{color:var(--ink);font-size:14px;margin:0 0 12px}
 .found{list-style:none;padding:0;margin:6px 0 12px}

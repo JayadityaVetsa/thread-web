@@ -4,7 +4,7 @@ export async function chromeVisits(api,startTime,endTime){
  const access={permissions:['history']};
  // Keep the request in the click gesture. Thread does not retain this permission.
  if(!await api.permissions.request(access))throw Error('History access declined. You can still open a JSON file.');
- let rows=[],warning='';
+ let rows=[],warning='',failure=null;
  try{
    const pages=await api.history.search({text:'',startTime,endTime,maxResults:5001});
    if(pages.length>5000)throw Error('More than 5,000 URLs. Choose a shorter range.');
@@ -21,6 +21,7 @@ export async function chromeVisits(api,startTime,endTime){
      }
    }
    await Promise.all(Array.from({length:8},read));
+ }catch(error){failure=error;
  }finally{
    // A successful read must not fail because cleanup could not remove access.
    // Check the real permission state so the page can warn when it remains on.
@@ -35,6 +36,11 @@ export async function chromeVisits(api,startTime,endTime){
      remains=removed!==true;
    }
    if(remains)warning='Chrome still has history access for Thread. Remove it in Chrome extension settings.';
+ }
+ if(failure){
+   const error=failure instanceof Error?failure:Error(String(failure));
+   if(warning)error.message=error.message?error.message+' '+warning:warning;
+   throw error;
  }
  return {rows:rows.sort((a,b)=>a.time-b.time),warning};
 }

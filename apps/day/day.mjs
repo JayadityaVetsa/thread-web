@@ -5,7 +5,7 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
-import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords} from './map-model.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan} from './map-model.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -26,6 +26,7 @@ const clock=time=>new Date(time).toLocaleTimeString('en-US',{hour:'numeric',minu
 const limit=(n,a,b)=>Math.min(Math.max(n,a),b);
 let captured=false;
 let state,byId=new Map(),previous,view='map',focus='',pending,worker,noticeTimer,linkFrom='',zoom=1,x=0,y=0,drag,layout=[],review,loading=false;
+const touchPointers=new Map();let pinch=null;
 let dialogToken=0,runSeq=0,activeRun=null,saveNoticeSeq=0,resizeFrame=0,bootRecovery=null;
 const group=id=>state.groups.find(g=>g.id===id);
 const node=id=>group(id)||state.notes.find(n=>n.id===id)||byId.get(id);
@@ -36,13 +37,27 @@ const pairKey=(a,b)=>[a,b].sort().join(':');
 const eventUrl=e=>e?.reopenUrl||e?.url||'';
 const safeHost=e=>{try{return new URL(eventUrl(e)).host}catch{return''}};
 const eventUsable=e=>!!e&&!e.failed&&!!e.reopenUrl;
+const isRecordValue=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
 function modal(heading,body){
  dialogToken++;
  dialog.innerHTML=frame(heading,body);
  if(!dialog.open)dialog.showModal();
- dialog.querySelector('input:not([type=checkbox]),textarea')?.focus();
+ const title=dialog.querySelector('h2');
+ if(title)title.tabIndex=-1;
+ const target=dialog.querySelector('input:not([type=checkbox]),textarea')||dialog.querySelector('.primary')||dialog.querySelector('button')||title;
+ target?.focus({preventScroll:true});
+}
+function showSaveProblem(message){
+ const el=$('#saveWarning'),text=$('#saveWarningText');
+ if(!el)return;
+ if(text)text.textContent=message||'Your map is not saved. Download a copy before leaving.';
+ el.hidden=false;
+}
+function clearSaveProblem(){
+ const el=$('#saveWarning');
+ if(el)el.hidden=true;
 }
 function toast(text,undo=false,ms=0){
  clearTimeout(noticeTimer);
@@ -92,22 +107,23 @@ function save(){
        const expected=revision,nextRevision=crypto.randomUUID();
        let response;
        try{response=await chrome.runtime.sendMessage({type:'day:save',map:{...snapshot,writer,revision:nextRevision},expected});}
-       catch{toast('Storage unavailable. Download a copy before leaving.',false,10000);return false}
-       if(response?.ok){revision=nextRevision;return true;}
+       catch{const message='Storage unavailable. Your map is not saved. Download a copy before leaving.';showSaveProblem(message);toast(message,false,10000);return false}
+       if(response?.ok){revision=nextRevision;clearSaveProblem();return true;}
        const error=response?.error||'Could not save your map.';
        if(/changed in another tab/i.test(error)){outdated();return false}
-       if(/invalid map/i.test(error)){toast('Could not save this map: '+error+' Download a copy before leaving.',false,10000);return false}
-       toast('Could not save to browser storage. Download a copy before leaving.',false,10000);return false;
+       if(/invalid map/i.test(error)){const message='Could not save this map: '+error+' Your map is not saved.';showSaveProblem(message);toast(message,false,10000);return false}
+       const message='Could not save to browser storage. Your map is not saved. Download a copy before leaving.';
+       showSaveProblem(message);toast(message,false,10000);return false;
      };
      saveChain=saveChain.then(task,task).catch(()=>false);
    }else{
      if(!current())return false;
      const data=JSON.stringify(state);
-     localStorage.setItem(key,data);stored=data;
+     localStorage.setItem(key,data);stored=data;clearSaveProblem();
    }
    return true;
  }
- catch{toast('Browser storage full. Download a copy before leaving.',false,10000);return false}
+ catch{const message='Browser storage is full. Your map is not saved. Download a copy before leaving.';showSaveProblem(message);toast(message,false,10000);return false}
 }
 function notifySaved(msg,seq,undo=true){
  if(ext&&!state?.demo){
@@ -152,6 +168,7 @@ function run(events,{pair,pasted=false,phrase}={}){
  });
 }
 function home(){
+ clearSaveProblem();
  $('#views').innerHTML='';
  $('#actions').innerHTML=ext?btn('projects','Projects and privacy','layers'):btn('library','My maps','layers')+'<small>'+icon('lock')+' On this device</small>';
  panel.hidden=true;
@@ -246,10 +263,14 @@ function renderVisits(){
  updateCount();
 }
 function updateCount(){
- const full=pending.backup&&pending.range.length===pending.events.length;
- const usable=full?pending.range:pending.range.filter(eventUsable);
- const count=usable.filter(e=>!pending.excluded.has(e.id)).length;
- $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+countText(count,pending.pasted?'link':'visit'),'map','','primary'):'Select at least one page and up to 2,000.';
+ const plan=reviewPlan(pending.range,pending.excluded,{backup:!!pending.backup,allInRange:!!pending.backup&&pending.range.length===pending.events.length,isUsable:eventUsable});
+ let html='Select at least one page and up to 2,000.';
+ if(plan.selected>0&&pending.range.length<=2000){
+   if(pending.target)html=btn('analyze','Add '+countText(plan.selected,'page'),'map','','primary');
+   else if(plan.restore)html=btn('analyze','Restore map','map','','primary');
+   else html=btn('analyze','Map '+countText(plan.selected,pending.pasted?'link':'visit'),'map','','primary');
+ }
+ $('#go').innerHTML=html;
 }
 const mapName=mapDisplayName;
 async function switchMap(next,guard=()=>true){
@@ -308,6 +329,7 @@ async function start(events,demo=false){
    throw err;
  }
  if(!dialog.open||dialogToken!==myDialog||pending!==jobPending)return;
+ if(!Array.isArray(result.groups)||!result.groups.length)throw Error('This day has no usable pages. Blocked pages stay in the backup, but Thread needs at least one usable page to make a map.');
  // Choose the initial layout once. Adding a note, accepting or dismissing
  // a link must not reshuffle the reader's mental map.
  if(!restore){
@@ -348,13 +370,14 @@ function views(){
 function draw(fit=false){
  if(!state)return home();
  const active=document.activeElement,before=active?.dataset?.op&&(active.closest('#views')||active.closest('#actions'))?{where:active.closest('#views')?'#views':'#actions',op:active.dataset.op}:null;
+ const panelBefore=active?.dataset?.op&&active.closest('aside')?{op:active.dataset.op,id:active.dataset.id??''}:null;
  byId=new Map(state.events.map(e=>[e.id,e]));
  views();
  const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);
  const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
  main.className=view;
  if(view==='map'){
-   main.innerHTML=heading+'<div class="canvas" role="region" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output aria-label="Zoom level"></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
+   main.innerHTML=heading+'<div class="canvas" role="region" tabindex="0" aria-label="Research map. Use arrow keys to pan and the plus or minus buttons to zoom."><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output aria-label="Zoom level"></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
    if(state.demo){
      $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
        (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
@@ -364,6 +387,7 @@ function draw(fit=false){
  }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
  if(before){const target=$(before.where+' [data-op="'+before.op+'"]');if(target)target.focus({preventScroll:true});}
+ if(panelBefore&&!panel.hidden){const target=[...panel.querySelectorAll('[data-op]')].find(el=>el.dataset.op===panelBefore.op&&(el.dataset.id??'')===panelBefore.id);if(target)target.focus({preventScroll:true});}
 }
 const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
 const related=id=>visibleLinks().filter(l=>l.a===id||l.b===id);
@@ -521,7 +545,7 @@ function edges(){
      for(const [k,v] of Object.entries({x:-64,y:-12,width:128,height:24,rx:12}))rect.setAttribute(k,v);
      const text=create('text',tag);
      text.setAttribute('text-anchor','middle');text.setAttribute('y',4);
-     text.textContent=l.user?'Linked':l.reason.slice(0,22);
+     text.textContent=l.user?'Linked':String(l.reason??'').slice(0,22);
    }
    const refresh=()=>{
    const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
@@ -565,7 +589,9 @@ function item(id,snippet=''){
  return '<button type="button" class="item" data-op="select" data-id="'+id+'">'+icon(e?(e.query?'search':'page'):group(id)?'layers':'note')+'<span>'+esc(name(id))+(e?'<small>'+esc(safeHost(e)||'Skipped page')+' · '+clock(e.time)+'</small>':'')+(snippet?'<span class="snippet">'+esc(snippet)+'</span>':'')+'</span></button>';
 }
 function listView(){
- return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(id=>item(id)).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('');
+ const blocked=state.events.filter(e=>!eventUsable(e));
+ const blockedHTML=blocked.length?'<section><h2>Blocked pages</h2><p class="muted">Kept in the backup. These pages stay closed and are not used for grouping.</p><div class="children">'+blocked.map(e=>item(e.id)).join('')+'</div></section>':'';
+ return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(id=>item(id)).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('')+blockedHTML;
 }
 function insightView(){
  const s=insights(state.events,state.groups,visibleLinks());
@@ -633,45 +659,53 @@ function details(id,move=true){
  focus=id;panel.hidden=false;
  document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
  const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
- const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids)+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
- const recap=g?.recap;
+ const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason??''))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids??[])+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
+ const recap=isRecordValue(g?.recap)?g.recap:null;
+ const found=Array.isArray(recap?.found)?recap.found.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
+ const connections=Array.isArray(recap?.connections)?recap.connections:[];
  const recapHTML=recap?'<section class="recap">'+
    (recap.goal?'<div class="eyebrow">RESEARCH GOAL</div><p class="goalText">'+esc(recap.goal)+'</p>':'')+
    (recap.statusText?'<p class="statusLine">'+esc(recap.statusText)+'</p>':'')+
-   (recap.found?.length?'<h3>What you found</h3><ul class="found">'+recap.found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
+   (found.length?'<h3>What you found</h3><ul class="found">'+found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
    (recap.question?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(recap.question)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
    (recap.shift?'<p class="shift">'+esc(recap.shift)+'</p>':'')+
-   (recap.connections?.length?'<h3>Links to other work</h3>'+recap.connections.map(c=>'<p class="connection">'+esc(typeof c==='string'?c:c?.text??'')+'</p>').join(''):'')+
+   (connections.length?'<h3>Links to other work</h3>'+connections.map(c=>'<p class="connection">'+esc(typeof c==='string'?c:c?.text??'')+'</p>').join(''):'')+
    '</section>':'';
  const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
- const sectionCount=g?.sections?.filter(s=>s.ids?.length).length??0;
+ const sectionList=Array.isArray(g?.sections)?g.sections.filter(s=>isRecordValue(s)&&Array.isArray(s.ids)&&s.ids.length):[];
+ const sectionCount=sectionList.length;
  const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
-   g.sections.filter(s=>s.ids?.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
+   sectionList.map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
+ const facts=Array.isArray(g?.facts)?g.facts.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
+ const sources=Array.isArray(g?.sources)?g.sources:[];
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
  '<div class="row">'+(g||!e||eventUsable(e)?btn('step','Next step','resume',id,'stepBtn'):'')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
  (e?'<div class="row">'+(owner?btn('move','Move to theme','layers',id):'')+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
- (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources??[])+(g.facts??[]).map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join(''):'')+
+ (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(sources)+facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join(''):'')+
  recapHTML+questionHTML+sectionsHTML+
  (g?.reason?'<p class="why"><span class="eyebrow">WHY THIS GROUP</span><br>'+esc(g.reason)+'</p>':'')+links+
  (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(id=>item(id)).join('')+'</section>':'');
  if(move){panel.scrollTop=0;panel.querySelector('button').focus({preventScroll:true})}
 }
 function detach(id,erase=false){
- const home=state.groups.find(g=>g.ids.includes(id));
  const removed=new Set();
- if(home){
-   home.ids=home.ids.filter(v=>v!==id);
-   if(!home.ids.length){removed.add(home.id);state.groups=state.groups.filter(g=>g!==home)}
+ for(const g of state.groups){
+   if(!g.ids.includes(id))continue;
+   g.ids=g.ids.filter(v=>v!==id);
+   if(!g.ids.length)removed.add(g.id);
  }
+ if(removed.size)state.groups=state.groups.filter(g=>!removed.has(g.id));
  if(erase){
    removed.add(id);state.events=state.events.filter(v=>v.id!==id);
    for(const e of state.events)for(const prop of ['linkParentId','sameTabParentId'])if(e[prop]===id)delete e[prop];
  }
+ removeItemReferences(state.groups,id);
  for(const g of state.groups){
-   if(g.sources?.includes(id)){delete g.goal;delete g.sources;delete g.facts}
-   else if(g.facts)g.facts=g.facts.filter(f=>!f.ids.includes(id));
+   if(g.nextQuestion&&Array.isArray(g.nextQuestion.ids))g.nextQuestion.ids=g.nextQuestion.ids.filter(v=>!removed.has(v));
+   if(g.nextQuestion&&Array.isArray(g.nextQuestion.sourceIds))g.nextQuestion.sourceIds=g.nextQuestion.sourceIds.filter(v=>!removed.has(v));
+   if(Array.isArray(g.recap?.connections))g.recap.connections=g.recap.connections.filter(c=>typeof c==='string'||!removed.has(c?.other));
  }
  for(const gone of removed)delete state.positions[gone];
  if(state.steps)state.steps=state.steps.filter(s=>!removed.has(s.target));
@@ -762,7 +796,8 @@ function findInMap(m,q,limit){
  if(q)for(const s of m.steps??[])match(s.target,s.body);
  for(const n of [...m.groups,...m.notes,...m.events]){
    if(hits.size>=limit)break;
-   const extra=n.recap?[n.recap.goal,n.recap.statusText,n.recap.question,n.nextQuestion?.text,...(n.sections??[]).map(s=>s.title)].filter(Boolean):[n.nextQuestion?.text];
+   const sections=Array.isArray(n.sections)?n.sections:[];
+   const extra=n.recap?[n.recap.goal,n.recap.statusText,n.recap.question,n.nextQuestion?.text,...sections.map(s=>s?.title)].filter(Boolean):[n.nextQuestion?.text];
    match(n.id,searchTitle(n,label),n.pageTitle,n.reopenUrl,n.description,n.goal,extra.join(' '));
  }
  return [...hits.values()].slice(0,limit);
@@ -833,6 +868,7 @@ async function act(op,id,targetId){
  if(op==='resetBroken'){await resetBrokenMap();return}
  if(stale){if(op==='backup'&&state)downloadBackup('backup');return}
  if(loading){if(op==='close')dialog.close();return}
+ if(linkFrom&&!['select','link','from','close'].includes(op))linkFrom='';
  switch(op){
  case 'map':case 'list':case 'insights':case 'resume':
    view=op;focus=linkFrom='';draw(op==='map');main.scrollTop=0;break;
@@ -1008,7 +1044,7 @@ async function act(op,id,targetId){
  case 'from':dialog.close();return act('link',id);
  case 'dismiss':change(()=>state.hidden.push(id),'Link removed');break;
  case 'accept':change(()=>state.links.find(l=>pairKey(l.a,l.b)===id).user=true,'Link kept');break;
- case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);if(state.steps)state.steps=state.steps.filter(s=>s.target!==id);delete state.positions[id]},'Removed');break;
+ case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);if(state.steps)state.steps=state.steps.filter(s=>s.target!==id);state.hidden=state.hidden.filter(k=>!k.split(':').includes(id));delete state.positions[id]},'Removed');break;
  case 'merge':modal('Combine with',state.groups.filter(g=>g.id!==id&&g.id!=='loose').map(g=>btn('compare',title(g),'merge',g.id)).join(''));break;
  case 'compare':await merge(focus,id);break;
  case 'confirm':confirm();break;
@@ -1019,6 +1055,15 @@ async function act(op,id,targetId){
  }break;
  case 'search':search();break;
  case 'meaning':await meaning();break;
+ case 'retrySave':{
+   if(!state)break;
+   const seq=++saveNoticeSeq;
+   if(save()){
+     if(ext&&!state.demo)saveChain.then(saved=>{if(saved&&seq===saveNoticeSeq)toast('Map saved',false)});
+     else toast('Map saved',false);
+   }
+   break;
+ }
  case 'backup':case 'download':downloadBackup(op);break;
  case 'erase':modal('Erase this map?','<p>This removes the saved map, notes, links and local undo history. Original files and extension captures stay separate.</p>'+btn('clear','Erase map','trash','','primary'));break;
  case 'clear':{
@@ -1033,14 +1078,14 @@ async function act(op,id,targetId){
      revision=null;
    }else if(!ext)revision=null;
    stored=null;
-   captured=false;state=null;localStorage.removeItem(key);dialog.close();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
+   captured=false;state=null;localStorage.removeItem(key);dialog.close();clearSaveProblem();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
  }
  }
 }
 function fail(err,{title='Something went wrong',openFile=false}={}){
  if(loading)cancelAnalysis();
  loading=false;
- modal(title,'<p>'+esc(err?.message||'Please try again.')+'</p><div class="row">'+(openFile?btn('open','Try another file','upload','','primary'):'')+btn('close','Close','','',openFile?'':'primary')+'</div>');
+ modal(title,'<p role="alert">'+esc(err?.message||'Please try again.')+'</p><div class="row">'+(openFile?btn('open','Try another file','upload','','primary'):'')+btn('close','Close','','',openFile?'':'primary')+'</div>');
 }
 dialog.addEventListener('cancel',e=>{if(stale)e.preventDefault()});
 dialog.addEventListener('close',()=>{
@@ -1105,6 +1150,10 @@ document.addEventListener('keydown',e=>{
    const dx=Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft'),dy=Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp');
    change(()=>state.positions[p.id]={x:p.x+dx*16,y:p.y+dy*16});
    $('[data-node="'+p.id+'"]').focus();
+ }else if(view==='map'&&e.key.startsWith('Arrow')&&e.target.closest?.('.canvas')){
+   e.preventDefault();
+   const dx=Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft'),dy=Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp');
+   x-=dx*64;y-=dy*64;transform();
  }
 });
 main.addEventListener('wheel',e=>{
@@ -1113,15 +1162,42 @@ main.addEventListener('wheel',e=>{
 },{passive:false});
 main.addEventListener('pointerdown',e=>{
  const canvas=e.target.closest('.canvas');
- if(!canvas||e.button!==0||!e.isPrimary)return;
+ if(!canvas||e.button!==0)return;
+ if(e.pointerType==='touch'){
+   touchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+   if(touchPointers.size===2){
+     const [a,b]=[...touchPointers.values()];
+     const mx=(a.x+b.x)/2,my=(a.y+b.y)/2-main.offsetTop;
+     pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),mx,my,zoom,x,y,wx:(mx-x)/zoom,wy:(my-y)/zoom};
+     if(drag?.p&&drag.moved){state.positions[drag.p.id]={x:drag.p.x,y:drag.p.y};save();}
+     drag=null;
+     for(const id of touchPointers.keys()){try{main.setPointerCapture(id)}catch{}}
+     return;
+   }
+   if(touchPointers.size>2)return;
+ }else if(!e.isPrimary)return;
+ if(!e.target.closest('[data-node]'))canvas.focus({preventScroll:true});
  const el=e.target.closest('[data-node]'),p=layout.find(p=>p.id===el?.dataset.node);
  drag={id:e.pointerId,el,p,x:e.clientX,y:e.clientY,sx:p?.x??x,sy:p?.y??y};
 });
 main.addEventListener('pointermove',e=>{
+ if(e.pointerType==='touch'&&touchPointers.has(e.pointerId)){
+   touchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+   if(pinch&&touchPointers.size>=2){
+     const [a,b]=[...touchPointers.values()].slice(0,2);
+     const distance=Math.hypot(a.x-b.x,a.y-b.y);
+     const mx=(a.x+b.x)/2,my=(a.y+b.y)/2-main.offsetTop;
+     if(pinch.distance>0){
+       const next=limit(pinch.zoom*distance/pinch.distance,.18,2);
+       zoom=next;x=mx-pinch.wx*zoom;y=my-pinch.wy*zoom;transform();
+     }
+     return;
+   }
+ }
  if(!drag||e.pointerId!==drag.id)return;
  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
  if(!drag.moved&&Math.hypot(dx,dy)<5)return;
- if(!drag.moved){drag.moved=true;main.setPointerCapture(e.pointerId)}
+ if(!drag.moved){drag.moved=true;try{main.setPointerCapture(e.pointerId)}catch{}}
  const {el,p,sx,sy}=drag;
  if(!p){x=sx+dx;y=sy+dy;transform();return}
  p.x=sx+dx/zoom;p.y=sy+dy/zoom;
@@ -1129,6 +1205,10 @@ main.addEventListener('pointermove',e=>{
  for(const refresh of redrawEdges.get(p.id)??[])refresh();
 });
 function drop(e){
+ if(e.pointerType==='touch'){
+   touchPointers.delete(e.pointerId);
+   if(touchPointers.size<2)pinch=null;
+ }
  if(!drag||drag.id!==e.pointerId)return;
  const {p,moved}=drag;drag=null;
  if(p&&moved){

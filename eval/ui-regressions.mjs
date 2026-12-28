@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Round-2 UI model and history-import regression checks. Node-only, no DOM.
 import assert from 'node:assert/strict';
-import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords } from '../apps/day/map-model.mjs';
+import { readFileSync } from 'node:fs';
+import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan } from '../apps/day/map-model.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
 import { validSavedMap } from '../apps/extension/store.mjs';
+import { mapFile, restoreMap } from '../packages/core/map-file.mjs';
+import { readDay } from '../packages/core/day.mjs';
 
 let failed = 0;
 function check(name, fn) {
@@ -61,15 +64,22 @@ check('normalizeStoredMap repairs old optional fields and keeps failed rows read
   assert.equal(map.name, 'Legacy');
   assert.equal(map.events.length, 3);
   assert.equal(map.events[2].failed, true);
+  const longTitle = 'T'.repeat(600);
+  const longMap = normalizeStoredMap({ ...raw, groups: [{ id: 'g0', title: longTitle, ids: ['v0'] }] });
+  assert.equal(longMap.groups[0].title.length, 600, 'theme titles up to 600 characters stay intact on load');
 });
 
-check('normalizeStoredMap tolerates old overlap maps but rejects structural damage', () => {
+check('normalizeStoredMap repairs old overlap maps and rejects structural damage', () => {
   const overlap = {
-    events: [{ id: 'v0', time: 1 }, { id: 'v1', time: 2 }],
-    groups: [{ id: 'g0', ids: ['v0'] }, { id: 'g1', ids: ['v0', 'v1', 'v1'] }],
+    events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }, { id: 'v1', time: 2, reopenUrl: 'https://example.org/b' }],
+    groups: [{ id: 'g0', title: 'First', ids: ['v0'] }, { id: 'g1', title: 'Second', ids: ['v0', 'v1', 'v1'] }],
   };
   const fixed = normalizeStoredMap(overlap);
-  assert.deepEqual(fixed.groups[1].ids, ['v0', 'v1']);
+  assert.deepEqual(fixed.groups[0].ids, ['v0']);
+  assert.deepEqual(fixed.groups[1].ids, ['v1'], 'overlapping events keep only their first owner');
+  const file = mapFile({ ...fixed, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false });
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(restoreMap(file, reread.events).groups.length, 2, 'repaired overlap map restores from backup');
   const bad = [
     null,
     [],
@@ -110,6 +120,120 @@ check('normalized legacy maps pass saved-map validation', () => {
   assert.equal(map.positions.v0, undefined);
   assert.equal(map.name.length, 100);
   assert.equal(validSavedMap(map), true);
+});
+
+check('normalizeStoredMap sanitizes nested metadata and link reasons', () => {
+  const now = 1767225600000;
+  const raw = {
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }, { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' }],
+    groups: [{
+      id: 'g0', title: 'Theme', ids: ['v0'],
+      facts: 'bad', sections: ['bad'], options: ['bad'], nextQuestion: 'bad', recap: { found: 'bad', connections: 'bad', options: 'bad' },
+      sources: [1, 'missing', 'v1'],
+    }, {
+      id: 'g1', title: 'Other', ids: ['v1'],
+      facts: [{ text: 'Fact', ids: ['v0', 'missing'] }],
+      sections: [{ title: 'Section', ids: ['v1'] }, { title: 'Bad', ids: ['missing'] }],
+      options: [['o1', 'Option'], { id: 'o2', title: 'Choice', sourceIds: ['v0', 'missing'] }],
+      nextQuestion: { text: 'Question?', ids: ['v0', 'missing'] },
+      recap: {
+        found: [{ text: 'Finding', sourceId: 'v0' }, { text: 'Stale', sourceId: 'missing' }],
+        connections: ['Plain', { text: 'Link', other: 'missing' }, null],
+        goal: 123,
+      },
+    }],
+    links: [{ a: 'g0', b: 'v1' }, { a: 'g0', b: 'v0', reason: 'valid' }],
+  };
+  const map = normalizeStoredMap(raw);
+  assert.deepEqual(map.groups[0].facts, []);
+  assert.deepEqual(map.groups[0].sections, []);
+  assert.deepEqual(map.groups[0].options, []);
+  assert.equal(map.groups[0].nextQuestion, undefined);
+  assert.deepEqual(map.groups[0].recap, { found: [], connections: [], options: [] });
+  assert.deepEqual(map.groups[0].sources, ['v1']);
+  assert.deepEqual(map.groups.map(g => g.ids), [['v0'], ['v1']]);
+  const g1 = map.groups.find(g => g.id === 'g1');
+  assert.ok(g1);
+  assert.deepEqual(g1.facts, [{ text: 'Fact', ids: ['v0'] }]);
+  assert.deepEqual(g1.sections, [{ title: 'Section', ids: ['v1'] }]);
+  assert.deepEqual(g1.options, [{ id: 'o1', title: 'Option' }, { id: 'o2', title: 'Choice', sourceIds: ['v0'] }]);
+  assert.deepEqual(g1.nextQuestion, { text: 'Question?', ids: ['v0'] });
+  assert.deepEqual(g1.recap.found, [{ text: 'Finding', sourceId: 'v0' }]);
+  assert.deepEqual(g1.recap.connections, ['Plain', { text: 'Link' }]);
+  assert.equal(g1.recap.goal, undefined);
+  assert.equal(map.links[0].reason, '');
+  assert.equal(map.links[1].reason, 'valid');
+  assert.equal(validSavedMap(map), true);
+  const file = mapFile({ ...map, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false });
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(restoreMap(file, reread.events).groups.length, 2, 'sanitized nested metadata restores');
+});
+
+check('removeItemReferences cleans every research reference and keeps the goal', () => {
+  const now = 1767225600000;
+  const map = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'A' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', pageTitle: 'B' },
+    ],
+    groups: [{
+      id: 'g0', title: 'Theme', ids: ['v0', 'v1'], goal: 'Keep this goal', sources: ['v0', 'v1'],
+      facts: [{ text: 'Fact A', ids: ['v0'] }, { text: 'Fact B', ids: ['v1'] }],
+      sections: [{ id: 's0', title: 'Only A', ids: ['v0'] }, { id: 's1', title: 'B', ids: ['v1'] }],
+      options: [{ id: 'o0', title: 'Only A', sourceIds: ['v0'] }, { id: 'o1', title: 'B', sourceIds: ['v1'] }],
+      nextQuestion: { text: 'Which one?', ids: ['v0', 'v1'], sourceIds: ['v0'] },
+      recap: {
+        goal: 'Recap goal',
+        found: [{ text: 'Found A', sourceId: 'v0' }, { text: 'Found B', sourceId: 'v1' }],
+        connections: [{ text: 'To g0', other: 'g0', sourceIds: ['v0'] }, 'Plain'],
+      },
+    }],
+  });
+  removeItemReferences(map.groups, 'v0');
+  const g = map.groups[0];
+  assert.equal(g.goal, 'Keep this goal');
+  assert.deepEqual(g.sources, ['v1']);
+  assert.deepEqual(g.facts, [{ text: 'Fact B', ids: ['v1'] }]);
+  assert.deepEqual(g.sections, [{ id: 's1', title: 'B', ids: ['v1'] }]);
+  assert.deepEqual(g.options, [{ id: 'o1', title: 'B', sourceIds: ['v1'] }]);
+  assert.deepEqual(g.nextQuestion, { text: 'Which one?', ids: ['v1'], sourceIds: [] });
+  assert.deepEqual(g.recap.found, [{ text: 'Found B', sourceId: 'v1' }]);
+  assert.deepEqual(g.recap.connections, [{ text: 'To g0', other: 'g0', sourceIds: [] }, 'Plain']);
+  const removed = { ...map, events: map.events.filter(e => e.id !== 'v0'), groups: [{ ...g, ids: ['v1'] }] };
+  const file = mapFile({ ...removed, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false });
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(restored.groups[0].goal, 'Keep this goal');
+  assert.deepEqual(restored.groups[0].sections[0].ids, restored.groups[0].ids);
+});
+
+check('reviewPlan never counts blocked rows and only restores complete selections', () => {
+  const rows = [{ id: 'v0' }, { id: 'v1' }, { id: 'v2', failed: true }];
+  const isUsable = e => !e.failed;
+  const all = reviewPlan(rows, new Set(), { backup: true, allInRange: true, isUsable });
+  assert.deepEqual(all, { full: true, usable: 2, selected: 2, restore: true, count: 3 });
+  const partial = reviewPlan(rows, new Set(['v0']), { backup: true, allInRange: true, isUsable });
+  assert.deepEqual(partial, { full: true, usable: 2, selected: 1, restore: false, count: 1 });
+  const filtered = reviewPlan(rows, new Set(), { backup: true, allInRange: false, isUsable });
+  assert.equal(filtered.restore, false);
+  assert.equal(filtered.count, 2);
+  const blockedOnly = reviewPlan([{ id: 'v2', failed: true }], new Set(), { backup: true, allInRange: true, isUsable });
+  assert.deepEqual(blockedOnly, { full: true, usable: 0, selected: 0, restore: false, count: 0 });
+  const addPages = reviewPlan(rows, new Set(), { backup: false, allInRange: true, isUsable });
+  assert.deepEqual(addPages, { full: false, usable: 2, selected: 2, restore: false, count: 2 });
+});
+
+check('workspace source keeps save warning, link cleanup, and all-failed guard', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.match(html, /id="saveWarning"[^>]*role="alert"/);
+  assert.match(html, /data-op="retrySave"/);
+  assert.match(script, /showSaveProblem\(/);
+  assert.match(script, /case 'retrySave'/);
+  assert.match(script, /has no usable pages/);
+  assert.match(script, /reviewPlan\(/);
+  assert.match(script, /removeItemReferences\(state\.groups,id\)/);
+  assert.match(script, /if\(linkFrom&&!\['select','link','from','close'\]\.includes\(op\)\)linkFrom=''/);
 });
 
 check('mergeThemeRecords keeps sections, facts, recap, questions and options from both themes', () => {
@@ -160,7 +284,7 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
   assert.deepEqual(merged.recap.connections.map(c => c.text), ['Kept link'], 'self connections are removed');
   assert.match(merged.nextQuestion.text, /Next A/);
   assert.match(merged.nextQuestion.text, /Next B/);
-  assert.deepEqual(merged.nextQuestion.ids, ['g1', 'p1', 'p3']);
+  assert.deepEqual(merged.nextQuestion.ids, ['p1', 'p3'], 'merged questions keep only event references');
   assert.deepEqual(merged.options.map(o => o.id), ['o1', 'o2']);
   assert.deepEqual(merged.options[0].sourceIds, ['p1', 'p2']);
 });
@@ -211,6 +335,18 @@ await checkAsync('chromeVisits returns rows and a warning only when history acce
 
   await assert.rejects(() => chromeVisits(fakeChrome({ request: async () => false }), 0, 100), /declined/);
   await assert.rejects(() => chromeVisits(fakeChrome({ request: async () => true }), 10, 10), /date range/);
+
+  const failedRead = fakeChrome({
+    request: async () => true,
+    remove: async () => false,
+    contains: async () => true,
+  });
+  failedRead.history.search = async () => { throw Error('History is unavailable.'); };
+  const originalWarn2 = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(() => chromeVisits(failedRead, 0, 100), /History is unavailable\..*still has history access/);
+  } finally { console.warn = originalWarn2; }
 });
 
 if (failed) {

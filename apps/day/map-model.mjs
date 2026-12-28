@@ -29,7 +29,8 @@ export function searchTitle(entry, labelFn) {
 
 // Validate and normalize a saved map before it reaches rendering code. Missing
 // optional collections from older maps become empty collections. Old maps with
-// overlapping groups stay readable; structural damage fails with a clear error.
+// overlapping groups are repaired so each visit has one owner; structural
+// damage fails with a clear error.
 export function normalizeStoredMap(raw) {
   const fail = message => { throw Error(message + ' Download a copy or start fresh.'); };
   if (!isRecord(raw)) fail('This saved map is not valid.');
@@ -50,7 +51,7 @@ export function normalizeStoredMap(raw) {
     return { ...event, time };
   });
 
-  const seenGroups = new Set(), groupIds = new Set(), groups = [];
+  const seenGroups = new Set(), groupIds = new Set(), claimed = new Set(), groups = [];
   for (const group of raw.groups) {
     if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.length > 100 || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
       fail('This saved map has invalid theme data.');
@@ -60,12 +61,17 @@ export function normalizeStoredMap(raw) {
     for (const id of group.ids) {
       if (!eventIds.has(id)) fail('This saved map points to a missing visit.');
     }
-    const ids = unique(group.ids);
+    const ids = [];
+    for (const id of unique(group.ids)) {
+      if (claimed.has(id)) continue;
+      claimed.add(id);
+      ids.push(id);
+    }
     if (!ids.length) continue;
     groupIds.add(group.id);
     groups.push({
       ...group,
-      title: typeof group.title === 'string' ? group.title.slice(0, 300) : 'Untitled',
+      title: typeof group.title === 'string' ? group.title.slice(0, 600) : 'Untitled',
       ids,
     });
   }
@@ -89,6 +95,132 @@ export function normalizeStoredMap(raw) {
   }
 
   const known = id => eventIds.has(id) || groupIds.has(id) || noteIds.has(id);
+  const cleanRefs = (value, valid) => unique((Array.isArray(value) ? value : []).filter(id => typeof id === 'string' && valid(id)));
+  const cleanMetadata = group => {
+    const next = { ...group };
+    if (Array.isArray(group.sources)) next.sources = cleanRefs(group.sources, id => eventIds.has(id));
+    else delete next.sources;
+    for (const key of ['goal', 'reason', 'titleOverride']) {
+      if (key in next && typeof next[key] !== 'string') delete next[key];
+    }
+    if (typeof next.titleOverride === 'string') next.titleOverride = next.titleOverride.slice(0, 600);
+    if (typeof next.kind === 'string' && !/^[a-z][a-z0-9-]*$/.test(next.kind)) delete next.kind;
+    if (Array.isArray(group.days)) next.days = group.days.filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day));
+    else delete next.days;
+
+    if ('facts' in group) {
+      const facts = [];
+      for (const f of Array.isArray(group.facts) ? group.facts : []) {
+        if (!isRecord(f) || typeof f.text !== 'string') continue;
+        const item = { ...f, text: f.text };
+        let had = false, empty = true;
+        for (const key of ['ids', 'sourceIds']) {
+          if (Array.isArray(f[key])) {
+            had = true;
+            item[key] = cleanRefs(f[key], id => eventIds.has(id));
+            if (item[key].length) empty = false;
+          } else delete item[key];
+        }
+        if (had && empty) continue;
+        if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
+        facts.push(item);
+      }
+      next.facts = facts;
+    }
+
+    if ('sections' in group) {
+      const sections = [];
+      for (const s of Array.isArray(group.sections) ? group.sections : []) {
+        if (!isRecord(s) || typeof s.title !== 'string') continue;
+        const item = { ...s, title: s.title };
+        let had = false, empty = true;
+        for (const key of ['ids', 'sourceIds']) {
+          if (Array.isArray(s[key])) {
+            had = true;
+            item[key] = cleanRefs(s[key], id => eventIds.has(id));
+            if (item[key].length) empty = false;
+          } else delete item[key];
+        }
+        if (had && empty) continue;
+        if ('detail' in item && typeof item.detail !== 'string') delete item.detail;
+        if ('query' in item && typeof item.query !== 'string' && typeof item.query !== 'boolean') delete item.query;
+        if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
+        sections.push(item);
+      }
+      next.sections = sections;
+    }
+
+    if ('options' in group) {
+      const options = [];
+      for (const o of Array.isArray(group.options) ? group.options : []) {
+        let item;
+        if (Array.isArray(o) && o.length >= 2 && typeof o[0] === 'string' && typeof o[1] === 'string') {
+          item = { id: o[0], title: o[1] };
+        } else if (isRecord(o) && typeof o.id === 'string' && typeof o.title === 'string') {
+          item = { ...o };
+        } else continue;
+        let had = false, empty = true;
+        for (const key of ['sourceIds', 'ids']) {
+          if (Array.isArray(o[key])) {
+            had = true;
+            item[key] = cleanRefs(o[key], id => eventIds.has(id));
+            if (item[key].length) empty = false;
+          } else if (key in item) delete item[key];
+        }
+        if (had && empty) continue;
+        options.push(item);
+      }
+      next.options = options;
+    }
+
+    if ('nextQuestion' in group) {
+      if (isRecord(group.nextQuestion) && typeof group.nextQuestion.text === 'string') {
+        const q = { ...group.nextQuestion };
+        q.ids = cleanRefs(q.ids, id => eventIds.has(id));
+        if (Array.isArray(q.sourceIds)) q.sourceIds = cleanRefs(q.sourceIds, id => eventIds.has(id));
+        else delete q.sourceIds;
+        if ('from' in q && typeof q.from !== 'string') delete q.from;
+        next.nextQuestion = q;
+      } else delete next.nextQuestion;
+    }
+
+    if ('recap' in group) {
+      if (isRecord(group.recap)) {
+        const r = { ...group.recap };
+        for (const key of ['goal', 'status', 'statusText', 'question', 'shift']) {
+          if (key in r && typeof r[key] !== 'string') delete r[key];
+        }
+        if ('found' in r) {
+          r.found = (Array.isArray(r.found) ? r.found : []).flatMap(f => {
+            if (!isRecord(f) || typeof f.text !== 'string' || typeof f.sourceId !== 'string' || !eventIds.has(f.sourceId)) return [];
+            const item = { ...f, text: f.text, sourceId: f.sourceId };
+            for (const key of ['ids', 'sourceIds']) {
+              if (Array.isArray(f[key])) item[key] = cleanRefs(f[key], id => eventIds.has(id));
+              else if (key in item) delete item[key];
+            }
+            return [item];
+          });
+        }
+        if ('connections' in r) {
+          r.connections = (Array.isArray(r.connections) ? r.connections : []).flatMap(c => {
+            if (typeof c === 'string') return [c];
+            if (!isRecord(c) || typeof c.text !== 'string') return [];
+            const item = { ...c, text: c.text };
+            if (typeof item.other === 'string' && !known(item.other)) delete item.other;
+            for (const key of ['ids', 'sourceIds']) {
+              if (Array.isArray(c[key])) item[key] = cleanRefs(c[key], id => eventIds.has(id));
+              else if (key in item) delete item[key];
+            }
+            return [item];
+          });
+        }
+        if ('options' in r) r.options = (Array.isArray(r.options) ? r.options : []).filter(x => typeof x === 'string');
+        next.recap = r;
+      } else delete next.recap;
+    }
+    return next;
+  };
+
   const rawLinks = raw.links === undefined ? [] : raw.links;
   if (!Array.isArray(rawLinks) || rawLinks.length > 6000) fail('This saved map has invalid links.');
   const links = rawLinks.map(link => {
@@ -98,7 +230,7 @@ export function normalizeStoredMap(raw) {
     if (link.ids !== undefined && !Array.isArray(link.ids)) fail('This saved map has invalid links.');
     const clean = { ...link, a: link.a, b: link.b };
     if (Array.isArray(link.ids)) clean.ids = link.ids.filter(id => typeof id === 'string').slice(0, 2000);
-    if (typeof link.reason !== 'string') delete clean.reason;
+    clean.reason = typeof link.reason === 'string' ? link.reason : '';
     if (typeof link.score !== 'number' || !Number.isFinite(link.score)) delete clean.score;
     return clean;
   });
@@ -136,7 +268,7 @@ export function normalizeStoredMap(raw) {
 
   return {
     ...raw,
-    events, groups, notes, links,
+    events, groups: groups.map(cleanMetadata), notes, links,
     hidden: unique(cleanHidden),
     expanded,
     steps, positions: cleanPositions,
@@ -144,6 +276,93 @@ export function normalizeStoredMap(raw) {
     pasted: raw.pasted === true,
     sources: Array.isArray(raw.sources) ? raw.sources : [],
   };
+}
+
+// Remove references to a removed page from every theme's research metadata.
+// Empty sections, options, facts, and findings are dropped; goal text stays.
+export function removeItemReferences(groups, id) {
+  if (!Array.isArray(groups)) return groups;
+  const dropRemoved = value => value.filter(v => v !== id);
+  const cleanRecord = (record, keys) => {
+    if (!isRecord(record)) return null;
+    const next = { ...record };
+    let had = false, empty = true;
+    for (const key of keys) {
+      if (Array.isArray(record[key])) {
+        had = true;
+        next[key] = unique(dropRemoved(record[key].filter(v => typeof v === 'string')));
+        if (next[key].length) empty = false;
+      } else if (key in next) delete next[key];
+    }
+    return had && empty ? null : next;
+  };
+  for (const g of groups) {
+    if (!isRecord(g)) continue;
+    if (Array.isArray(g.sources)) {
+      g.sources = unique(dropRemoved(g.sources.filter(v => typeof v === 'string')));
+      if (!g.sources.length) delete g.sources;
+    }
+    if (Array.isArray(g.facts)) {
+      g.facts = g.facts.map(f => cleanRecord(f, ['ids', 'sourceIds'])).filter(Boolean);
+      if (!g.facts.length) delete g.facts;
+    }
+    if (Array.isArray(g.sections)) {
+      g.sections = g.sections.map(s => cleanRecord(s, ['ids', 'sourceIds'])).filter(Boolean);
+      if (!g.sections.length) delete g.sections;
+    }
+    if (Array.isArray(g.options)) {
+      g.options = g.options.map(o => {
+        if (!isRecord(o)) return null;
+        const next = cleanRecord(o, ['sourceIds', 'ids']);
+        return next;
+      }).filter(Boolean);
+      if (!g.options.length) delete g.options;
+    }
+    if (isRecord(g.nextQuestion)) {
+      const q = { ...g.nextQuestion };
+      for (const key of ['ids', 'sourceIds']) {
+        if (Array.isArray(q[key])) q[key] = unique(dropRemoved(q[key].filter(v => typeof v === 'string')));
+        else delete q[key];
+      }
+      g.nextQuestion = q;
+    }
+    if (isRecord(g.recap)) {
+      if (Array.isArray(g.recap.found)) {
+        g.recap.found = g.recap.found.flatMap(f => {
+          if (!isRecord(f) || f.sourceId === id) return [];
+          const next = cleanRecord(f, ['ids', 'sourceIds']);
+          return next ? [next] : [];
+        });
+        if (!g.recap.found.length) delete g.recap.found;
+      }
+      if (Array.isArray(g.recap.connections)) {
+        g.recap.connections = g.recap.connections.flatMap(c => {
+          if (typeof c === 'string') return [c];
+          if (!isRecord(c) || c.other === id) return [];
+          const next = { ...c };
+          for (const key of ['ids', 'sourceIds']) {
+            if (Array.isArray(c[key])) next[key] = unique(dropRemoved(c[key].filter(v => typeof v === 'string')));
+            else if (key in next) delete next[key];
+          }
+          return [next];
+        });
+        if (!g.recap.connections.length) delete g.recap.connections;
+      }
+    }
+  }
+  return groups;
+}
+
+// Pure review-step plan shared with the DOM code. Blocked rows are never
+// selectable; a complete restore is offered only when every usable page stays
+// selected and the whole backup range is present.
+export function reviewPlan(range, excluded, { backup = false, allInRange = true, isUsable = () => true } = {}) {
+  const rows = Array.isArray(range) ? range : [];
+  const usable = rows.filter(isUsable);
+  const selected = usable.filter(e => !excluded?.has?.(e.id));
+  const full = !!backup && !!allInRange && rows.length > 0;
+  const restore = full && usable.length > 0 && selected.length === usable.length;
+  return { full, usable: usable.length, selected: selected.length, restore, count: restore ? rows.length : selected.length };
 }
 
 function listIds(value, mapId) {
@@ -299,9 +518,10 @@ export function mergeThemeRecords(left, right, { titleOverride = '', goal = '', 
   if (questions.length) {
     const next = clone(questions[0]);
     next.text = combinedText(questions.map(q => q.text), 600);
-    next.ids = listIds(questions.flatMap(q => Array.isArray(q.ids) ? q.ids : []), mapId);
+    const eventIds = new Set([...(Array.isArray(left.ids) ? left.ids : []), ...(Array.isArray(right.ids) ? right.ids : [])]);
+    next.ids = listIds(questions.flatMap(q => Array.isArray(q.ids) ? q.ids : []), mapId).filter(id => eventIds.has(id));
     if (questions.some(q => Array.isArray(q.sourceIds))) {
-      next.sourceIds = listIds(questions.flatMap(q => Array.isArray(q.sourceIds) ? q.sourceIds : []), mapId);
+      next.sourceIds = listIds(questions.flatMap(q => Array.isArray(q.sourceIds) ? q.sourceIds : []), mapId).filter(id => eventIds.has(id));
     }
     result.nextQuestion = next;
   } else {
