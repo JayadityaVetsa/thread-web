@@ -35,7 +35,12 @@ export function createEncoder(vocab,buffer){
  };
  // The model gives frequent words short vectors. Length doubles as rarity.
  // A word it has to spell out of pieces is unusual by definition.
- encode.rarity=word=>pieces(word).length===1?Math.hypot(...pooled(word)):120;
+ const rarity=new Map();
+ encode.rarity=word=>{
+   const key=String(word);
+   if(!rarity.has(key))rarity.set(key,pieces(word).length===1?Math.hypot(...pooled(word)):120);
+   return rarity.get(key);
+ };
  return encode;
 }
 export function similarity(a,b){

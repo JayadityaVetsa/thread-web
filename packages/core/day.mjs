@@ -22,14 +22,32 @@ export function readDay(data,hosts=[],native=false){
    try{info=researchAddress(url,hosts)}catch{continue}
    if(!info?.reopenUrl)continue;
    const text=cleanText(row.pageTitle||row.title);
-   const challenge=isInterstitial(row.pageTitle||row.title);
+   const challenge=row.failed===true||isInterstitial(row.pageTitle||row.title);
    const id='v'+events.length;
-   if(row.id!=null)ids.set(row.id,id);
+   // A repeated external id keeps its first row as the parent target, so a
+   // later row can never become its own parent.
+   if(row.id!=null&&!ids.has(row.id))ids.set(row.id,id);
    const eventFields=challenge?{failed:true,reopenUrl:null}:{};
-   events.push({...info,...eventFields,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!challenge?text:info.title,
-     description:cleanText(row.description,300),linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId});
+   const event={...info,...eventFields,id,...(native?{captureId:row.id}:{}),time:Math.round(time),pageTitle:!info.query&&text&&!challenge?text:info.title,
+     description:cleanText(row.description,300),linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId};
+   // Keep safe metadata from Thread maps so restore and later analysis match.
+   if(Array.isArray(row.headings)){
+     const headings=row.headings.slice(0,8).map(h=>cleanText(h,180)).filter(Boolean);
+     if(headings.length)event.headings=headings;
+   }
+   if(typeof row.titleOverride==='string'){
+     const override=cleanText(row.titleOverride,600);
+     if(override)event.titleOverride=override;
+   }
+   if(typeof row.activeMs==='number'&&Number.isFinite(row.activeMs)&&row.activeMs>=0)event.activeMs=Math.min(Math.round(row.activeMs),86400000);
+   if(typeof row.switches==='number'&&Number.isFinite(row.switches)&&row.switches>=0)event.switches=Math.min(Math.round(row.switches),10000);
+   if(!event.exactKind&&['Page','Section','Variant','Clean link'].includes(row.exactKind))event.exactKind=row.exactKind;
+   events.push(event);
  }
- for(const e of events)for(const key of ['linkParentId','sameTabParentId'])e[key]=ids.get(e[key]);
+ for(const e of events)for(const key of ['linkParentId','sameTabParentId']){
+   const parent=ids.get(e[key]);
+   if(parent&&parent!==e.id)e[key]=parent;else delete e[key];
+ }
  if(!events.length)throw Error('No eligible pages. Check for HTTPS addresses and visit times. Private or unrecognized links are skipped.');
  return {events:events.sort((a,b)=>a.time-b.time),skipped:raw.length-events.length};
 }
@@ -220,13 +238,37 @@ export function insights(events,groups,links=[]){
  }
  const all=[...questions.values()].sort((a,b)=>b.ids.length-a.ids.length);
  const pivots=[];
+ const PIVOT_LIMIT=200;
  const qEvents=events.filter(e=>e.query).sort((a,b)=>a.time-b.time);
- for(let i=0;i<qEvents.length;i++)for(let j=i+1;j<qEvents.length;j++){
-   const a=threadText(qEvents[i].query).words,b=threadText(qEvents[j].query).words;
-   const shared=[...a.keys()].filter(w=>b.has(w)&&w.length>=3);
-   const added=[...b.keys()].filter(w=>!a.has(w)&&w.length>=3);
-   if(shared.length<2||added.length<1||qEvents[j].time-qEvents[i].time<60000)continue;
-   pivots.push({from:qEvents[i].query,to:qEvents[j].query,shared,added});
+ // Tokenize each search once and index prior searches by word. A pivot needs
+ // two shared words, so pairs with one shared word never enter the scan.
+ const searchTokens=qEvents.map(q=>[...threadText(q.query).words.keys()].filter(w=>w.length>=3));
+ const postings=new Map();
+ for(let j=0;j<searchTokens.length;j++)for(const word of searchTokens[j]){
+   if(!postings.has(word))postings.set(word,[]);
+   postings.get(word).push(j);
+ }
+ for(let i=0;i<qEvents.length&&pivots.length<PIVOT_LIMIT;i++){
+   const a=searchTokens[i];
+   if(a.length<2)continue;
+   const aSet=new Set(a),counts=new Map();
+   for(const word of aSet){
+     const list=postings.get(word);
+     // Skip entries at or before i without scanning a long shared prefix.
+     let low=0,high=list.length;
+     while(low<high){const mid=(low+high)>>1;if(list[mid]<=i)low=mid+1;else high=mid}
+     for(let k=low;k<list.length;k++)counts.set(list[k],(counts.get(list[k])||0)+1);
+   }
+   const candidates=[...counts].filter(([,n])=>n>=2).map(([j])=>j).sort((x,y)=>x-y);
+   for(const j of candidates){
+     if(qEvents[j].time-qEvents[i].time<60000)continue;
+     const bSet=new Set(searchTokens[j]);
+     const added=searchTokens[j].filter(w=>!aSet.has(w));
+     if(!added.length)continue;
+     const shared=a.filter(w=>bSet.has(w));
+     pivots.push({from:qEvents[i].query,to:qEvents[j].query,shared,added});
+     if(pivots.length>=PIVOT_LIMIT)break;
+   }
  }
  const questionsById=new Set(events.filter(e=>e.query).map(e=>e.id));
  const covered=new Set(),last=new Map();

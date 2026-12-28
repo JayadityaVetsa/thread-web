@@ -27,12 +27,18 @@ function rawTokens(text) {
     .filter(w => !generic.has(w) && !/^\d+(?:gb|tb|mb|kg|lbs?|mm|cm|km|hz|mah|w|kw|mp|k|nd|rd|th|s)?$/.test(w));
 }
 
+const specificityCache = new WeakMap();
 function specificity(encode, word) {
   const w = stem(String(word).toLowerCase());
   if (isAmbiguous(w)) return 0.35;
   if (!encode?.rarity) return 1;
-  const r = encode.rarity(w);
-  return Math.min(1.4, Math.max(0.18, (r - 45) / 68));
+  let cache = specificityCache.get(encode);
+  if (!cache) specificityCache.set(encode, cache = new Map());
+  if (!cache.has(w)) {
+    const r = encode.rarity(w);
+    cache.set(w, Math.min(1.4, Math.max(0.18, (r - 45) / 68)));
+  }
+  return cache.get(w);
 }
 
 function build(row, event, encode) {
@@ -150,7 +156,9 @@ function clusterName(members, encode) {
       bigrams.get(phrase).add(m.id);
     }
   }
-  const rankedBigrams = [...bigrams].filter(([, ids]) => ids.size >= Math.max(2, Math.ceil(members.length * 0.5)))
+  // A phrase must cover more than half of the group. A two-of-four phrase
+  // would name a mixed group after a minority of its pages.
+  const rankedBigrams = [...bigrams].filter(([, ids]) => ids.size >= Math.max(2, Math.floor(members.length / 2) + 1))
     .map(([phrase, ids]) => ({
       phrase, count: ids.size,
       weight: phrase.split(' ').reduce((s, p) => s + specificity(encode, p), 0),
@@ -184,34 +192,24 @@ function clusterName(members, encode) {
 export const _internals = { build, affinity, clusterName };
 
 // rows: normalized rows from projects.mjs. known: event map. encode: optional.
-// seeds: arrays of row ids already proven to belong together (for example a
-// direct-only research thread). Seeds start as clusters and can merge further.
-export function clusterTopics(rows, known, encode, seeds = []) {
+export function clusterTopics(rows, known, encode) {
   const candidates = [];
   for (const row of rows) {
     const event = known.get(row.id);
     if (!event || event.query || event.failed) continue;
     const title = event.pageTitle || event.title || '';
     if (!title || title.length < 3) continue;
-    if (/wikipedia/i.test(row.host ?? '') || /wikipedia/i.test(row.phrase ?? '')) continue;
+    // A Wikipedia page can support a topic when its title names a focused,
+    // multi-word subject. A broad single-word overview ("SQLite — Wikipedia")
+    // is a detour, not evidence for one thread.
+    if (/wikipedia/i.test(row.host ?? '') || /wikipedia/i.test(row.phrase ?? '')) {
+      if (rawTokens(title.replace(/\bwikipedia\b/gi, '')).length < 2) continue;
+    }
     if (/^google search/i.test(title)) continue;
     candidates.push(build(row, event, encode));
   }
   if (candidates.length < 2) return [];
-  const byId = new Map(candidates.map(item => [item.id, item]));
-
-  // Research threads with no search are hints, not proof. Pages in the same
-  // hint get a small boost, but must still share real topic evidence.
-  const seedOf = new Map();
-  for (const seed of seeds) {
-    const ids = seed.filter(id => byId.has(id));
-    if (ids.length < 2) continue;
-    for (const id of ids) seedOf.set(id, new Set(ids));
-  }
-  const linked = (a, b) => {
-    const hint = seedOf.get(a.id)?.has(b.id) ? 0.06 : 0;
-    return affinity(a, b, encode) + hint;
-  };
+  const linked = (a, b) => affinity(a, b, encode);
   const clusters = candidates.map((item, i) => ({ members: [item], index: i }));
   const n = clusters.length;
   if (n < 2) return [];
@@ -337,19 +335,72 @@ export function mergeFragmentProjects(projects, known, encode) {
     }
     if (!best) break;
     const { a, b } = best;
-    const keep = a.sourceIds.length >= b.sourceIds.length ? a : b;
+    // Keep the richer research record, then the larger page set. This keeps a
+    // search-backed recap when a direct-only cluster joins its topic.
+    const depth = p => (p.kind === 'research-memory' ? 4 : 0) + (p.recap ? 2 : 0) +
+      (p.nextQuestion?.text || p.recap?.question ? 1 : 0) +
+      (p.recap?.found?.length ?? 0) + (p.recap?.goal ? 1 : 0);
+    const depthA = depth(a), depthB = depth(b);
+    const keep = depthA !== depthB ? (depthA > depthB ? a : b) :
+      (a.sourceIds.length >= b.sourceIds.length ? a : b);
     const drop = keep === a ? b : a;
+    const dropId = drop.id, keepId = keep.id;
     keep.sourceIds = [...new Set([...keep.sourceIds, ...drop.sourceIds])]
       .sort((x, y) => (known.get(y)?.time ?? 0) - (known.get(x)?.time ?? 0));
     keep.days = [...new Set([...(keep.days ?? []), ...(drop.days ?? [])])].sort();
     keep.lastSeen = Math.max(keep.lastSeen ?? 0, drop.lastSeen ?? 0);
     keep.researched = Math.max(keep.researched ?? 0, drop.researched ?? 0);
-    if (keep.sections?.length && drop.sections?.length) keep.sections = [...keep.sections, ...drop.sections];
+    // Combine every section, including when one side has no sections yet.
+    const sections = [...(keep.sections ?? []), ...(drop.sections ?? [])];
+    if (sections.length) {
+      const seen = new Set();
+      keep.sections = sections.filter(s => {
+        const key = (s?.id ?? '') + '|' + (s?.title ?? '');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+    if (!keep.nextQuestion?.text && drop.nextQuestion?.text) {
+      keep.nextQuestion = structuredClone(drop.nextQuestion);
+    }
+    if (!keep.recap && drop.recap) keep.recap = structuredClone(drop.recap);
+    else if (keep.recap && drop.recap) {
+      // Merge extra connections, but never point at the project we absorb.
+      const other = keep.recap.connections ?? [];
+      const seen = new Set(other.map(c => typeof c === 'string' ? c : c?.text ?? ''));
+      for (const c of drop.recap.connections ?? []) {
+        const text = typeof c === 'string' ? c : c?.text ?? '';
+        if (text && !seen.has(text)) { other.push(structuredClone(c)); seen.add(text); }
+      }
+      keep.recap.connections = other.slice(0, 3);
+    }
+    if (!keep.reason && drop.reason) keep.reason = drop.reason;
+    if ((!keep.options?.length) && drop.options?.length) keep.options = structuredClone(drop.options);
+    // Any connection held by another project now points at the merged record.
+    // A connection from the merged record to itself is removed.
+    for (const p of projects) {
+      if (p === drop || !p.recap?.connections?.length) continue;
+      const seen = new Set();
+      if (p !== keep) {
+        for (const c of p.recap.connections) {
+          if (c && typeof c === 'object' && c.other && c.other !== dropId) seen.add('other|' + c.other);
+        }
+      }
+      p.recap.connections = p.recap.connections.flatMap(c => {
+        if (!c || typeof c !== 'object' || c.other !== dropId) return [c];
+        if (p === keep) return [];
+        const key = 'other|' + keepId;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ ...c, other: keepId }];
+      });
+    }
     const combined = featuresFor(keep, known, encode);
     const name = clusterName(combined, encode);
     if (name && name !== 'Related pages') keep.title = name;
     projects.splice(projects.indexOf(drop), 1);
-    cache.delete(keep); cache.delete(drop);
+    cache.delete(a); cache.delete(b);
     changed = true;
   }
   return projects;
