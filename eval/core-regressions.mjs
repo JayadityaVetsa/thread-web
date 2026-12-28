@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createEncoder} from '../packages/core/embeddings.mjs';
 import {readDay, analyzeDay, remapConnections, insights, relatedPages} from '../packages/core/day.mjs';
-import {mapFile, restoreMap} from '../packages/core/map-file.mjs';
+import {mapFile, restoreMap, linksFromText} from '../packages/core/map-file.mjs';
+import {MAP_LIMITS} from '../packages/core/limits.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
 import {threadText} from '../packages/core/relate.mjs';
 
@@ -581,6 +582,117 @@ check('connections keep source pages from the target theme', () => {
   }];
   remapConnections(groups, new Map([['research-b', 'g1']]), new Set(['v0', 'v2']));
   assert.deepEqual(groups[0].recap.connections, [{ text: 'Target page answers this', kind: 'answers', other: 'g1', sourceIds: ['v2'] }]);
+});
+
+check('analyzeDay caps custom theme titles and restores its output', () => {
+  const data = readDay([
+    { id: 'a', url: 'https://sqlite.org/wal.html', pageTitle: 'SQLite WAL guide', time: clock },
+    { id: 'b', url: 'https://sqlite.org/lockingv3.html', pageTitle: 'SQLite locking guide', time: clock + M },
+  ]);
+  const longTitle = 'X'.repeat(700);
+  const customId = 'custom-' + data.events[0].id;
+  const out = analyzeDay(data.events, encode, false, { assignments: { [data.events[0].id]: customId }, titles: { [customId]: longTitle, sqlite: longTitle } });
+  assert.ok(out.groups.length >= 1);
+  assert.ok(out.groups.every(g => g.title.length <= MAP_LIMITS.groupTitle), 'every analyzed theme title fits the restore limit');
+  assert.ok(out.groups.some(g => g.title === 'X'.repeat(MAP_LIMITS.groupTitle)), 'long custom title is capped, not dropped');
+  const state = { events: data.events, ...out, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Long theme', pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(restoreMap(file, reread.events).groups.length, out.groups.length);
+});
+
+check('restore limits use the shared map text limits', () => {
+  const data = readDay([{ id: 'a', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock }]);
+  const event = data.events[0];
+  const state = {
+    events: data.events,
+    groups: [{
+      id: 'g0', title: 'Limits', ids: [event.id],
+      facts: [{ text: 'f'.repeat(MAP_LIMITS.factText), ids: [event.id] }],
+      sections: [{ id: 's0', title: 's'.repeat(MAP_LIMITS.sectionTitle), ids: [event.id] }],
+      recap: { found: [{ text: 'r'.repeat(MAP_LIMITS.recapText), sourceId: event.id }] },
+    }],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Limits', pasted: false,
+  };
+  const file = mapFile(state);
+  const reread = () => readDay(JSON.parse(JSON.stringify(file)), []).events;
+  assert.equal(restoreMap(file, reread()).groups[0].facts[0].text.length, MAP_LIMITS.factText);
+  for (const mutate of [
+    f => { f.groups[0].facts[0].text += 'x'; },
+    f => { f.groups[0].sections[0].title += 'x'; },
+    f => { f.groups[0].recap.found[0].text += 'x'; },
+  ]) {
+    const bad = structuredClone(file);
+    mutate(bad);
+    assert.throws(() => restoreMap(bad, readDay(JSON.parse(JSON.stringify(bad)), []).events), /Thread map/);
+  }
+});
+
+check('analyzeDay repairs reopenUrl-only rich events and rejects bad shapes', () => {
+  const rich = [{ id: 'v0', time: 1, rich: true, reopenUrl: 'https://example.org/a', pageTitle: 'Alpha page' }];
+  const out = analyzeDay(rich, encode, false);
+  const allIds = out.groups.flatMap(g => g.ids);
+  assert.deepEqual(allIds, ['v0']);
+  assert.throws(() => analyzeDay([{ id: 'v0', time: 1, url: 'not-a-url', reopenUrl: null }], encode, false), /valid HTTPS page address/);
+  assert.throws(() => analyzeDay([{ id: 'v0', time: 1, rich: true, reopenUrl: 'https://example.org/a', url: 'not-a-url' }], encode, false), /valid HTTPS page address/);
+  assert.throws(() => analyzeDay([null], encode, false), /valid id, time, and page address/);
+  assert.throws(() => analyzeDay([{ id: 'v0', time: 'bad', reopenUrl: 'https://example.org/a' }], encode, false), /valid id, time, and page address/);
+});
+
+check('mapFile snapshots are isolated from live map state', () => {
+  const data = readDay([{ id: 'a', url: 'https://example.org/alpha', pageTitle: 'Alpha guide', time: clock }]);
+  const event = data.events[0];
+  const state = {
+    events: data.events,
+    groups: [{ id: 'g0', title: 'Theme', ids: [event.id] }],
+    notes: [{ id: 'n0', kind: 'note', title: 'Note' }],
+    links: [{ a: 'g0', b: 'n0', user: true, ids: [event.id] }],
+    hidden: ['g0:n0'], expanded: ['g0'], positions: { g0: { x: 1, y: 2 } },
+    steps: [{ target: 'g0', body: 'Read this', done: false }], name: 'My map', pasted: false,
+  };
+  const file = mapFile(state);
+  file.groups[0].title = 'Changed';
+  file.groups[0].ids.push('extra');
+  file.notes[0].title = 'Changed note';
+  file.links[0].a = 'n0';
+  file.hidden.push('n0:g0');
+  file.expanded.push('n0');
+  file.positions.g0.x = 99;
+  file.steps[0].body = 'Changed step';
+  file.name = 'Changed map';
+  assert.equal(state.groups[0].title, 'Theme');
+  assert.deepEqual(state.groups[0].ids, [event.id]);
+  assert.equal(state.notes[0].title, 'Note');
+  assert.equal(state.links[0].a, 'g0');
+  assert.deepEqual(state.hidden, ['g0:n0']);
+  assert.deepEqual(state.expanded, ['g0']);
+  assert.equal(state.positions.g0.x, 1);
+  assert.equal(state.steps[0].body, 'Read this');
+  assert.equal(state.name, 'My map');
+});
+
+check('linksFromText cleans pasted punctuation and keeps balanced parentheses', () => {
+  const now = 1767225600000;
+  const pasted = [
+    'https://example.org/a)',
+    '[Guide](https://example.org/b)',
+    '(https://example.org/c)',
+    "'https://example.org/d'",
+    'https://example.org/e.',
+    'https://en.wikipedia.org/wiki/Python_(programming_language)',
+    'https://example.org/accounts/1',
+  ].join('\n');
+  const { events, skipped } = linksFromText(pasted, now);
+  assert.equal(skipped, 1, 'private account link stays skipped');
+  assert.deepEqual(events.map(e => e.url), [
+    'https://example.org/a',
+    'https://example.org/b',
+    'https://example.org/c',
+    'https://example.org/d',
+    'https://example.org/e',
+    'https://en.wikipedia.org/wiki/Python_(programming_language)',
+  ]);
+  assert.equal(events[1].title, 'Guide', 'Markdown wrapper is not part of the title');
 });
 
 console.log('core regressions passed:', passed);

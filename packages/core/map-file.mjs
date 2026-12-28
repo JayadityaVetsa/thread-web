@@ -1,6 +1,28 @@
 import {researchAddress,cleanText} from '../../apps/extension/projects-capture.mjs';
-import {MAP_LIMITS} from './limits.mjs';
+import {MAP_LIMITS,SAFE_MAP_ID} from './limits.mjs';
 
+// Remove sentence punctuation, quotes, and unmatched closing brackets from a
+// pasted URL. Balanced parentheses stay so titles such as Wikipedia's
+// "Python_(programming_language)" keep their address.
+function cleanPastedUrl(raw){
+ let url=raw.trim();
+ const trimPunctuation=()=>{url=url.replace(/[.,;:!?'"`]+$/u,'')};
+ trimPunctuation();
+ let changed=true;
+ while(changed){
+   changed=false;
+   for(const [open,close] of [['(',')'],['[',']'],['{','}']]){
+     if(!url.endsWith(close))continue;
+     const opens=url.split(open).length-1,closes=url.split(close).length-1;
+     if(closes>opens){
+       url=url.slice(0,-1);
+       trimPunctuation();
+       changed=true;
+     }
+   }
+ }
+ return url;
+}
 // Parse pasted URLs and optional titles without visiting any of the addresses.
 export function linksFromText(text,now=Date.now()){
  const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -9,12 +31,13 @@ export function linksFromText(text,now=Date.now()){
  for(const line of lines){
    const match=line.match(/https:\/\/[^\s<>"]+/i);
    if(!match){skipped++;continue}
-   const url=match[0].replace(/[.,;]+$/,'');
+   const url=cleanPastedUrl(match[0]);
    let info;
    try{info=researchAddress(url)}catch{}
    if(!info?.reopenUrl){skipped++;continue}
    const u=new URL(info.reopenUrl);
-   const title=cleanText(line.replace(match[0],'').replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,''))||
+   const pastedTitle=line.replace(match[0],'').replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,'');
+   const title=cleanText(pastedTitle.replace(/^\s*\[|\]\(\s*$/g,'').replace(/^[[\]()]+$/,''))||
      cleanText(u.pathname.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g,' '))||u.hostname;
    events.push({url:info.reopenUrl,title,time:now-lines.length+events.length});
  }
@@ -40,10 +63,17 @@ const eventKey=e=>{
  return Math.round(Number(e.time))+'|'+String(url??'null');
 };
 
+function copy(value){
+ if(value===undefined)return value;
+ return typeof structuredClone==='function'?structuredClone(value):JSON.parse(JSON.stringify(value));
+}
+
 export function mapFile(state){
  const {events,groups,notes,hidden,expanded,links,positions,name}=state;
- return {format:'thread-map',version:2,events:events.map(backupEvent),groups,
-   notes,hidden,expanded,links,positions,name,steps:state.steps??[],pasted:!!state.pasted};
+ // A backup is an independent snapshot. Mutating it must not change the live map.
+ return {format:'thread-map',version:2,events:events.map(e=>copy(backupEvent(e))),
+   groups:copy(groups),notes:copy(notes),hidden:copy(hidden),expanded:copy(expanded),
+   links:copy(links),positions:copy(positions),name,steps:copy(state.steps??[]),pasted:!!state.pasted};
 }
 
 // All URLs come from the freshly filtered visits. Treat every imported label
@@ -52,14 +82,14 @@ export function mapFile(state){
 export function restoreMap(file,events){
  const invalid=()=>{throw Error('Invalid or incomplete Thread map. Open a complete Thread map backup.')};
  if(file?.format!=='thread-map'||![1,2].includes(file.version)||!Array.isArray(file.events)||!Array.isArray(events))invalid();
- if(!events.length||file.events.length!==events.length||events.length>2000)invalid();
- const list=(v,max=2000)=>{if(!Array.isArray(v)||v.length>max)invalid();return v};
- const optionalList=(v,max=2000)=>v===undefined?[]:list(v,max);
- const text=(s,n=600)=>typeof s==='string'&&s.length<=n?s:invalid();
+ if(!events.length||file.events.length!==events.length||events.length>MAP_LIMITS.events)invalid();
+ const list=(v,max=MAP_LIMITS.events)=>{if(!Array.isArray(v)||v.length>max)invalid();return v};
+ const optionalList=(v,max=MAP_LIMITS.events)=>v===undefined?[]:list(v,max);
+ const text=(s,n=MAP_LIMITS.groupTitle)=>typeof s==='string'&&s.length<=n?s:invalid();
  const finite=(n,max=1000000)=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=max;
  const ids=new Map(),eventIds=new Set();
  function remember(old,id){
-   if(typeof old!=='string'||!/^[-a-zA-Z0-9]{1,80}$/.test(old)||ids.has(old))invalid();
+   if(typeof old!=='string'||!SAFE_MAP_ID.test(old)||ids.has(old))invalid();
    ids.set(old,id);
  }
  // Match backup events to the freshly filtered visits by time and address.
@@ -103,36 +133,36 @@ export function restoreMap(file,events){
    for(const v of members){if(occupied.has(v)||fresh.get(v)?.failed)invalid();occupied.add(v)}
    const title=text(g.title??g.titleOverride,MAP_LIMITS.groupTitle);
    const result={id,title,ids:members};
-   if(g.titleOverride!==undefined)result.titleOverride=text(g.titleOverride);
+   if(g.titleOverride!==undefined)result.titleOverride=text(g.titleOverride,MAP_LIMITS.groupTitleOverride);
    if(g.kind!==undefined){
-     const kind=text(g.kind,40);
+     const kind=text(g.kind,MAP_LIMITS.groupKind);
      if(!/^[a-z][a-z0-9-]*$/.test(kind))invalid();
      result.kind=kind;
    }
-   if(g.reason!==undefined)result.reason=text(g.reason,1000);
-   if(g.days!==undefined)result.days=list(g.days,4000).map(day=>{
+   if(g.reason!==undefined)result.reason=text(g.reason,MAP_LIMITS.groupReason);
+   if(g.days!==undefined)result.days=list(g.days,MAP_LIMITS.days).map(day=>{
      if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day))invalid();
      return day;
    });
-   if(g.goal!==undefined)result.goal=text(g.goal,2000);
+   if(g.goal!==undefined)result.goal=text(g.goal,MAP_LIMITS.groupGoal);
    if(g.sources!==undefined)result.sources=list(g.sources,events.length).map(visit);
    if(g.facts!==undefined)result.facts=list(g.facts,MAP_LIMITS.facts).map(f=>{
      if(!f||typeof f!=='object')invalid();
-     return {text:text(f.text,1500),ids:list(f.ids,events.length).map(visit)};
+     return {text:text(f.text,MAP_LIMITS.factText),ids:list(f.ids,events.length).map(visit)};
    });
    if(g.sections!==undefined)result.sections=list(g.sections,MAP_LIMITS.sections).map(s=>{
      if(!s||typeof s!=='object')invalid();
-     const section={id:text(s.id??'',80),title:text(s.title??'',300),ids:list(s.sourceIds??s.ids??[],events.length).map(visit)};
-     if(s.detail!==undefined&&s.detail!==null)section.detail=text(s.detail,1000);
-     if(typeof s.query==='string')section.query=text(s.query,240);
+     const section={id:text(s.id??'',MAP_LIMITS.sectionId),title:text(s.title??'',MAP_LIMITS.sectionTitle),ids:list(s.sourceIds??s.ids??[],events.length).map(visit)};
+     if(s.detail!==undefined&&s.detail!==null)section.detail=text(s.detail,MAP_LIMITS.sectionDetail);
+     if(typeof s.query==='string')section.query=text(s.query,MAP_LIMITS.sectionQuery);
      else if(typeof s.query==='boolean')section.query=s.query;
      return section;
    });
    if(g.nextQuestion!==undefined&&g.nextQuestion!==null){
      const q=g.nextQuestion;
      if(typeof q!=='object'||Array.isArray(q))invalid();
-     const next={text:text(q.text,600),ids:list(q.ids??[],events.length).map(visit)};
-     if(typeof q.from==='string')next.from=text(q.from,80);
+     const next={text:text(q.text,MAP_LIMITS.nextQuestion),ids:list(q.ids??[],events.length).map(visit)};
+     if(typeof q.from==='string')next.from=text(q.from,MAP_LIMITS.nextQuestionFrom);
      result.nextQuestion=next;
    }
    if(g.recap!==undefined&&g.recap!==null){
@@ -140,18 +170,18 @@ export function restoreMap(file,events){
      if(typeof r!=='object'||Array.isArray(r))invalid();
      const recap={};
      for(const key of ['goal','statusText','question','shift']){
-       if(r[key]!==undefined&&r[key]!==null)recap[key]=text(r[key],1200);
+       if(r[key]!==undefined&&r[key]!==null)recap[key]=text(r[key],MAP_LIMITS.recapText);
      }
-     if(typeof r.status==='string')recap.status=text(r.status,40);
+     if(typeof r.status==='string')recap.status=text(r.status,MAP_LIMITS.recapStatus);
      if(r.found!==undefined)recap.found=list(r.found,MAP_LIMITS.recapFound).map(f=>{
        if(!f||typeof f!=='object')invalid();
-       return {text:text(f.text,1200),sourceId:visit(f.sourceId)};
+       return {text:text(f.text,MAP_LIMITS.recapText),sourceId:visit(f.sourceId)};
      });
      if(r.connections!==undefined)recap.connections=list(r.connections,MAP_LIMITS.recapConnections).map(c=>{
-       if(typeof c==='string')return {text:text(c,1000)};
+       if(typeof c==='string')return {text:text(c,MAP_LIMITS.connectionText)};
        if(!c||typeof c!=='object')invalid();
-       const out={text:text(c.text??'',1000)};
-       if(typeof c.kind==='string')out.kind=text(c.kind,40);
+       const out={text:text(c.text??'',MAP_LIMITS.connectionText)};
+       if(typeof c.kind==='string')out.kind=text(c.kind,MAP_LIMITS.connectionKind);
        if(c.other!==undefined)out.other=ref(c.other);
        if(c.sourceIds!==undefined)out.sourceIds=list(c.sourceIds,events.length).map(visit);
        return out;
@@ -159,9 +189,9 @@ export function restoreMap(file,events){
      result.recap=recap;
    }
    if(g.options!==undefined)result.options=list(g.options,MAP_LIMITS.options).map(o=>{
-     if(Array.isArray(o)&&o.length===2)return {id:text(o[0],80),title:text(o[1],300)};
+     if(Array.isArray(o)&&o.length===2)return {id:text(o[0],MAP_LIMITS.optionId),title:text(o[1],MAP_LIMITS.optionTitle)};
      if(!o||typeof o!=='object')invalid();
-     const out={id:text(o.id,80),title:text(o.title,300)};
+     const out={id:text(o.id,MAP_LIMITS.optionId),title:text(o.title,MAP_LIMITS.optionTitle)};
      if(o.sourceIds!==undefined)out.sourceIds=list(o.sourceIds,events.length).map(visit);
      return out;
    });
@@ -169,21 +199,21 @@ export function restoreMap(file,events){
  });
  const required=events.filter(e=>!e.failed).length;
  if(occupied.size!==required)invalid();
- const notes=list(file.notes,2000).map((n,i)=>{
+ const notes=list(file.notes,MAP_LIMITS.notes).map((n,i)=>{
    if(!n||typeof n!=='object')invalid();
    const id='n'+i;remember(n.id,id);
-   const out={id,title:text(n.title??'',600),kind:n.kind==='word'?'word':'note'};
-   if(n.titleOverride!==undefined)out.titleOverride=text(n.titleOverride,600);
+   const out={id,title:text(n.title??'',MAP_LIMITS.noteTitle),kind:n.kind==='word'?'word':'note'};
+   if(n.titleOverride!==undefined)out.titleOverride=text(n.titleOverride,MAP_LIMITS.noteTitleOverride);
    return out;
  });
- const links=list(file.links,6000).map(l=>{
+ const links=list(file.links,MAP_LIMITS.links).map(l=>{
    if(!l||typeof l!=='object')invalid();
-   const out={a:ref(l.a),b:ref(l.b),user:!!l.user,reason:text(l.reason??'',200),ids:list(l.ids??[],events.length).map(visit)};
+   const out={a:ref(l.a),b:ref(l.b),user:!!l.user,reason:text(l.reason??'',MAP_LIMITS.linkReason),ids:list(l.ids??[],Math.min(events.length,MAP_LIMITS.linkIds)).map(visit)};
    if(l.score!==undefined){if(!finite(l.score,1000000))invalid();out.score=l.score}
    return out;
  });
- const hidden=list(file.hidden,6000).flatMap(key=>{
-   const parts=text(key,200).split(':');
+ const hidden=list(file.hidden,MAP_LIMITS.hidden).flatMap(key=>{
+   const parts=text(key,MAP_LIMITS.hiddenKey).split(':');
    return parts.length===2&&parts.every(id=>ids.has(id))?[parts.map(ref).sort().join(':')]:[];
  });
  if(file.positions!==undefined&&(typeof file.positions!=='object'||file.positions===null||Array.isArray(file.positions)))invalid();
@@ -193,12 +223,12 @@ export function restoreMap(file,events){
    if(!pos||typeof pos!=='object'||!finite(pos.x)||!finite(pos.y))invalid();
    positions[ref(key)]={x:pos.x,y:pos.y};
  }
- const steps=list(file.steps??[],2000).map(s=>{
+ const steps=list(file.steps??[],MAP_LIMITS.steps).map(s=>{
    if(!s||typeof s!=='object')invalid();
-   const target=ref(s.target),body=text(s.body,280).trim();
+   const target=ref(s.target),body=text(s.body,MAP_LIMITS.stepBody).trim();
    if(!body||typeof s.done!=='boolean')invalid();
    return {target,body,done:s.done};
  });
  return {events,groups,notes,links,positions,hidden,steps,pasted:file.pasted===true,
-   expanded:optionalList(file.expanded,4000).map(ref),name:text(file.name??'',100)};
+   expanded:optionalList(file.expanded,MAP_LIMITS.expanded).map(ref),name:text(file.name??'',MAP_LIMITS.name)};
 }

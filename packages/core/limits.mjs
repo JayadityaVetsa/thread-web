@@ -1,9 +1,47 @@
-// Shared map limits for analysis output and backup restore.
+// Shared map limits for analysis output, saved-map validation, normalization,
+// and backup restore. Keep every boundary in one place so a map that passes
+// validation can always restore from its own backup.
 export const MAP_LIMITS = Object.freeze({
+  events: 2000,
+  notes: 2000,
+  links: 6000,
+  hidden: 6000,
+  expanded: 4000,
+  steps: 2000,
   sections: 100,
-  groupTitle: 600,
   facts: 50,
   options: 50,
   recapFound: 50,
   recapConnections: 20,
+  idLength: 80,
+  groupTitle: 600,
+  groupTitleOverride: 600,
+  groupKind: 40,
+  groupReason: 1000,
+  groupGoal: 2000,
+  days: 4000,
+  factText: 1500,
+  sectionId: 80,
+  sectionTitle: 300,
+  sectionDetail: 1000,
+  sectionQuery: 240,
+  optionId: 80,
+  optionTitle: 300,
+  nextQuestion: 600,
+  nextQuestionFrom: 80,
+  recapText: 1200,
+  recapStatus: 40,
+  connectionText: 1000,
+  connectionKind: 40,
+  linkReason: 200,
+  linkIds: 2000,
+  hiddenKey: 200,
+  noteTitle: 600,
+  noteTitleOverride: 600,
+  stepBody: 280,
+  name: 100,
 });
+
+// Saved map IDs use the same safe shape as backup restore. Generated UUIDs
+// with hyphens and short legacy IDs fit this pattern.
+export const SAFE_MAP_ID = /^[-a-zA-Z0-9]{1,80}$/;

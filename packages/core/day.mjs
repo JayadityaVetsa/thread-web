@@ -210,17 +210,45 @@ export function remapConnections(groups,projectGroupIds,usableIds){
        const sourceIds=[...new Set(c._sourceIds.filter(id=>usableIds.has(id)))];
        if(sourceIds.length)out.sourceIds=sourceIds;
      }
-     return out;
-   }).slice(0,3);
+           return out;
+    }).slice(0,Math.min(3,MAP_LIMITS.recapConnections));
+  }
+}
+function validPageAddress(value){
+ if(typeof value!=='string'||!value)return false;
+ try{
+   const u=new URL(value);
+   return u.protocol==='https:'||u.protocol==='http:';
+ }catch{return false}
+}
+function normalizeAnalyzeEvents(events){
+ if(!Array.isArray(events)||!events.length||events.length>MAP_LIMITS.events)throw Error('Select between 1 and 2,000 visits.');
+ const normalized=[],seen=new Set();
+ for(const e of events){
+   if(!e||typeof e!=='object'||Array.isArray(e)||typeof e.id!=='string'||!e.id||!Number.isFinite(Number(e.time))){
+     throw Error('Each visit needs a valid id, time, and page address.');
+   }
+   if(seen.has(e.id))throw Error('Each visit needs a unique id.');
+   seen.add(e.id);
+   if(e.failed){normalized.push(e);continue;}
+   const url=validPageAddress(e.url)?e.url:null;
+   const reopen=validPageAddress(e.reopenUrl)?e.reopenUrl:null;
+   if((e.url!==undefined&&!url)||(e.reopenUrl!==undefined&&!reopen)||(!url&&!reopen)){
+     throw Error('Each visit needs a valid HTTPS page address.');
+   }
+   // Direct callers may pass a rich event with only reopenUrl. Build a safe
+   // copy for research helpers that expect parsed url and reopenUrl fields.
+   normalized.push({...e,url:url||reopen,reopenUrl:reopen||url});
  }
+ return normalized;
 }
 export function analyzeDay(events,encode,pasted=false,corrections={}){
- if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
- const byId=new Map(events.map(e=>[e.id,e]));
+ const usableEvents=normalizeAnalyzeEvents(events);
+ const byId=new Map(usableEvents.map(e=>[e.id,e]));
  // A map needs at least one usable page. Failed rows stay in backups, but an
  // all-failed map cannot satisfy the save and restore invariants.
- if(!events.some(e=>e&&!e.failed))throw Error('No usable pages to map. Blocked pages stay in backups, but this day needs at least one usable page.');
- const {projects}=inferProjects(contextualize(events,encode),corrections,encode);
+ if(!usableEvents.some(e=>e&&!e.failed))throw Error('No usable pages to map. Blocked pages stay in backups, but this day needs at least one usable page.');
+ const {projects}=inferProjects(contextualize(usableEvents,encode),corrections,encode);
  // Enforce one owner per usable event even if an upstream rule or merge
  // returns overlapping source ids. Empty groups are dropped.
  const claimed=new Set(),groups=[],projectGroupIds=new Map();
@@ -228,7 +256,7 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
    const ids=[...new Set((p.sourceIds??[]).filter(id=>byId.has(id)&&!byId.get(id).failed&&!claimed.has(id)))].sort((a,b)=>byId.get(a).time-byId.get(b).time);
    if(!ids.length)continue;
    const idSet=new Set(ids);
-   const group={id:'g'+groups.length,title:p.title,ids};
+   const group={id:'g'+groups.length,title:String(p.title??'').slice(0,MAP_LIMITS.groupTitle),ids};
    projectGroupIds.set(p.id,group.id);
    if(p.kind)group.kind=p.kind;
    if(p.reason)group.reason=p.reason;
@@ -273,14 +301,14 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  }
  // Project IDs change when groups are finalized. Map connection targets to
  // final group IDs and keep source pages from either theme.
- remapConnections(groups,projectGroupIds,new Set(events.filter(e=>e&&!e.failed).map(e=>e.id)));
+ remapConnections(groups,projectGroupIds,new Set(usableEvents.filter(e=>e&&!e.failed).map(e=>e.id)));
  // Every usable event must sit in exactly one group. Unassigned rows go to
  // loose, and query-only rows keep their own groups.
- const loose=new Set(events.filter(e=>e&&!e.failed&&!claimed.has(e.id)).map(e=>e.id)),extra=new Map();
- if(pasted&&loose.size&&!events.some(e=>e.query))groupReadingList(events,groups,loose,encode);
- for(const e of events)if(loose.has(e.id)&&e.query){
+ const loose=new Set(usableEvents.filter(e=>e&&!e.failed&&!claimed.has(e.id)).map(e=>e.id)),extra=new Map();
+ if(pasted&&loose.size&&!usableEvents.some(e=>e.query))groupReadingList(usableEvents,groups,loose,encode);
+ for(const e of usableEvents)if(loose.has(e.id)&&e.query){
    const key=e.query.toLowerCase();
-   if(!extra.has(key))extra.set(key,{id:'q'+e.id,title:e.query,ids:[]});
+   if(!extra.has(key))extra.set(key,{id:'q'+e.id,title:String(e.query).slice(0,MAP_LIMITS.groupTitle),ids:[]});
    extra.get(key).ids.push(e.id);loose.delete(e.id);
  }
  groups.push(...extra.values());
@@ -288,7 +316,7 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  const links=suggestLinks(groups,byId,encode);
  // Keep every loose visit in the map. Dropping duplicate addresses here left
  // events with no group, so backup restore rejected the map.
- const looseIds=events.filter(e=>loose.has(e.id)&&!claimed.has(e.id)).map(e=>e.id);
+ const looseIds=usableEvents.filter(e=>loose.has(e.id)&&!claimed.has(e.id)).map(e=>e.id);
  if(looseIds.length)groups.push({id:'loose',title:'Other pages',ids:looseIds});
  return {groups,links};
 }
