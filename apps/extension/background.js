@@ -101,9 +101,11 @@ async function ensureAlarm() {
 async function maintenance() {
   const state = await read();
   const pruned = pruneEvents(filterExcluded(state.events, state.settings), state.settings, Date.now(), mapKeptIds(state.map));
-  if (!eventsEqual(pruned, state.events)) await write({ events: pruned });
+  let wrote = false;
+  if (!eventsEqual(pruned, state.events)) { await write({ events: pruned }); wrote = true; }
   await badge(state.map);
-  if (state.error) await clearCaptureError();
+  // Keep the warning until a write succeeds or the user clears it.
+  if (state.error && wrote) await clearCaptureError();
 }
 
 async function tabState() {

@@ -31,6 +31,7 @@ check('privacy copy separates captures from saved maps', projectsHtmlText.includ
 check('worker serializes startup work and keeps the alarm', backgroundText.includes('async function ensureAlarm') && backgroundText.includes('chrome.alarms.get') && backgroundText.includes('eventsEqual(pruned, state.events)') && !backgroundText.includes('async function badgesRefresh'));
 check('worker records and clears capture errors', backgroundText.includes('async function noteCaptureError') && backgroundText.includes('clearCaptureError') && backgroundText.includes('KEYS.error'));
 check('worker keeps capture errors in session and clears them on success', backgroundText.includes('readCaptureError') && backgroundText.includes('chrome.storage.session') && backgroundText.includes("projects:error:clear") && backgroundText.includes("message?.type === 'projects:settings:set'"));
+check('worker keeps capture errors until maintenance writes', backgroundText.includes('let wrote = false') && backgroundText.includes('if (state.error && wrote) await clearCaptureError()'));
 check('worker creates the cleanup alarm with a callback-compatible call', backgroundText.includes('chrome.alarms.create(ALARM, { periodInMinutes: 360 }, done)'));
 check('worker keeps opener across an initial non-http tab update', backgroundText.includes("!/^https?:\\/\\//i.test(String(url ?? ''))"));
 check('projects page includes capture warning, clear control, and history cleanup', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('id="clearCaptureError"') && projectsHtmlText.includes('removeHistoryAccess'));
@@ -106,6 +107,8 @@ for (const url of [
   'https://console.aws.amazon.com/ec2/home', 'https://console.cloud.google.com/compute/instances',
   'https://cloud.digitalocean.com/droplets', 'https://app.netlify.com/teams/x/overview',
   'https://gmail.com/', 'https://www.gmail.com/', 'https://hotmail.com/', 'https://aol.com/',
+  'https://www.cityhospital.org/portal/123', 'https://www.example.org/portal/123',
+  'https://www.mybank.com/transfer', 'https://www.cvs.com/refill/123',
 ]) {
   check('sensitive page blocked in basic mode ' + url, sanitizeProjectUrl(url) === null);
   check('sensitive page blocked in rich mode ' + url, researchAddress(url) === null);
@@ -353,6 +356,15 @@ const longTitleSave = handleMessage({ type: 'day:save', map: validSaveMap({ grou
 check('day save allows group titles up to 600 characters', longTitleSave.ok === true);
 const tooLongTitleSave = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'T'.repeat(601), ids: ['v0'] }] }), expected: null }, state);
 check('day save rejects group titles over 600 characters', tooLongTitleSave.ok === false);
+const unownedSave = handleMessage({ type: 'day:save', map: validSaveMap({ events: [{ id: 'v0', time: 1 }, { id: 'v1', time: 2 }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }), expected: null }, state);
+check('day save rejects usable events with no theme', unownedSave.ok === false);
+const failedGroupedSave = handleMessage({ type: 'day:save', map: validSaveMap({ events: [{ id: 'v0', time: 1 }, { id: 'v1', time: 2, failed: true }], groups: [{ id: 'g0', title: 'A', ids: ['v0', 'v1'] }] }), expected: null }, state);
+check('day save rejects failed rows inside themes', failedGroupedSave.ok === false);
+const manySections = Array.from({ length: 101 }, (_, i) => ({ id: 's' + i, title: 'S' + i, ids: ['v0'] }));
+const tooManySections = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: manySections }] }), expected: null }, state);
+check('day save rejects maps that backup restore cannot hold', tooManySections.ok === false);
+const maxSections = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: manySections.slice(0, 100) }] }), expected: null }, state);
+check('day save accepts the section limit', maxSections.ok === true);
 
 if (failed) { console.error('extension checks failed:', failed); process.exit(1); }
 console.log('extension checks passed');
