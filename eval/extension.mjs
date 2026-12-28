@@ -66,6 +66,14 @@ for (const url of [
   check('ai host rejected in rich mode ' + url, researchAddress(url) === null);
 }
 check('public forum thread still allowed', sanitizeProjectUrl('https://forums.example.com/threads/topic.123')?.reopenUrl === 'https://forums.example.com/threads/topic.123');
+for (const url of [
+  'https://meta.stackexchange.com/questions/123/how-to-do-x',
+  'https://pi.math.cornell.edu/~alpha',
+  'https://community.example.org/threads/alpha.123',
+  'https://example.org/forums/threads/topic.123',
+]) {
+  check('public page not mistaken for AI chat ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+}
 
 // Rich mode only keeps strict docs sections and product variants.
 const safeSection = researchAddress('https://sqlite.org/wal.html#section', []);

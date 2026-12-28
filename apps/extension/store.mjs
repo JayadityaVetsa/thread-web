@@ -172,7 +172,7 @@ export function mapKeptIds(map) {
   const events = Array.isArray(map.events) ? map.events : [];
   const groups = Array.isArray(map.groups) ? map.groups : [];
   const byId = new Map(events.filter(e => e && e.id).map(e => [e.id, e]));
-  const add = id => { const captureId = byId.get(id)?.captureId; if (captureId) kept.add(captureId); };
+  const add = id => { const captureId = byId.get(id)?.captureId; if (captureId !== undefined && captureId !== null && captureId !== '') kept.add(captureId); };
   for (const e of events) if (e?.titleOverride) add(e.id);
   for (const g of groups) {
     if (g && (g.titleOverride || g.goal || (Array.isArray(g.facts) && g.facts.length))) {

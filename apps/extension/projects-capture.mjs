@@ -23,9 +23,15 @@ const articleSlug=(segment,least=4)=>{
 const credential=/(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|sso|oauth2?|token|secret|invite|invitation|callback|checkout|inbox|wallet|password[-_]?reset|reset[-_]?password)(?:[\W_]|$)/i;
 // A newspaper section can be called Health. A patient record can't.
 const section=/^(?:health(?:[-_][a-z]+){0,3}|[a-z]+[-_]health|medical[-_][a-z]+|insurance|personal[-_]finance|users?[-_]guide)$/i;
-// AI assistants hold private conversations, not research pages.
-const aiAssistantHost=/(?:^|\.)(?:poe|deepseek|grok|character|meta|mistral|you|pi|qwen|notebooklm|aistudio|huggingchat|phind|blackbox)\./i;
+// AI assistants hold private conversations, not research pages. Use exact
+// domains so public hosts such as meta.stackexchange.com still work.
+const aiAssistantHosts=new Set(['poe.com','deepseek.com','grok.com','character.ai','meta.ai','mistral.ai','you.com','pi.ai','qwen.ai','qwenlm.ai','notebooklm.google.com','aistudio.google.com','huggingchat.com','huggingchat.huggingface.co','phind.com','blackbox.ai']);
+function isAiAssistantHost(hostname){
+  const host=String(hostname??'').toLowerCase().replace(/\.$/,'');
+  return [...aiAssistantHosts].some(domain=>host===domain||host.endsWith('.'+domain));
+}
 const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|messages|threads)(?:\/|$)/i;
+const publicThreadPath=/^(?:\/forums?)?\/threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 export function privateAddressPath(path){
   if(!privatePath.test(path))return false;
   if(credential.test(path))return true;
@@ -103,8 +109,7 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     const name = u.hostname, path = decodeURIComponent(u.pathname);
     if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|onion|lan|corp)$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
     const transactionDoc=/^(www\.)?sqlite\.org$/.test(name)&&path==='/lang_transaction.html';
-    const publicThread=/^forums?\./i.test(name)&&/^\/threads\/[a-z0-9-]+\.\d+\/?$/i.test(path);
-    if(aiAssistantHost.test(name)||(!publicThread&&aiAssistantPath.test(path)))return null;
+    if(isAiAssistantHost(name)||(!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
     // A named reference topic ending in "_settings" is distinct from a settings screen.
     const screened=/^docs\./i.test(name)||/^\/docs\//i.test(path)
       ?path.replace(/(\/(?:concepts|reference|api)\/[a-z][\w-]*_)settings(?=\/?$)/i,'$1topic'):path;
