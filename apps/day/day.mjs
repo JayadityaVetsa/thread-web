@@ -106,6 +106,13 @@ function home(){
    (ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search'):'')+'</div>'+
    '<small class="assurance">'+icon('lock')+'No account. Your map stays in this browser.</small></div>'+
    '<div class="art">'+illustration()+'</div></section>';
+ if(!ext)library().then(maps=>{
+   if(state||!main.querySelector('.welcome')||!maps.length)return;
+   const recent=[...maps].sort((a,b)=>(b.updated??0)-(a.updated??0))[0];
+   const steps=openSteps(recent).length;
+   $('.assurance').insertAdjacentHTML('beforebegin','<div class="continueCard"><div class="eyebrow">CONTINUE WHERE YOU LEFT OFF</div>'+
+     btn('recall',mapName(recent),'arrow',recent.uid,'continueBtn')+'<small>'+countText(recent.events.length,'visit')+(steps?' · '+steps+' next '+(steps===1?'step':'steps')+' open':' · no next step yet')+'</small></div>');
+ }).catch(()=>{});
 }
 function illustration(){
  let paths='';
@@ -264,7 +271,7 @@ function draw(fit=false){
  const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
  main.className=view;
  if(view==='map'){
-   main.innerHTML=heading+'<div class="canvas" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
+   main.innerHTML=heading+'<div class="canvas" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
    if(state.demo){
      $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
        (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
@@ -277,32 +284,118 @@ function draw(fit=false){
 const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
 const related=id=>visibleLinks().filter(l=>l.a===id||l.b===id);
 const other=(l,id)=>l.a===id?l.b:l.a;
-function place(){
- const n=state.groups.length;
- const compact=innerWidth<680,cols=compact?1:Math.max(2,Math.ceil(Math.sqrt(n*1.5)));
- const pts=[[0,0],[-345,-115],[345,115],[0,-205],[345,-115],[-345,115],[0,205]];
- let offset=0;
- layout=[];
- const add=(id,px,py,kind,parent)=>{
-   const pos=state.positions[id]??{x:px,y:py};
-   layout.push({id,...pos,kind,parent});
- };
- const radial=!compact&&n<=7&&!state.expanded.length;
- state.groups.forEach((g,i)=>{
-   const [gx,gy]=radial?pts[i]:state.expanded.length?[0,offset]:[(i%cols)*330,Math.floor(i/cols)*(compact?116:150)];
-   add(g.id,gx,gy,'theme');
-   offset+=136;
-   if(state.expanded.includes(g.id)){
-     let parent=g.id;
-     for(const id of g.ids){
-       const e=byId.get(id);
-       if(e.query)parent=id;
-       add(id,e.query?80:145,offset-20,e.query?'question':'page',e.query?g.id:parent);
-       offset+=100;
+// Deterministic force layout: related themes pull together, unrelated themes
+// push apart, and boxes never overlap. Pinned items stay where the user put them.
+function forcePlace(nodes,springs){
+ if(nodes.length<3)return;
+ const iterations=nodes.length>80?80:170;
+ for(let it=0;it<iterations;it++){
+   const alpha=1-it/iterations;
+   for(const n of nodes){n.fx=0;n.fy=0}
+   for(let i=0;i<nodes.length;i++){
+     const a=nodes[i];
+     for(let j=i+1;j<nodes.length;j++){
+       const b=nodes[j];
+       let dx=b.x-a.x,dy=b.y-a.y;
+       if(Math.abs(dx)+Math.abs(dy)<.01){dx=((i*7+j*3)%9-4)||1;dy=((i*5+j*11)%9-4)||1}
+       const d2=dx*dx+dy*dy,d=Math.sqrt(d2);
+       if(d<680){
+         const f=Math.min(7,68000/d2)*alpha;
+         a.fx-=dx/d*f;a.fy-=dy/d*f;b.fx+=dx/d*f;b.fy+=dy/d*f;
+       }
+       const ox=(a.w+b.w)/2+34-Math.abs(dx),oy=(a.h+b.h)/2+28-Math.abs(dy);
+       if(ox>0&&oy>0){
+         if(ox<oy){const push=(dx>=0?1:-1)*ox*.22;a.fx-=push;b.fx+=push}
+         else{const push=(dy>=0?1:-1)*oy*.22;a.fy-=push;b.fy+=push}
+       }
      }
    }
+   for(const s of springs){
+     const dx=s.b.x-s.a.x,dy=s.b.y-s.a.y,d=Math.hypot(dx,dy)||1;
+     const f=limit((d-s.rest)*.012,-4.5,4.5)*alpha;
+     s.a.fx+=dx/d*f;s.a.fy+=dy/d*f;s.b.fx-=dx/d*f;s.b.fy-=dy/d*f;
+   }
+   for(const n of nodes){n.fx-=n.x*.0045*alpha;n.fy-=n.y*.0045*alpha}
+   for(const n of nodes){
+     if(n.pinned)continue;
+     n.x+=limit(n.fx*.62,-18,18);n.y+=limit(n.fy*.62,-18,18);
+   }
+ }
+}
+function separate(nodes){
+   for(let pass=0;pass<24;pass++){
+     let moved=false;
+     for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
+       const a=nodes[i],b=nodes[j];
+       let dx=b.x-a.x,dy=b.y-a.y;
+       if(Math.abs(dx)+Math.abs(dy)<.01){dx=((i*3+j*5)%7-3)||1;dy=((i*5+j*2)%7-3)||1}
+       const ox=(a.w+b.w)/2+34-Math.abs(dx),oy=(a.h+b.h)/2+28-Math.abs(dy);
+       if(ox<=0||oy<=0)continue;
+       moved=true;
+       const moveX=ox<=oy;
+       const shareA=a.pinned?0:b.pinned?1:.5,shareB=1-shareA;
+       if(moveX){const dir=dx>=0?1:-1;a.x-=dir*ox*shareA;b.x+=dir*ox*shareB}
+       else{const dir=dy>=0?1:-1;a.y-=dir*oy*shareA;b.y+=dir*oy*shareB}
+     }
+     if(!moved)break;
+   }
+ }
+function place(){
+ const nodes=[],springs=[],gold=2.399963;
+ state.groups.forEach((g,i)=>{
+   const pinned=state.positions[g.id],angle=i*gold,radius=i?175+120*Math.sqrt(i):0;
+   nodes.push({id:g.id,kind:'theme',x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:250,h:84,pinned:!!pinned});
  });
- state.notes.forEach((n,i)=>add(n.id,350,250+i*112,n.kind));
+ state.notes.forEach((n,i)=>{
+   const pinned=state.positions[n.id],angle=i*gold+1.3,radius=310+100*Math.sqrt(i+1);
+   nodes.push({id:n.id,kind:n.kind,x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:190,h:70,pinned:!!pinned});
+ });
+ const pointIds=new Set(nodes.map(n=>n.id)),nodeById=new Map(nodes.map(n=>[n.id,n]));
+ const owners=new Map(state.groups.flatMap(g=>g.ids.map(id=>[id,g.id])));
+ const anchor=id=>pointIds.has(id)?id:owners.get(id);
+ const linked=new Set();
+ for(const l of visibleLinks()){
+   const a=anchor(l.a),b=anchor(l.b);
+   if(!a||!b||a===b)continue;
+   const k=[a,b].sort().join('|');
+   if(linked.has(k))continue;
+   linked.add(k);
+   const na=nodeById.get(a),nb=nodeById.get(b);
+   springs.push({a:na,b:nb,rest:na.kind==='theme'&&nb.kind==='theme'?285:240});
+ }
+ forcePlace(nodes,springs);
+ for(const g of state.groups){
+   if(!state.expanded.includes(g.id))continue;
+   const gp=nodeById.get(g.id),count=g.ids.length,cols=count>7?2:1,rows=Math.ceil(count/cols);
+   const box={x:gp.x,y:gp.y+52+rows*46,w:cols*272,h:rows*92+64};
+   for(let pass=0;pass<24;pass++){
+     let moved=false;
+     for(const o of nodes){
+       if(o.id===g.id||o.pinned)continue;
+       const dx=o.x-box.x,dy=o.y-box.y;
+       const ox=(o.w+box.w)/2+34-Math.abs(dx),oy=(o.h+box.h)/2+28-Math.abs(dy);
+       if(ox<=0||oy<=0)continue;
+       if(ox<=oy)o.x+=(dx>=0?1:-1)*ox;else o.y+=(dy>=0?1:-1)*oy;
+       moved=true;
+     }
+     if(!moved)break;
+   }
+   separate(nodes);
+ }
+ layout=nodes;
+ for(const g of state.groups){
+   if(!state.expanded.includes(g.id))continue;
+   const gp=nodeById.get(g.id),count=g.ids.length,cols=count>7?2:1;
+   let parent=g.id;
+   g.ids.forEach((id,j)=>{
+     const e=byId.get(id),pinned=state.positions[id],col=j%cols,row=Math.floor(j/cols);
+     const x=pinned?pinned.x:gp.x+(col-(cols-1)/2)*268;
+     const y=pinned?pinned.y:gp.y+120+row*92;
+     const item={id,x,y,kind:e.query?'question':'page',parent:0};
+     if(e.query){item.parent=g.id;parent=id}else item.parent=parent;
+     layout.push(item);
+   });
+ }
 }
 function renderMap(){
  place();
@@ -341,12 +434,11 @@ function edges(){
    }
    const refresh=()=>{
    const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
-   const stacked=Math.abs(a.x-b.x)<10&&Math.abs(a.y-b.y)>175;
-   const side=a.x-155;
-   const d=stacked&&!l.branch?'M'+a.x+' '+a.y+' H'+side+' V'+b.y+' H'+b.x:l.branch?'M'+(a.x-117)+' '+a.y+' V'+b.y+' H'+b.x:'M'+a.x+' '+a.y+' C'+mx+' '+a.y+' '+mx+' '+b.y+' '+b.x+' '+b.y;
+   const close=Math.hypot(a.x-b.x,a.y-b.y)<225;
+   const d=l.branch?'M'+a.x+' '+a.y+' L'+b.x+' '+b.y:'M'+a.x+' '+a.y+' C'+mx+' '+a.y+' '+mx+' '+b.y+' '+b.x+' '+b.y;
    path.setAttribute('d',d);
    if(tag){
-     tag.setAttribute('visibility',stacked?'hidden':'visible');
+     tag.setAttribute('visibility',close?'hidden':'visible');
      tag.setAttribute('transform','translate('+mx+' '+my+')');
    }
    };
@@ -360,12 +452,13 @@ function edges(){
 function fitMap(){
  const xs=layout.map(n=>n.x),ys=layout.map(n=>n.y),w=main.clientWidth,h=main.clientHeight;
  const left=Math.min(...xs),top=Math.min(...ys),width=Math.max(...xs)-left,height=Math.max(...ys)-top;
- const minZoom=innerWidth<680?.92:layout.length<=7&&w<810?.66:.8;
- zoom=limit(Math.min((w-44)/(width+265),(h-195)/(height+95)),minZoom,1.12);
- x=w/2-zoom*(left+width/2);y=h/2+15-zoom*(top+height/2);
- if((height+95)*zoom>h-195)y=(innerWidth<680?130:158)-zoom*top;
- if((width+265)*zoom>w-44)x=147-zoom*left;
- $('.panTip').hidden=(width+265)*zoom<=w-44&&(top+height+42)*zoom+y<=h-66;
+ const compact=innerWidth<680,minZoom=compact?.4:.5;
+ const availW=Math.max(150,w-56),availH=Math.max(150,h-(compact?190:190));
+ zoom=limit(Math.min(availW/(width+280),availH/(height+105)),minZoom,1.12);
+ const topPad=compact?116:120,bottomPad=compact?78:72;
+ x=w/2-zoom*(left+width/2);
+ y=topPad+(h-topPad-bottomPad)/2-zoom*(top+height/2);
+ if($('.panTip'))$('.panTip').hidden=(width+280)*zoom<=availW&&(height+105)*zoom<=availH;
 }
 function transform(){
  if(!$('.world'))return;
@@ -386,8 +479,10 @@ function listView(){
 function insightView(){
  const s=insights(state.events,state.groups,visibleLinks());
  const block=(title,html)=>'<section><h2>'+title+'</h2>'+(html||'<p>None in this selection.</p>')+'</section>';
+ const pivots=s.pivots.slice(0,4).map(p=>'<div class="pivot"><small>From</small><p>“'+esc(p.from)+'”</p><small>To “'+esc(p.to)+'” · new words: '+esc(p.added.slice(0,4).join(', '))+'</small></div>').join('');
  return block('Questions you revisited',s.repeated.map(q=>'<b>'+q.ids.length+' searches</b>'+item(q.ids[0])).join(''))+
  block('Searches without a saved source',s.open.map(q=>item(q.ids[0])).join(''))+
+ block('Turning points',pivots)+
  block('Frequent words',s.words.map(([w,n])=>'<span class="term">'+esc(w)+' <b>'+n+'</b></span>').join(''))+
  block('Longest ungrouped stretch',s.detour.map(item).join(''))+
  block('Questions to explore',s.prompts.map(q=>'<p>'+esc(q)+'</p>').join(''));
@@ -414,14 +509,19 @@ function resumeView(){
  }
  for(const q of summary.open.slice(0,2))suggest(q.ids.at(-1),'Search without a saved source');
  for(const q of summary.repeated)suggest(q.ids.at(-1),'Searched '+q.ids.length+' times');
+ for(const g of state.groups){
+   const question=g.nextQuestion?.text||g.recap?.question;
+   const target=g.nextQuestion?.ids?.[0]??g.ids.find(id=>byId.has(id)&&!byId.get(id).query);
+   if(question&&target)suggest(target,'Open question · '+title(g));
+ }
  for(const e of [...state.events].reverse())if(!e.query)suggest(e.id,'Recent source · '+fmt(e.time));
  return '<div class="eyebrow">'+esc(mapName(state))+'</div><h1>Pick up where you left off</h1>'+
    (remaining?tasks(false):'<p>'+(steps.length?'All caught up. ':'')+'Choose a suggestion below or open any map item to save your next step. Thread will bring you back here when you return.</p>')+
    (ideas.length?'<section><h2>Worth revisiting</h2>'+ideas.join('')+'</section>':'')+
    (steps.length>remaining?'<details><summary>Completed ('+(steps.length-remaining)+')</summary>'+tasks(true)+'</details>':'');
 }
-function stepEditor(target,index=''){
- const body=index===''?'':state.steps[index].body;
+function stepEditor(target,index='',draft=''){
+ const body=index===''?draft:state.steps[index].body;
  modal(index===''?'Set a next step':'Edit next step','<p>'+esc(name(target))+'</p>'+
    '<label>What will you do next?<textarea id="stepText" autocomplete="off" spellcheck="false" maxlength="280" placeholder="Compare the two sources and check the dates.">'+esc(body)+'</textarea></label>'+
    '<small>Saved with this map on this device.</small><div class="row">'+btn('saveStep','Save next step','resume',target,'primary')+'</div>');
@@ -436,12 +536,26 @@ function details(id,move=true){
  document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
  const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
  const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids)+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
+ const recap=g?.recap;
+ const recapHTML=recap?'<section class="recap">'+
+   (recap.goal?'<div class="eyebrow">RESEARCH GOAL</div><p class="goalText">'+esc(recap.goal)+'</p>':'')+
+   (recap.statusText?'<p class="statusLine">'+esc(recap.statusText)+'</p>':'')+
+   (recap.found?.length?'<h3>What you found</h3><ul class="found">'+recap.found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
+   (recap.question?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(recap.question)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
+   (recap.shift?'<p class="shift">'+esc(recap.shift)+'</p>':'')+
+   (recap.connections?.length?'<h3>Links to other work</h3>'+recap.connections.map(c=>'<p class="connection">'+esc(c.text)+'</p>').join(''):'')+
+   '</section>':'';
+ const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
+ const sectionsHTML=g?.sections?.some(s=>s.ids.length)?'<details class="sections"><summary>'+g.sections.filter(s=>s.ids.length).length+' sections in this theme</summary>'+
+   g.sections.filter(s=>s.ids.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
  '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g&&!ext?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
  (e&&!ext?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
- (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+links+
+ (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+
+ recapHTML+questionHTML+sectionsHTML+
+ (g?.reason?'<p class="why"><span class="eyebrow">WHY THIS GROUP</span><br>'+esc(g.reason)+'</p>':'')+links+
  (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(item).join('')+'</section>':'');
  if(move){panel.scrollTop=0;panel.querySelector('button').focus({preventScroll:true})}
 }
@@ -575,6 +689,7 @@ async function act(op,id,targetId){
  case 'map':case 'list':case 'insights':case 'resume':
    view=op;focus=linkFrom='';draw(op==='map');main.scrollTop=0;break;
  case 'step':stepEditor(id);break;
+ case 'questionStep':stepEditor(id,'',group(id)?.nextQuestion?.text||'');break;
  case 'editStep':stepEditor(state.steps[id].target,id);break;
  case 'saveStep':{
    const field=$('#stepText'),body=field.value.trim(),index=field.dataset.index;
@@ -714,6 +829,7 @@ async function act(op,id,targetId){
    state.expanded=state.expanded.includes(id)?state.expanded.filter(i=>i!==id):[id];
    view='map';focus='';save();draw(true);break;
  case 'fit':fitMap();transform();break;
+ case 'arrange':change(()=>{state.positions={}},'Map arranged');fitMap();transform();break;
  case 'minus':scale(.85);break;
  case 'plus':scale(1.18);break;
  case 'menu':menu();break;

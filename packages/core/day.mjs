@@ -149,7 +149,25 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
  const byId=new Map(events.map(e=>[e.id,e]));
  const {projects,unassigned}=inferProjects(contextualize(events,encode),corrections,encode);
- const groups=projects.map((p,i)=>({id:'g'+i,title:p.title,ids:p.sourceIds.slice().sort((a,b)=>byId.get(a).time-byId.get(b).time)}));
+ const groups=projects.map((p,i)=>{
+   const group={id:'g'+i,title:p.title,ids:p.sourceIds.slice().sort((a,b)=>byId.get(a).time-byId.get(b).time)};
+   if(p.kind)group.kind=p.kind;
+   if(p.reason)group.reason=p.reason;
+   if(p.days?.length)group.days=p.days;
+   if(p.goal)group.goal=p.goal;
+   if(p.sources?.length)group.sources=p.sources;
+   if(p.facts?.length)group.facts=p.facts;
+   if(p.sections?.length)group.sections=p.sections.map(s=>({id:s.id,title:s.title,ids:(s.sourceIds??s.ids??[]).filter(id=>byId.has(id)),detail:s.detail,query:s.query}));
+   if(p.nextQuestion?.text)group.nextQuestion={text:p.nextQuestion.text,ids:(p.nextQuestion.sourceIds??[]).filter(id=>byId.has(id)),from:p.nextQuestion.from??p.nextQuestion.id};
+   if(p.recap){
+     const r=p.recap;
+     group.recap={goal:r.goal,status:r.status,statusText:r.statusText,question:r.question,shift:r.shift,
+       found:(r.found??[]).filter(f=>f&&f.text&&byId.has(f.sourceId)).map(f=>({text:f.text,sourceId:f.sourceId})),
+       connections:(r.connections??[]).map(c=>typeof c==='string'?{text:c}:{text:c.text||''}).filter(c=>c.text).slice(0,3)};
+     if(r.question&&!group.nextQuestion)group.nextQuestion={text:r.question,ids:[p.questionSource].filter(id=>byId.has(id))};
+   }
+   return group;
+ });
  // Keep individual questions distinct even without supporting pages.
  const loose=new Set(unassigned),extra=new Map();
  if(pasted&&loose.size&&!events.some(e=>e.query))groupReadingList(events,groups,loose,encode);

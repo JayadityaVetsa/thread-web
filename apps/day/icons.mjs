@@ -26,9 +26,26 @@ const paths={
  merge:'M5 20v-4q0-4 7-7 7 3 7 7v4M12 9V3m-4 4 4-4 4 4',
  edit:'M4 16L16 4l4 4-12 12H4zM13 7l4 4',
  trash:'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3',
- clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2'
+ clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+ code:'M8 6l-5 6 5 6M16 6l5 6-5 6M14 4l-4 16',
+ leaf:'M4 20C4 10 11 4 20 4c0 9-6 16-16 16M4 20c3-7 7-10 12-12',
+ bike:'M5 18a4 4 0 1 1 0-8 4 4 0 0 1 0 8M19 18a4 4 0 1 1 0-8 4 4 0 0 1 0 8M5 14l5-8h5l4 8M9 6h4M12 14l4-8',
+ book:'M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4zM20 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z',
+ plane:'M21 3L3 10l7 3 3 7zM10 13l4-4',
+ home:'M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6',
+ cart:'M3 4h2l3 11h10l2-8H6M9 20h.1M17 20h.1',
+ heart:'M12 20s-8-5-8-11a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 6-8 11-8 11z'
 };
 export const icon=name=>'<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="'+(name==='more'?4:1.8)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>';
 export function motif(s){
- return [['camera',/photograph|camera/i],['moon',/moon|night/i],['cup',/recipe|cook/i],['tent',/camp/i],['mountain',/trail|hik/i],['sun',/weather|sun/i]].find(([,r])=>r.test(s))?.[0]||'layers';
+ return [['camera',/photograph|camera/i],['moon',/moon|night/i],['cup',/recipe|cook/i],['tent',/camp/i],['mountain',/trail|hik/i],['sun',/weather|sun/i],
+   ['leaf',/garden|plant|mulch|rain ?barrel|compost|seed|soil|drought|irrigation|water.?wise/i],
+   ['bike',/bike|cycl|bicycle/i],
+   ['plane',/flight|visa|itinerary|hotel|travel|trip|rail|transit|museum/i],
+   ['code',/react|python|javascript|typescript|sql|postgres|mysql|api\b|code|program|debug|server|docker|database|migration|latency|exception/i],
+   ['home',/roof|solar|router|wifi|wi-fi|internet|house|mortgage/i],
+   ['book',/paper|study|citation|zotero|mendeley|endnote|license|history|archive|census|newspaper|journal|thesis/i],
+   ['cart',/price|buy|shopping|compare|laptop|keyboard|battery|headphone|review|cost|repair/i],
+   ['heart',/health|symptom|pain|diet|sleep|hearing|accessib|disabilit|medical/i]
+ ].find(([,r])=>r.test(s))?.[0]||'layers';
 }
