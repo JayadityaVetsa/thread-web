@@ -2,7 +2,7 @@
 // Round-2 UI model and history-import regression checks. Node-only, no DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, researchSearchFields, remapThemeConnections, isLastUsablePage } from '../apps/day/map-model.mjs';
+import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, storedMapRecord, researchSearchFields, remapThemeConnections, isLastUsablePage } from '../apps/day/map-model.mjs';
 import { MAP_LIMITS } from '../packages/core/limits.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
 import { validSavedMap } from '../apps/extension/store.mjs';
@@ -650,7 +650,7 @@ check('malformed library and home entries get a safe unavailable state', () => {
     groups: [{ id: 'g0', ids: ['v0'] }],
     steps: [{ target: 'g0', body: 'Next', done: false }, { target: 'g0', body: 'Finished', done: true }],
   };
-  assert.deepEqual(storedMapInfo(good), { readable: true, title: 'Reading list', visits: 1, firstTime: 1000, pendingSteps: 1 });
+  assert.deepEqual(storedMapInfo(good), { readable: true, title: 'Untitled', visits: 1, firstTime: 1000, pendingSteps: 1 });
   const overlap = {
     events: [
       { id: 'v0', time: 1, reopenUrl: 'https://example.org/a' },
@@ -679,7 +679,9 @@ check('malformed library and home entries get a safe unavailable state', () => {
   const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
   assert.ok(script.includes('Unavailable saved map. Remove it to tidy My maps.'));
   assert.ok(script.includes('const openSteps=m=>Array.isArray(m?.steps)'));
-  assert.ok(script.includes("rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable)"));
+  assert.ok(script.includes("storedMapInfo(m):null]).filter(([,info])=>info?.readable)"));
+  assert.ok(script.includes('const entries=maps.map(m=>({m,...storedMapRecord(m)}));'));
+  assert.equal(script.includes("try { view=normalizeStoredMap(m); } catch { return ''; }"), false, 'library opens normalize each map once');
 });
 
 check('library and home use normalized pending steps', () => {
@@ -700,10 +702,80 @@ check('library and home use normalized pending steps', () => {
   assert.deepEqual(view.steps.map(s => [s.target, s.body, s.done]), [['g0', 'Fresh next step', false], ['g0', 'Finished step', true]], 'normalization drops only the dangling step');
   assert.deepEqual(view.steps.filter(s => !s.done).map(s => s.body), ['Fresh next step']);
   const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
-  assert.ok(script.includes('const info=storedMapInfo(recent),steps=info.pendingSteps;'));
-  assert.ok(script.includes("try { view=normalizeStoredMap(m); } catch { return ''; }"));
+  assert.ok(script.includes('const [recent,info]=recentEntry,steps=info.pendingSteps;'));
+  assert.ok(script.includes('const entries=maps.map(m=>({m,...storedMapRecord(m)}));'));
   assert.ok(script.includes('const title=mapName(view),steps=openSteps(view);'));
   assert.ok(script.includes('const hit=q&&!title.toLowerCase().includes(q)?findInMap(view,q,1)[0]:null;'));
+  const record = storedMapRecord(map);
+  assert.equal(record.info.pendingSteps, 1);
+  assert.equal(record.view.steps.length, 2);
+  assert.equal(storedMapRecord(null).view, null);
+});
+
+check('round 5 map IDs and layout lookups stay safe', () => {
+  const now = 1000;
+  const event = { id: 'v0', time: now, reopenUrl: 'https://example.org/a' };
+  for (const id of ['constructor', '__proto__', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']) {
+    const map = { events: [event], groups: [{ id, title: 'Bad', ids: ['v0'] }] };
+    assert.throws(() => normalizeStoredMap(map), /Download a copy or start fresh/, 'normalizer rejects ' + id);
+    assert.equal(storedMapInfo(map).readable, false, 'library hides ' + id);
+    assert.equal(validSavedMap(map), false, 'save validator rejects ' + id);
+  }
+  assert.throws(() => normalizeStoredMap({ events: [{ ...event, id: 'constructor' }], groups: [{ id: 'g0', title: 'Bad', ids: ['constructor'] }] }), /invalid visit data/);
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('const pinnedPoint=id=>isRecordValue(state?.positions)&&Object.hasOwn(state.positions,id)?state.positions[id]:undefined;'));
+  assert.equal((script.match(/state\.positions\[/g) || []).length <= 8, true, 'position reads go through safe lookups');
+  const model = readFileSync(new URL('../apps/day/map-model.mjs', import.meta.url), 'utf8');
+  assert.ok(model.includes('Object.fromEntries(cleanPositionEntries)'));
+});
+
+check('round 5 layout, map switching, focus, and locate persistence are wired', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('if(a.pinned&&b.pinned)continue;'), 'pinned overlap stays fixed');
+  assert.ok(script.includes("if(!ext){try{await discard(state.uid)}catch{/* Library cleanup is best effort; the map is already saved. */}}"));
+  assert.ok(script.includes('dialog.close();main.scrollTop=0;'));
+  assert.ok(script.includes("const where=el.closest('#views')?'#views':el.closest('#actions')?'#actions':el.closest('main')?'main':null;"));
+  assert.ok(script.includes('const active=document.activeElement,before=controlKey(active);'));
+  assert.ok(script.includes('previous=structuredClone(state);state.expanded=[owner.id];save();'));
+});
+
+check('round 5 modal validation, stale errors, duplicates, touch, and titles are fixed', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('function requireField(id,message){'));
+  for (const snippet of [
+    "requireField('text','Enter some text.')",
+    "requireField('mergeName','Enter a theme name.')",
+    "requireField('goal','Enter a goal.')",
+    "requireField('newTheme','Enter a theme name.')",
+    "requireField('mapName','Enter a map name.')",
+  ]) assert.ok(script.includes(snippet), snippet);
+  assert.ok(script.includes("if(typeof el.setCustomValidity==='function'){el.setCustomValidity('');el.removeAttribute('aria-invalid')}"));
+  assert.ok(script.includes('const token=dialogToken;'));
+  assert.ok(script.includes("if(!dialog.open||dialogToken!==token)return;\n     throw error;"));
+  assert.ok(script.includes("if(!dialog.open||dialogToken!==token)return;fail(err instanceof SyntaxError"));
+  assert.ok(script.includes('const seen=new Set(target&&state?state.events.map(eventUrl):[]);'));
+  assert.ok(script.includes('const url=eventUrl(e);'));
+  assert.ok(script.includes("if(drag?.p&&drag.moved){previous=structuredClone(state);state.positions[drag.p.id]={x:drag.p.x,y:drag.p.y};save();views();}"));
+  assert.ok(script.includes('const wasPinching=!!pinch;'));
+  assert.ok(script.includes('drag={id:pointerId,el:null,p:null,x:point.x,y:point.y,sx:x,sy:y};'));
+  const map = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: 20, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: 10, url: 'https://example.org/b', reopenUrl: null, failed: true },
+    ],
+    groups: [{ id: 'g0', title: 'Dropped', ids: ['v1'] }, { id: 'g1', title: 'Real', ids: ['v0'] }],
+  });
+  assert.equal(storedMapInfo(map).title, 'Real', 'summary title comes from normalized groups');
+  assert.equal(storedMapInfo(map).firstTime, 10, 'summary shows the earliest normalized visit');
+});
+
+check('round 5 hash navigation reuses the workspace flow', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('async function handleHash(){'));
+  assert.ok(script.includes("if(hash!=='#captured'&&hash!=='#sample')return false;"));
+  assert.ok(script.includes("history.replaceState(null,'',location.pathname+location.search)"));
+  assert.ok(script.includes("window.addEventListener('hashchange',()=>{handleHash()});"));
+  assert.ok(script.includes('await handleHash();'));
 });
 
 function fakeChrome(permissions, visits = [{ url: 'https://example.org/a', title: 'A' }]) {
@@ -776,6 +848,43 @@ await checkAsync('chromeVisits returns rows and a warning only when history acce
   try {
     await assert.rejects(() => chromeVisits(domFailed, 0, 100), /History blocked\..*still has history access/);
   } finally { console.warn = originalWarn3; }
+});
+
+check('normalized maps stay save-valid for legacy event fields and top-level data', () => {
+  const now = 1767225600000;
+  const raw = {
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'T'.repeat(1000), title: 't'.repeat(1000),
+        titleOverride: 'o'.repeat(1000), description: 'D'.repeat(1000), query: 'Q'.repeat(1000), exactKind: 'k'.repeat(100),
+        headings: ['h'.repeat(500), 7, ...Array.from({ length: 12 }, (_, i) => 'H' + i)], activeMs: -1, switches: 2.5, rich: 'yes',
+        captureId: 'c'.repeat(200), tabId: Infinity, linkParentId: 'missing', sameTabParentId: 'v0' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' },
+    ],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0', 'v1'] }],
+    sources: Array.from({ length: 10 }, () => ['x', 'https://example.org/x']),
+    demo: 'yes', writer: 'bad id!', uid: 'bad id!', revision: 123, updated: 'bad',
+  };
+  const map = normalizeStoredMap(raw);
+  assert.equal(validSavedMap(map), true, 'normalized legacy event fields pass save validation');
+  assert.equal(map.events[0].pageTitle.length, MAP_LIMITS.eventTitle);
+  assert.equal(map.events[0].description.length, MAP_LIMITS.eventDescription);
+  assert.equal(map.events[0].headings.length, MAP_LIMITS.eventHeadings);
+  assert.equal(map.events[0].headings[0].length, MAP_LIMITS.eventHeading);
+  assert.equal('activeMs' in map.events[0], false);
+  assert.equal('switches' in map.events[0], false);
+  assert.equal('rich' in map.events[0], false);
+  assert.equal('captureId' in map.events[0], false);
+  assert.equal('tabId' in map.events[0], false);
+  assert.equal('linkParentId' in map.events[0], false);
+  assert.equal('sameTabParentId' in map.events[0], false);
+  assert.equal(map.sources.length, 2);
+  assert.equal('demo' in map, false);
+  assert.equal('writer' in map, false);
+  assert.equal('uid' in map, false);
+  assert.equal('revision' in map, false);
+  assert.equal('updated' in map, false);
+  const saved = normalizeStoredMap(JSON.parse(JSON.stringify(map)));
+  assert.equal(validSavedMap(saved), true);
 });
 
 if (failed) {

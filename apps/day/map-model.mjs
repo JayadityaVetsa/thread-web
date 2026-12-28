@@ -9,9 +9,11 @@ const unique = list => [...new Set(list)];
 const cleanText = value => typeof value === 'string' ? value.trim() : '';
 const cleanLimit = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
 const isHttpsUrl = value => {
-  if (typeof value !== 'string' || value.length > 4000 || !/^https:\/\//i.test(value)) return false;
+  if (typeof value !== 'string' || value.length > MAP_LIMITS.eventUrl || !/^https:\/\//i.test(value)) return false;
   try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
 };
+const isBoundedNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+const isCaptureId = value => (typeof value === 'string' && value.length > 0 && value.length <= 100) || (typeof value === 'number' && Number.isFinite(value));
 
 export function mapDisplayName(map) {
   if (!isRecord(map)) return '';
@@ -34,22 +36,32 @@ export function searchTitle(entry, labelFn) {
   return '';
 }
 
-// Safe summary for stored library entries. A record is readable only when
-// the same normalization used by opening it succeeds and it has a usable page.
-// Malformed records get a clear unavailable state instead.
-export function storedMapInfo(map) {
-  const unavailable = { readable: false, title: 'Unavailable map', visits: 0, firstTime: null, pendingSteps: 0 };
+const unavailableInfo = () => ({ readable: false, title: 'Unavailable map', visits: 0, firstTime: null, pendingSteps: 0 });
+
+// Normalize a stored entry once for library lists and workspace opening.
+export function storedMapRecord(map) {
+  const unavailable = { info: unavailableInfo(), view: null };
   let normalized;
   try { normalized = normalizeStoredMap(map); } catch { return unavailable; }
   const events = normalized.events;
   if (!events.some(e => e.failed !== true && !!(e.reopenUrl || e.url))) return unavailable;
   return {
-    readable: true,
-    title: mapDisplayName(map) || 'Saved map',
-    visits: events.length,
-    firstTime: Number(events[0].time),
-    pendingSteps: normalized.steps.filter(s => !s.done).length,
+    info: {
+      readable: true,
+      title: mapDisplayName(normalized) || 'Saved map',
+      visits: events.length,
+      firstTime: Math.min(...events.map(e => Number(e.time))),
+      pendingSteps: normalized.steps.filter(s => !s.done).length,
+    },
+    view: normalized,
   };
+}
+
+// Safe summary for stored library entries. A record is readable only when
+// the same normalization used by opening it succeeds and it has a usable page.
+// Malformed records get a clear unavailable state instead.
+export function storedMapInfo(map) {
+  return storedMapRecord(map).info;
 }
 
 // Text fields included in workspace search beyond titles and addresses.
@@ -116,8 +128,32 @@ export function normalizeStoredMap(raw) {
       clean.failed = true;
       clean.reopenUrl = null;
     } else delete clean.failed;
+    for (const [key, limit] of [['title', MAP_LIMITS.eventTitle], ['pageTitle', MAP_LIMITS.eventTitle],
+      ['titleOverride', MAP_LIMITS.eventTitle], ['description', MAP_LIMITS.eventDescription],
+      ['query', MAP_LIMITS.eventQuery], ['exactKind', MAP_LIMITS.eventExactKind]]) {
+      if (typeof clean[key] === 'string') clean[key] = clean[key].slice(0, limit);
+      else if (key in clean) delete clean[key];
+    }
+    if ('headings' in clean) {
+      if (Array.isArray(clean.headings)) {
+        const headings = clean.headings.filter(h => typeof h === 'string').map(h => h.slice(0, MAP_LIMITS.eventHeading)).slice(0, MAP_LIMITS.eventHeadings);
+        if (headings.length) clean.headings = headings;
+        else delete clean.headings;
+      } else delete clean.headings;
+    }
+    if ('activeMs' in clean && !isBoundedNumber(clean.activeMs, 0, MAP_LIMITS.eventActiveMs)) delete clean.activeMs;
+    if ('switches' in clean && (!Number.isInteger(clean.switches) || !isBoundedNumber(clean.switches, 0, MAP_LIMITS.eventSwitches))) delete clean.switches;
+    if ('rich' in clean && typeof clean.rich !== 'boolean') delete clean.rich;
+    if ('captureId' in clean && !isCaptureId(clean.captureId)) delete clean.captureId;
+    if ('tabId' in clean && !isBoundedNumber(clean.tabId, 0, Number.MAX_SAFE_INTEGER)) delete clean.tabId;
     return clean;
   });
+  const eventIdSet = new Set(events.map(event => event.id));
+  for (const event of events) {
+    for (const key of ['linkParentId', 'sameTabParentId']) {
+      if (event[key] !== undefined && (!isSafeId(event[key]) || event[key] === event.id || !eventIdSet.has(event[key]))) delete event[key];
+    }
+  }
 
   const seenGroups = new Set(), rawGroupIds = new Set(), groupIds = new Set(), claimed = new Set();
   const groupAlias = new Map(), owner = new Map(), groups = [];
@@ -405,15 +441,26 @@ export function normalizeStoredMap(raw) {
 
   const positions = raw.positions === undefined ? {} : raw.positions;
   if (!isRecord(positions)) fail('This saved map has invalid layout data.');
-  const cleanPositions = {};
+  const cleanPositionEntries = [];
   for (const [id, point] of Object.entries(positions)) {
     const ref = resolveRef(id);
     if (!ref || !isRecord(point) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
     if (Math.abs(point.x) > 1000000 || Math.abs(point.y) > 1000000) continue;
-    cleanPositions[ref] = { x: point.x, y: point.y };
+    cleanPositionEntries.push([ref, { x: point.x, y: point.y }]);
   }
+  // Object.fromEntries creates own data properties, never prototype setters.
+  const cleanPositions = Object.fromEntries(cleanPositionEntries);
 
-  return {
+  const sources = [];
+  if (Array.isArray(raw.sources)) {
+    for (const pair of raw.sources.slice(0, Math.min(MAP_LIMITS.sources, events.length))) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const [captureId, address] = pair;
+      if (!(captureId === undefined || captureId === null || isCaptureId(captureId)) || !isHttpsUrl(address)) continue;
+      sources.push([captureId, address]);
+    }
+  }
+  const normalized = {
     ...raw,
     events, groups: groups.map(cleanMetadata), notes, links,
     hidden: unique(cleanHidden),
@@ -421,8 +468,13 @@ export function normalizeStoredMap(raw) {
     steps, positions: cleanPositions,
     name: typeof raw.name === 'string' ? raw.name.slice(0, MAP_LIMITS.name) : '',
     pasted: raw.pasted === true,
-    sources: Array.isArray(raw.sources) ? raw.sources : [],
+    sources,
   };
+  if ('demo' in normalized && typeof normalized.demo !== 'boolean') delete normalized.demo;
+  for (const key of ['writer', 'uid']) if (normalized[key] !== undefined && !isSafeId(normalized[key])) delete normalized[key];
+  if (normalized.revision !== undefined && normalized.revision !== null && !isSafeId(normalized.revision)) delete normalized.revision;
+  if (normalized.updated !== undefined && !isBoundedNumber(normalized.updated, 0, 8640000000000000)) delete normalized.updated;
+  return normalized;
 }
 
 // Remove references to a removed page from every theme's research metadata.

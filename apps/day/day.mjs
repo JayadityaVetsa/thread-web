@@ -5,7 +5,7 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
-import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,researchSearchFields,remapThemeConnections,isLastUsablePage} from './map-model.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,storedMapRecord,researchSearchFields,remapThemeConnections,isLastUsablePage} from './map-model.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -38,6 +38,19 @@ const eventUrl=e=>e?.reopenUrl||e?.url||'';
 const safeHost=e=>{try{return new URL(eventUrl(e)).host}catch{return''}};
 const eventUsable=e=>!!e&&!e.failed&&!!(e.reopenUrl||e.url);
 const isRecordValue=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const pinnedPoint=id=>isRecordValue(state?.positions)&&Object.hasOwn(state.positions,id)?state.positions[id]:undefined;
+function requireField(id,message){
+ const field=$('#'+id);if(!field)return false;
+ if(field.value.trim())return true;
+ field.setCustomValidity(message);field.setAttribute('aria-invalid','true');field.reportValidity();field.focus();
+ return false;
+}
+function controlKey(el){
+ if(!el?.dataset?.op)return null;
+ const where=el.closest('#views')?'#views':el.closest('#actions')?'#actions':el.closest('main')?'main':null;
+ if(!where)return null;
+ return {where,op:el.dataset.op,id:el.dataset.id??'',target:el.dataset.target??'',index:el.dataset.index??''};
+}
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
 function modal(heading,body){
@@ -182,10 +195,10 @@ function home(){
    '<small class="assurance">'+icon('lock')+'No account. Your map stays in this browser.</small></div>'+
    '<div class="art">'+illustration()+'</div></section>';
  if(!ext)library().then(rows=>{
-   const maps=Array.isArray(rows)?rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable):[];
-   const recent=[...maps].sort((a,b)=>(b.updated??0)-(a.updated??0))[0];
-   if(state||!main.querySelector('.welcome')||!recent)return;
-   const info=storedMapInfo(recent),steps=info.pendingSteps;
+   const candidates=(Array.isArray(rows)?rows:[]).map(m=>[m,m&&typeof m==='object'?storedMapInfo(m):null]).filter(([,info])=>info?.readable);
+   const recentEntry=candidates.sort((a,b)=>(b[0].updated??0)-(a[0].updated??0))[0];
+   if(state||!main.querySelector('.welcome')||!recentEntry)return;
+   const [recent,info]=recentEntry,steps=info.pendingSteps;
    $('.assurance').insertAdjacentHTML('beforebegin','<div class="continueCard"><div class="eyebrow">CONTINUE WHERE YOU LEFT OFF</div>'+
      btn('recall',info.title,'arrow',recent.uid,'continueBtn')+'<small>'+countText(info.visits,'visit')+(steps?' · '+steps+' next '+(steps===1?'step':'steps')+' open':' · no next step yet')+'</small></div>');
  }).catch(()=>{});
@@ -216,11 +229,12 @@ function preview(data,hosts=[],native=false,all=false,pasted=false,target='',ric
  const first=all?dates[0]:dates.at(-1);
  const duplicates=new Set();
  if(pasted){
-   const seen=new Set(target&&state?state.events.map(e=>e.reopenUrl):[]);
+   const seen=new Set(target&&state?state.events.map(eventUrl):[]);
    for(const e of events){
      if(!eventUsable(e))continue;
-     if(seen.has(e.reopenUrl))duplicates.add(e.id);
-     seen.add(e.reopenUrl);
+     const url=eventUrl(e);
+     if(seen.has(url))duplicates.add(e.id);
+     seen.add(url);
    }
    for(const id of duplicates)pending.excluded.add(id);
  }
@@ -284,7 +298,7 @@ async function switchMap(next,guard=()=>true){
  }
  const last=state;state=next;
  if(!save()){state=last;clearSaveProblem();throw Error('This map is too large to save. Select fewer visits.')}
- if(!ext)await discard(state.uid);
+ if(!ext){try{await discard(state.uid)}catch{/* Library cleanup is best effort; the map is already saved. */}}
  pending=null;previous=null;focus='';linkFrom='';view=initialView();panel.hidden=true;review=null;
  dialog.close();main.scrollTop=0;
  $('#toast').hidden=true;
@@ -300,17 +314,16 @@ async function showLibrary(){
    '<div id="libraryResults"></div><p>Saved in this browser. Download a map to keep a portable backup.</p>');
  const input=$('#libraryFind'),results=$('#libraryResults');
  if(!input){results.innerHTML='<p>No saved maps yet. Try the sample or paste your first links.</p>';return}
+ const entries=maps.map(m=>({m,...storedMapRecord(m)}));
  function render(){
    const q=input.value.trim().toLowerCase();
-   results.innerHTML=maps.map(m=>{
-     const active=m===state,info=storedMapInfo(m);
-     if(!info.readable){
+   results.innerHTML=entries.map(({m,info,view})=>{
+     const active=m===state;
+     if(!view){
        if(q&&!info.title.toLowerCase().includes(q))return '';
        return '<div class="entry"><div><span>'+esc(info.title)+'<small>Unavailable saved map. Remove it to tidy My maps.</small></span></div>'+
          (typeof m.uid==='string'?mini('forget','Delete saved map','trash',m.uid):'')+'</div>';
      }
-     let view;
-     try { view=normalizeStoredMap(m); } catch { return ''; }
      const title=mapName(view),steps=openSteps(view);
      const hit=q&&!title.toLowerCase().includes(q)?findInMap(view,q,1)[0]:null;
      if(q&&!hit&&!title.toLowerCase().includes(q))return '';
@@ -380,7 +393,7 @@ function views(){
 }
 function draw(fit=false){
  if(!state)return home();
- const active=document.activeElement,before=active?.dataset?.op&&(active.closest('#views')||active.closest('#actions'))?{where:active.closest('#views')?'#views':'#actions',op:active.dataset.op}:null;
+ const active=document.activeElement,before=controlKey(active);
  const panelBefore=active?.dataset?.op&&active.closest('aside')?{op:active.dataset.op,id:active.dataset.id??''}:null;
  byId=new Map(state.events.map(e=>[e.id,e]));
  views();
@@ -397,7 +410,12 @@ function draw(fit=false){
    renderMap();if(fit)fitMap();transform();
  }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
- if(before){const target=$(before.where+' [data-op="'+before.op+'"]');if(target)target.focus({preventScroll:true});}
+ if(before){
+   const root=before.where==='main'?main:$(before.where);
+   const target=[...root.querySelectorAll('[data-op]')].find(el=>el.dataset.op===before.op&&(el.dataset.id??'')===before.id&&(el.dataset.target??'')===before.target&&(el.dataset.index??'')===before.index);
+   if(target)target.focus({preventScroll:true});
+   else if(before.where==='main')($('#views [data-op="'+view+'"]')||main.querySelector('button'))?.focus({preventScroll:true});
+ }
  if(panelBefore&&!panel.hidden){const target=[...panel.querySelectorAll('[data-op]')].find(el=>el.dataset.op===panelBefore.op&&(el.dataset.id??'')===panelBefore.id);if(target)target.focus({preventScroll:true});}
 }
 const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
@@ -446,6 +464,7 @@ function separate(nodes){
      let moved=false;
      for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
        const a=nodes[i],b=nodes[j];
+       if(a.pinned&&b.pinned)continue;
        let dx=b.x-a.x,dy=b.y-a.y;
        if(Math.abs(dx)+Math.abs(dy)<.01){dx=((i*3+j*5)%7-3)||1;dy=((i*5+j*2)%7-3)||1}
        const ox=(a.w+b.w)/2+34-Math.abs(dx),oy=(a.h+b.h)/2+28-Math.abs(dy);
@@ -462,11 +481,11 @@ function separate(nodes){
 function place(){
  const nodes=[],springs=[],gold=2.399963;
  state.groups.forEach((g,i)=>{
-   const pinned=state.positions[g.id],angle=i*gold,radius=i?175+120*Math.sqrt(i):0;
+   const pinned=pinnedPoint(g.id),angle=i*gold,radius=i?175+120*Math.sqrt(i):0;
    nodes.push({id:g.id,kind:'theme',x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:250,h:84,pinned:!!pinned});
  });
  state.notes.forEach((n,i)=>{
-   const pinned=state.positions[n.id],angle=i*gold+1.3,radius=310+100*Math.sqrt(i+1);
+   const pinned=pinnedPoint(n.id),angle=i*gold+1.3,radius=310+100*Math.sqrt(i+1);
    nodes.push({id:n.id,kind:n.kind,x:pinned?pinned.x:Math.cos(angle)*radius,y:pinned?pinned.y:Math.sin(angle)*radius,w:190,h:70,pinned:!!pinned});
  });
  const pointIds=new Set(nodes.map(n=>n.id)),nodeById=new Map(nodes.map(n=>[n.id,n]));
@@ -508,7 +527,7 @@ function place(){
    let parent=g.id;
    visible.forEach((id,j)=>{
      const e=byId.get(id);if(!e)return;
-     const pinned=state.positions[id],col=j%cols,row=Math.floor(j/cols);
+     const pinned=pinnedPoint(id),col=j%cols,row=Math.floor(j/cols);
      const x=pinned?pinned.x:gp.x+(col-(cols-1)/2)*268;
      const y=pinned?pinned.y:gp.y+120+row*92;
      const item={id,x,y,kind:e.query?'question':'page',parent:0};
@@ -750,7 +769,7 @@ function edit(kind,id){
 }
 function saveText(id){
  const value=$('#text').value.trim(),kind=dialog.dataset.kind;
- if(!value)return;
+ if(!requireField('text','Enter some text.'))return;
  dialog.close();
  change(()=>{
    if(kind==='rename'){node(id).titleOverride=value;return}
@@ -788,7 +807,7 @@ async function merge(a,b){
 function confirm(){
  if(!review)return;
  const {a,b,m}=review,goal=$('#goal').value.trim(),titleOverride=$('#mergeName').value.trim();
- if(!titleOverride||!goal)return;
+ if(!requireField('mergeName','Enter a theme name.')||!requireField('goal','Enter a goal.'))return;
  dialog.close();focus=a;
  change(()=>{
    const left=group(a),right=group(b);
@@ -921,7 +940,9 @@ async function act(op,id,targetId){
  case 'locate':{
    const owner=state.groups.find(g=>g.ids.includes(id));
    const hidden=!!owner&&owner.ids.indexOf(id)>=MAX_EXPANDED_CHILDREN;
-   if(owner)state.expanded=[owner.id];
+   if(owner&&(state.expanded.length!==1||state.expanded[0]!==owner.id)){
+     previous=structuredClone(state);state.expanded=[owner.id];save();
+   }
    view='map';focus=linkFrom='';draw(true);
    const point=layout.find(n=>n.id===id);
    if(point){x=main.clientWidth/2-point.x*zoom;y=main.clientHeight/2-point.y*zoom;transform()}
@@ -958,7 +979,7 @@ async function act(op,id,targetId){
  }
  case 'place':{
    const text=$('#newTheme').value.trim();
-   if(!id&&!text)return;
+   if(!id&&!requireField('newTheme','Enter a theme name.'))return;
    const target=id||'g'+crypto.randomUUID();
    dialog.close();
    change(()=>{
@@ -982,7 +1003,7 @@ async function act(op,id,targetId){
  }
  case 'nameMap':modal('Name this map','<label>Map name<input id="mapName" maxlength="100" value="'+esc(mapName(state))+'"></label>'+btn('saveName','Save name','edit','','primary'));break;
  case 'saveName':{
-   const value=$('#mapName').value.trim();if(!value)return;
+   const value=$('#mapName').value.trim();if(!requireField('mapName','Enter a map name.'))return;
    dialog.close();change(()=>state.name=value,'Map renamed');break;
  }
  case 'forget':{
@@ -1002,11 +1023,18 @@ async function act(op,id,targetId){
    end.setDate(end.getDate()+1);
    const request=chromeVisits(chrome,start.getTime(),end.getTime());
    modal('Reading visits','<p role="status">Waiting for Chrome. Nothing has been saved.</p>');
-   const token=dialogToken,{rows,warning}=await request;
-   if(!dialog.open||dialogToken!==token){if(warning)toast(warning,false,10000);return;}
-   const policy=await importSettings();
-   if(!dialog.open||dialogToken!==token)return;
-   preview(rows,policy.hosts,false,true,false,'',policy.rich,warning);break;
+   const token=dialogToken;
+   try{
+     const {rows,warning}=await request;
+     if(!dialog.open||dialogToken!==token){if(warning)toast(warning,false,10000);return;}
+     const policy=await importSettings();
+     if(!dialog.open||dialogToken!==token)return;
+     preview(rows,policy.hosts,false,true,false,'',policy.rich,warning);
+   }catch(error){
+     if(!dialog.open||dialogToken!==token)return;
+     throw error;
+   }
+   break;
  }
  case 'captured':{
    const r=await chrome.runtime.sendMessage({type:'projects:snapshot'});
@@ -1138,6 +1166,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('input',e=>{
  const el=e.target;
+ if(typeof el.setCustomValidity==='function'){el.setCustomValidity('');el.removeAttribute('aria-invalid')}
  if(el.id==='find')matches();
  if(el.id==='paste')el.setCustomValidity('');
  if(el.id==='visitFilter')renderVisits();
@@ -1150,15 +1179,15 @@ document.addEventListener('input',e=>{
 $('#file').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';
  if(!file)return;
+ const token=dialogToken;
  try{
    if(file.size>64*1024*1024)throw Error('Choose a JSON file under 64 MB.');
-   const token=dialogToken;
    const data=JSON.parse(await file.text());
    if(!dialog.open||dialogToken!==token)return;
    const policy=await importSettings();
    if(!dialog.open||dialogToken!==token)return;
    preview(data,policy.hosts,false,true,false,'',data.format==='thread-map'?true:policy.rich);
- }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err,{title:'Could not open this day',openFile:true})}
+ }catch(err){if(!dialog.open||dialogToken!==token)return;fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err,{title:'Could not open this day',openFile:true})}
 };
 document.addEventListener('keydown',e=>{
  if(e.key==='Enter'&&e.target.id==='find'&&!e.isComposing){e.preventDefault();act('meaning');return}
@@ -1194,7 +1223,7 @@ main.addEventListener('pointerdown',e=>{
      const [a,b]=[...touchPointers.values()];
      const mx=(a.x+b.x)/2,my=(a.y+b.y)/2-main.offsetTop;
      pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),mx,my,zoom,x,y,wx:(mx-x)/zoom,wy:(my-y)/zoom};
-     if(drag?.p&&drag.moved){state.positions[drag.p.id]={x:drag.p.x,y:drag.p.y};save();}
+     if(drag?.p&&drag.moved){previous=structuredClone(state);state.positions[drag.p.id]={x:drag.p.x,y:drag.p.y};save();views();}
      drag=null;
      for(const id of touchPointers.keys()){try{main.setPointerCapture(id)}catch{}}
      return;
@@ -1232,7 +1261,14 @@ main.addEventListener('pointermove',e=>{
 function drop(e){
  if(e.pointerType==='touch'){
    touchPointers.delete(e.pointerId);
+   const wasPinching=!!pinch;
    if(touchPointers.size<2)pinch=null;
+   if(wasPinching&&touchPointers.size===1&&(!drag||drag.id!==e.pointerId)){
+     const [pointerId,point]=[...touchPointers.entries()][0];
+     drag={id:pointerId,el:null,p:null,x:point.x,y:point.y,sx:x,sy:y};
+     try{main.setPointerCapture(pointerId)}catch{}
+     return;
+   }
  }
  if(!drag||drag.id!==e.pointerId)return;
  const {p,moved}=drag;drag=null;
@@ -1261,6 +1297,19 @@ function bootError(err){
  $('#views').innerHTML='';$('#actions').innerHTML='';panel.hidden=true;main.className='';
  main.innerHTML='<section class="welcome bootError"><div class="intro"><div class="eyebrow">THREAD COULD NOT START</div><h1>Something went wrong.</h1><p>'+esc(message)+'</p><div class="row">'+btn('retryBoot','Try again','back','','primary')+(raw?btn('downloadBroken','Download saved copy','download'):'')+(raw?btn('askResetBroken','Start fresh','trash'):'')+(ext?btn('projects','Projects and privacy','layers'):'')+'</div></div></section>';
 }
+async function handleHash(){
+ const hash=location.hash;
+ if(hash!=='#captured'&&hash!=='#sample')return false;
+ try{history.replaceState(null,'',location.pathname+location.search)}catch{try{location.hash=''}catch{}}
+ try{
+   if(hash==='#captured'){if(ext)await act('captured')}
+   else await act('sample');
+ }catch(err){
+   if(!stale)fail(err,{title:hash==='#captured'?'Could not import visits':'Something went wrong'});
+ }
+ return true;
+}
+window.addEventListener('hashchange',()=>{handleHash()});
 async function boot(){
  try{
    let rawState;
@@ -1292,8 +1341,7 @@ async function boot(){
    }else state=undefined;
    if(state){view=initialView();draw(true)}else home();
    bootRecovery=null;
-   if(ext&&location.hash==='#captured')await act('captured').catch(err=>fail(err,{title:'Could not import visits'}));
-   else if(location.hash==='#sample')await act('sample').catch(err=>fail(err));
+   await handleHash();
  }catch(err){
    state=undefined;byId.clear();
    bootError(err);
