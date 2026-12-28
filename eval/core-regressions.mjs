@@ -983,6 +983,32 @@ check('linksFromText captures every URL on a shared line', () => {
   const mixed = linksFromText('https://example.org/a https://gmail.com/inbox', clock);
   assert.deepEqual(mixed.events.map(e => e.url), ['https://example.org/a']);
   assert.equal(mixed.skipped, 1);
+  const insecure = linksFromText('https://example.org/a http://example.org/plain https://example.org/b', clock);
+  assert.deepEqual(insecure.events.map(e => e.url).sort(), ['https://example.org/a', 'https://example.org/b']);
+  assert.equal(insecure.skipped, 1);
+});
+
+check('readDay preserves long titles through backup restore', () => {
+  const title = 'Alpha ' + Array.from({length: 40}, (_, i) => 'term' + String(i).padStart(2, '0')).join(' ');
+  assert.ok(title.length > 180 && title.length <= 600);
+  const data = readDay([{url: 'https://example.org/long-title', pageTitle: title, time: clock}]);
+  assert.equal(data.events[0].pageTitle, title);
+  const out = analyzeDay(data.events, encode, false);
+  const file = mapFile({...out, events: data.events, name: 'Long title', notes: [], positions: {}, hidden: [], expanded: [], links: []});
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(JSON.parse(JSON.stringify(file)), reread.events);
+  assert.equal(restored.events[0].pageTitle, title);
+});
+
+check('benchmark scorer does not reuse used events for duplicate-title rows', () => {
+  const onlyA = [{id: 'v0', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Same'}];
+  const scored = scoreScenario({rows: [
+    {title: 'Same', url: 'https://example.org/a', expectedGroup: 'one', timeOffset: 0},
+    {title: 'Same', url: 'https://example.org/b', expectedGroup: 'one', timeOffset: 60000},
+  ]}, onlyA, [{id: 'g0', title: 'Theme', ids: ['v0']}]);
+  assert.equal(scored.tp, 1);
+  assert.equal(scored.missing, 1);
+  assert.equal(scored.pass, false);
 });
 
 check('benchmark scorer matches canonical URLs and duplicate titles', () => {

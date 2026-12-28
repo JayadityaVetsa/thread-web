@@ -737,6 +737,9 @@ check('round 5 layout, map switching, focus, and locate persistence are wired', 
   assert.ok(script.includes("const where=el.closest('#views')?'#views':el.closest('#actions')?'#actions':el.closest('main')?'main':null;"));
   assert.ok(script.includes('const active=document.activeElement,before=controlKey(active);'));
   assert.ok(script.includes('previous=structuredClone(state);state.expanded=[owner.id];save();'));
+  assert.ok(script.includes("const owner=el.closest('article.task')?.querySelector('[data-op=\"locate\"]')?.dataset.id??'';"));
+  assert.ok(script.includes("if(target&&!target.closest('details:not([open])'))target.focus({preventScroll:true});"));
+  assert.ok(script.includes("href=\"'+esc(eventUrl(e))+'\">"));
 });
 
 check('round 5 modal validation, stale errors, duplicates, touch, and titles are fixed', () => {

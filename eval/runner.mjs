@@ -21,7 +21,7 @@ function rowEvent(row, events, used) {
   const target = canonicalUrl(row.url);
   let candidates = target ? events.filter(e => canonicalUrl(e.url) === target || canonicalUrl(e.reopenUrl) === target) : [];
   if (!candidates.length) candidates = events.filter(e => e.pageTitle === row.title);
-  return candidates.find(e => !used.has(e.id)) ?? candidates[0] ?? null;
+  return candidates.find(e => !used.has(e.id)) ?? null;
 }
 
 export function scoreScenario(sc, events, groups) {

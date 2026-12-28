@@ -49,7 +49,8 @@ function controlKey(el){
  if(!el?.dataset?.op)return null;
  const where=el.closest('#views')?'#views':el.closest('#actions')?'#actions':el.closest('main')?'main':null;
  if(!where)return null;
- return {where,op:el.dataset.op,id:el.dataset.id??'',target:el.dataset.target??'',index:el.dataset.index??''};
+ const owner=el.closest('article.task')?.querySelector('[data-op="locate"]')?.dataset.id??'';
+ return {where,op:el.dataset.op,id:el.dataset.id??'',target:el.dataset.target??'',index:el.dataset.index??'',owner};
 }
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
@@ -412,8 +413,8 @@ function draw(fit=false){
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
  if(before){
    const root=before.where==='main'?main:$(before.where);
-   const target=[...root.querySelectorAll('[data-op]')].find(el=>el.dataset.op===before.op&&(el.dataset.id??'')===before.id&&(el.dataset.target??'')===before.target&&(el.dataset.index??'')===before.index);
-   if(target)target.focus({preventScroll:true});
+   const target=[...root.querySelectorAll('[data-op]')].find(el=>el.dataset.op===before.op&&(el.dataset.id??'')===before.id&&(el.dataset.target??'')===before.target&&(el.dataset.index??'')===before.index&&(el.closest('article.task')?.querySelector('[data-op="locate"]')?.dataset.id??'')===before.owner);
+   if(target&&!target.closest('details:not([open])'))target.focus({preventScroll:true});
    else if(before.where==='main')($('#views [data-op="'+view+'"]')||main.querySelector('button'))?.focus({preventScroll:true});
  }
  if(panelBefore&&!panel.hidden){const target=[...panel.querySelectorAll('[data-op]')].find(el=>el.dataset.op===panelBefore.op&&(el.dataset.id??'')===panelBefore.id);if(target)target.focus({preventScroll:true});}
@@ -681,7 +682,7 @@ function stepEditor(target,index='',draft=''){
 function citations(ids){
  return [...new Set(ids)].filter(id=>byId.has(id)&&eventUsable(byId.get(id))).map(id=>{
    const e=byId.get(id),host=safeHost(e);
-   return host.endsWith('.example.org')&&/^field\d+\./.test(host)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(e.reopenUrl)+'">'+esc(name(id))+' ↗</a>';
+   return host.endsWith('.example.org')&&/^field\d+\./.test(host)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(eventUrl(e))+'">'+esc(name(id))+' ↗</a>';
  }).join('');
 }
 function details(id,move=true){
@@ -842,7 +843,7 @@ function findInMap(m,q,limit){
  for(const n of entries){
    if(hits.size>=limit)break;
    if(!isRecordValue(n)||typeof n.id!=='string')continue;
-   match(n.id,searchTitle(n,label),n.pageTitle,n.reopenUrl,n.description,n.goal,researchSearchFields(n).join(' '));
+   match(n.id,searchTitle(n,label),n.pageTitle,eventUrl(n),n.description,n.goal,researchSearchFields(n).join(' '));
  }
  return [...hits.values()].slice(0,limit);
 }

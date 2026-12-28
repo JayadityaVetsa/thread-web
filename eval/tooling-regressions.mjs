@@ -122,9 +122,19 @@ assert.deepEqual(
   'computed parenthesized dynamic imports do not produce static specifiers',
 );
 assert.deepEqual(
+  moduleImports("import('./a' && location.hash); import('./b' + x); import('./c'.replace('c', remote));"),
+  [],
+  'expressions starting with a string literal are computed dynamic imports',
+);
+assert.deepEqual(
   disallowedRuntimeImports("import(('node:fs')); import(('./ok.mjs'));"),
   ['node:fs'],
   'parenthesized dynamic imports are checked by the runtime import policy',
+);
+assert.deepEqual(
+  disallowedRuntimeImports("import('./a' + x); import('./b' && remote); import('./c'.replace('c', remote));"),
+  ['<computed dynamic import>'],
+  'computed dynamic imports with leading strings fail closed at runtime',
 );
 assert.deepEqual(
   moduleImports('async function f(y){ for await (const x of y) /import ".\\/evil.mjs"/.test(x); }'),

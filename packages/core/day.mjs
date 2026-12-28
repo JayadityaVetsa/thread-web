@@ -30,7 +30,7 @@ export function readDay(data,hosts=[],native=false,rich=true){
    if(!info||(!info.reopenUrl&&!challenge))continue;
    const base=challenge?sanitizeProjectUrl(url,hosts):info;
    if(challenge&&!base?.url)continue;
-   const text=cleanText(sourceTitle);
+   const text=cleanText(sourceTitle,MAP_LIMITS.eventTitle);
    const id='v'+events.length;
    // A repeated external id keeps its first row as the parent target, so a
    // later row can never become its own parent.
@@ -43,9 +43,9 @@ export function readDay(data,hosts=[],native=false,rich=true){
    if(challenge){
      event={...common,url:base.url,reopenUrl:null,failed:true,pageTitle:base.title};
    }else if(!rich){
-     event={...info,...common,pageTitle:text||info.title};
+     event={...info,...common,pageTitle:(text||info.title||'').slice(0,MAP_LIMITS.eventTitle)};
    }else{
-     event={...info,...common,pageTitle:!info.query&&text?text:info.title,description:cleanText(row.description,300)};
+     event={...info,...common,pageTitle:(!info.query&&text?text:info.title||'').slice(0,MAP_LIMITS.eventTitle),description:cleanText(row.description,300)};
    }
    if(rich&&!challenge){
      // Keep safe metadata from Thread maps so restore and later analysis match.

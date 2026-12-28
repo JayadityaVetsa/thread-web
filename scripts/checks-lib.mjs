@@ -235,6 +235,8 @@ function scanModuleImports(source) {
     for (let close = 0; close < opens; close++, index++) {
       if (tokens[index]?.type !== 'punct' || tokens[index].value !== ')') return null;
     }
+    const after = tokens[index];
+    if (after?.type !== 'punct' || (after.value !== ')' && after.value !== ',')) return null;
     return { value, next: index };
   };
   for (let i = 0; i < tokens.length; i++) {
