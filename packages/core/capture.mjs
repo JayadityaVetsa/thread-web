@@ -297,7 +297,8 @@ export function retain(events,now,days=DEFAULT_DAYS,keep=new Set()) {
   const kept=keep instanceof Set?keep:new Set();
   const clean=events.filter(event=>event&&typeof event==='object'&&!Array.isArray(event));
   const age=RETENTION_DAYS.includes(days)?days*86400000:MAX_AGE_MS;
-  const fresh=clean.filter(event=>!kept.has(event.id)&&Number.isFinite(event.time)&&event.time>=now-age).slice(-EVENT_LIMIT);
+  const fresh=clean.filter(event=>!kept.has(event.id)&&Number.isFinite(event.time)&&event.time>=now-age)
+    .sort((a,b)=>a.time-b.time).slice(-EVENT_LIMIT);
   const ids=new Set([...fresh.map(event=>event.id),...kept]);
   return clean.filter(event=>ids.has(event.id)&&Number.isFinite(event.time)).map(event=>{
     const keptEvent={...event};

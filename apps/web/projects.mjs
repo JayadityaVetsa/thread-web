@@ -1,11 +1,11 @@
 // Projects and privacy page for the extension. All data stays local.
+import { escapeHTML as esc, openPage } from '../shared/extension-ui.mjs';
 const $ = s => document.querySelector(s);
 const api = globalThis.chrome?.runtime?.id ? chrome : null;
 let state = { status: null, events: [] };
 let pendingExclude = '';
 let pendingTimer;
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = time => time ? new Date(time).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
 async function send(message) {
@@ -18,25 +18,17 @@ function toast(text, error = false) {
   const el = $('#toast');
   el.textContent = text;
   el.classList.toggle('error', error);
+  el.setAttribute('role', error ? 'alert' : 'status');
+  el.setAttribute('aria-live', error ? 'assertive' : 'polite');
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { el.textContent = ''; }, error ? 6000 : 4000);
 }
 
-async function openPage(path) {
-  if (!api) { location.href = path; return; }
-  const target = api.runtime.getURL(path);
-  try {
-    const tabs = await api.tabs.query({});
-    const base = target.split('#')[0];
-    const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
-    if (existing?.id != null) {
-      const patch = { active: true };
-      if (existing.url !== target) patch.url = target;
-      await api.tabs.update(existing.id, patch);
-      return;
-    }
-  } catch {}
-  return api.tabs.create({ url: target });
+function invalidHost(message) {
+  const input = $('#addHost');
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+  toast(message, true);
 }
 
 function hostOf(url) {
@@ -172,12 +164,14 @@ $('#clearCaptureError').addEventListener('click', async () => {
   await load();
 });
 
+$('#addHost').addEventListener('input', () => $('#addHost').removeAttribute('aria-invalid'));
 $('#addHostForm').addEventListener('submit', async event => {
   event.preventDefault();
   const host = $('#addHost').value.trim();
-  if (!host) return;
+  if (!host) return invalidHost('Enter a site name such as example.com.');
   const response = await send({ type: 'projects:exclude', host });
-  if (!response?.ok) return toast(response?.error || 'Enter a site name such as example.com.', true);
+  if (!response?.ok) return invalidHost(response?.error || 'Enter a site name such as example.com.');
+  $('#addHost').removeAttribute('aria-invalid');
   const accepted = response.host || host;
   $('#addHost').value = '';
   toast(response.alreadyExcluded

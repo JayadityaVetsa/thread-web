@@ -1,30 +1,10 @@
 // Extension popup: quick status, resume, capture toggle and shortcuts.
+import { escapeHTML as esc, openPage } from '../shared/extension-ui.mjs';
 const $ = s => document.querySelector(s);
 const api = globalThis.chrome?.runtime?.id ? chrome : null;
 
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 function show(selector, visible) {
   $(selector).hidden = !visible;
-}
-
-async function openPage(path) {
-  if (!api) { location.href = path; return; }
-  const target = api.runtime.getURL(path);
-  try {
-    const tabs = await api.tabs.query({});
-    const base = target.split('#')[0];
-    const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
-    if (existing?.id != null) {
-      const patch = { active: true };
-      if (existing.url !== target) patch.url = target;
-      await api.tabs.update(existing.id, patch);
-      return;
-    }
-  } catch {}
-  return api.tabs.create({ url: target });
 }
 
 async function send(message) {

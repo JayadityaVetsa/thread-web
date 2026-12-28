@@ -1,5 +1,5 @@
 // First-run setup. Saves local settings and opens Thread.
-import { normalizeHost } from './projects-capture.mjs';
+import { normalizeHost } from '../../packages/core/capture.mjs';
 
 const $ = s => document.querySelector(s);
 const api = globalThis.chrome?.runtime?.id ? chrome : null;

@@ -2,8 +2,9 @@
 // answers requests from the Thread pages, and never sends data over a network.
 import {
   KEYS, normalizeSettings, captureVisit, addVisitResult, mapKeptIds, updateTitle, pruneEvents,
-  filterExcluded, handleMessage, mapSummary, eventsEqual,
+  filterExcluded, handleMessage, mapSummary, eventsEqual, safePendingUrl, pageAddressMatches,
 } from './store.mjs';
+import { cleanText, isInterstitial } from '../../packages/core/capture.mjs';
 
 const ALARM = 'thread-maintenance';
 const STORAGE_ERROR = 'Thread could not save this change. Browser storage may be full or unavailable.';
@@ -163,29 +164,62 @@ async function recordUrl(tabId, url, title, openerTabId) {
     time: now, tabId, sameTabParentId, linkParentId,
   });
   if (!result.event) {
-    // A private or filtered page breaks the trail. Never link across it.
-    tabs[tabId] = { eventId: null, url: null, time: now };
+    // A challenge page can resolve to a public page in the same tab. Keep only
+    // the safe address in session state, never a private or blocked one.
+    const pendingUrl = result.skip === 'interstitial' ? safePendingUrl({ url }, state.settings) : null;
+    tabs[tabId] = pendingUrl
+      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: now }
+      : { eventId: null, url: null, time: now };
     await saveTabState(tabs);
     return;
   }
   const added = addVisitResult(state.events, result.event, state.settings, now, mapKeptIds(state.map));
   await write({ events: added.events });
-  tabs[tabId] = { eventId: added.eventId, url: result.event.url, time: now };
+  tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now };
   await saveTabState(tabs);
   if (state.error) await clearCaptureError();
 }
 
-async function recordTitle(tabId, title) {
+async function recordTitle(tabId, title, tabUrl) {
   if (!title) return;
   const state = await read();
   if (state.settings.paused) return;
   const tabs = await tabState();
   const entry = tabs[tabId];
-  if (!entry?.eventId || !entry.url) return;
+  if (!entry?.url) return;
+  const now = Date.now();
+  // Title events carry the tab's current address. Ignore a late title if the
+  // tab is no longer on the recorded page or the address is unknown.
+  if (typeof tabUrl !== 'string' || !tabUrl || !pageAddressMatches(tabUrl, entry.url, state.settings)) return;
+  if (entry.pending) {
+    const safeTitle = cleanText(title ?? '', 180);
+    if (!safeTitle || isInterstitial(safeTitle)) return;
+    const result = captureVisit({ url: entry.url, title: safeTitle }, state.settings, {
+      time: Number.isFinite(entry.time) ? entry.time : now,
+      ...(entry.tabId != null ? { tabId: entry.tabId } : {}),
+    });
+    if (result.event) {
+      const added = addVisitResult(state.events, result.event, state.settings, now, mapKeptIds(state.map));
+      await write({ events: added.events });
+      tabs[tabId] = { eventId: added.eventId, url: result.event.url, reopenUrl: result.event.reopenUrl, time: now };
+      await saveTabState(tabs);
+      if (state.error) await clearCaptureError();
+    } else if (result.skip !== 'interstitial') {
+      tabs[tabId] = { eventId: null, url: null, time: now };
+      await saveTabState(tabs);
+    }
+    return;
+  }
+  if (!entry.eventId) return;
   const events = updateTitle(state.events, entry.eventId, title);
   if (events.length !== state.events.length) {
     await write({ events });
-    tabs[tabId] = { ...entry, eventId: null };
+    // A late challenge title removed the provisional page. Keep only a safe
+    // address pending so a later resolved title can capture it again.
+    const pendingUrl = safePendingUrl({ url: entry.reopenUrl || entry.url }, state.settings);
+    tabs[tabId] = pendingUrl
+      ? { eventId: null, url: pendingUrl, pending: true, tabId, time: Number.isFinite(entry.time) ? entry.time : now }
+      : { eventId: null, url: null, time: now };
     await saveTabState(tabs);
     if (state.error) await clearCaptureError();
     return;
@@ -224,9 +258,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const url = changeInfo.url;
   const title = changeInfo.title;
   const openerTabId = tab?.openerTabId;
+  const tabUrl = typeof tab?.url === 'string' ? tab.url : typeof tab?.pendingUrl === 'string' ? tab.pendingUrl : '';
   serial(async () => {
     if (url !== undefined) await recordUrl(tabId, url, title ?? '', openerTabId);
-    else if (title !== undefined) await recordTitle(tabId, title);
+    else if (title !== undefined) await recordTitle(tabId, title, tabUrl);
   });
 });
 

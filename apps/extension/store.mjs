@@ -4,7 +4,8 @@
 import {
   sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText, normalizeHost,
   retain, withheldRule, isGoogleSearchHost, redactResearch, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
-} from './projects-capture.mjs';
+  canonicalPageAddress,
+} from '../../packages/core/capture.mjs';
 import { MAP_LIMITS, SAFE_MAP_ID } from '../../packages/core/limits.mjs';
 
 export const KEYS = Object.freeze({
@@ -99,6 +100,44 @@ function isSearchEvent(event) {
   } catch { return false; }
 }
 
+// Stored events must still satisfy the current capture and URL policy. This
+// removes older visits after a rule becomes stricter, and drops malformed rows.
+function storedEventAllowed(event) {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+  if (event.failed === true) {
+    return canonicalPageAddress(event.url, { failed: true }) &&
+      (event.reopenUrl === undefined || event.reopenUrl === null);
+  }
+  const urlOk = event.url === undefined || canonicalPageAddress(event.url);
+  const reopenOk = event.reopenUrl === undefined || canonicalPageAddress(event.reopenUrl);
+  return urlOk && reopenOk && (event.url !== undefined || event.reopenUrl !== undefined);
+}
+
+// Safe address saved while an interstitial title resolves. Never keep a URL
+// that current privacy rules block.
+export function safePendingUrl(row, settings) {
+  const rules = normalizeSettings(settings);
+  if (rules.paused) return null;
+  const raw = typeof row?.url === 'string' ? row.url : '';
+  if (!/^https:\/\//i.test(raw)) return null;
+  try {
+    const info = (rules.richCapture ? researchAddress : sanitizeProjectUrl)(raw, rules.excludedHosts);
+    return info?.reopenUrl || null;
+  } catch { return null; }
+}
+
+// A late title applies only to the page the tab shows now.
+export function pageAddressMatches(raw, address, settings) {
+  if (typeof raw !== 'string' || typeof address !== 'string' || !raw || !address) return false;
+  const rules = normalizeSettings(settings);
+  try {
+    const info = (rules.richCapture ? researchAddress : sanitizeProjectUrl)(raw, rules.excludedHosts);
+    if (!info) return false;
+    return [info.url, info.reopenUrl, info.basic?.url, info.basic?.reopenUrl]
+      .some(value => typeof value === 'string' && value === address);
+  } catch { return false; }
+}
+
 export function redactRichEvents(events) {
   if (!Array.isArray(events)) return [];
   const out = [];
@@ -121,7 +160,7 @@ export function addVisitResult(events, event, settings, now = event.time, keep =
   const rules = normalizeSettings(settings);
   const raw = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
   // Basic mode must not retain rich events left over from an earlier setting.
-  const list = rules.richCapture ? raw : redactRichEvents(raw);
+  const list = (rules.richCapture ? raw : redactRichEvents(raw)).filter(storedEventAllowed);
   const recent = [...list].reverse().find(e => e.reopenUrl === event.reopenUrl && !e.query);
   if (recent && event.time - recent.time < 60000) {
     // A folded duplicate still expires old visits and clears dangling parents.
@@ -159,8 +198,13 @@ export function updateTitle(events, id, rawTitle) {
 export function pruneEvents(events, settings, now = Date.now(), keep = new Set()) {
   if (!Array.isArray(events)) return [];
   const rules = normalizeSettings(settings);
-  const safe = rules.richCapture ? events : redactRichEvents(events);
-  return retain(safe, now, rules.days, keep);
+  const safe = (rules.richCapture ? events : redactRichEvents(events)).filter(storedEventAllowed);
+  // Retention keeps the newest untouched visits, so stored legacy arrays must
+  // be ordered first. Keep equal timestamps in their original order.
+  const ordered = safe.map((event, index) => ({ event, index }))
+    .sort((a, b) => (Number(a.event.time) || 0) - (Number(b.event.time) || 0) || a.index - b.index)
+    .map(item => item.event);
+  return retain(ordered, now, rules.days, keep);
 }
 
 // Compare the cleaned list with stored data so content-only cleanup is saved.
@@ -241,10 +285,7 @@ const isMapObject = value => !!value && typeof value === 'object' && !Array.isAr
 const isMapId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
 const isMapText = (value, limit) => typeof value === 'string' && value.length <= limit;
 const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && new Set(value).size === value.length && value.every(id => typeof id === 'string' && eventIds.has(id));
-const isHttpsUrl = value => {
-  if (typeof value !== 'string' || !value || value.length > MAP_LIMITS.eventUrl) return false;
-  try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
-};
+const isHttpsUrl = value => canonicalPageAddress(value);
 const isBoundedNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const isCaptureId = value => (typeof value === 'string' && value.length > 0 && value.length <= 100) || (typeof value === 'number' && Number.isFinite(value));
 
@@ -257,14 +298,14 @@ export function validSavedMap(next) {
   if (next.events.length < 1 || next.events.length > EVENT_LIMIT || next.groups.length < 1 || next.groups.length > 4000) return false;
   const eventIds = new Set(), failedIds = new Set(), groupIds = new Set(), noteIds = new Set(), claimed = new Set();
   for (const e of next.events) {
-    if (!isMapObject(e) || !isMapId(e.id) || eventIds.has(e.id)) return false;
-    if (typeof e.time !== 'number' || !Number.isFinite(e.time)) return false;
+    if (!isMapObject(e) || !isMapId(e.id) || e.id === 'loose' || eventIds.has(e.id)) return false;
+    if (!Number.isInteger(e.time) || e.time <= 0 || e.time >= 8640000000000000) return false;
     if (e.failed !== undefined && typeof e.failed !== 'boolean') return false;
     if (e.failed === true) {
-      if (!isHttpsUrl(e.url) || (e.reopenUrl !== undefined && e.reopenUrl !== null)) return false;
+      if (!canonicalPageAddress(e.url, { failed: true }) || (e.reopenUrl !== undefined && e.reopenUrl !== null)) return false;
     } else {
-      const urlOk = e.url === undefined || isHttpsUrl(e.url);
-      const reopenOk = e.reopenUrl === undefined || isHttpsUrl(e.reopenUrl);
+      const urlOk = e.url === undefined || canonicalPageAddress(e.url);
+      const reopenOk = e.reopenUrl === undefined || canonicalPageAddress(e.reopenUrl);
       if (!urlOk || !reopenOk || (e.url === undefined && e.reopenUrl === undefined)) return false;
     }
     for (const [key, limit] of [['title', MAP_LIMITS.eventTitle], ['pageTitle', MAP_LIMITS.eventTitle], ['titleOverride', MAP_LIMITS.eventTitle], ['description', MAP_LIMITS.eventDescription], ['query', MAP_LIMITS.eventQuery], ['exactKind', MAP_LIMITS.eventExactKind]]) {
@@ -281,7 +322,7 @@ export function validSavedMap(next) {
   }
   for (const e of next.events) {
     for (const key of ['linkParentId', 'sameTabParentId']) {
-      if (e[key] !== undefined && (!isMapId(e[key]) || !eventIds.has(e[key]))) return false;
+      if (e[key] !== undefined && (!isMapId(e[key]) || !eventIds.has(e[key]) || e[key] === e.id)) return false;
     }
   }
   for (const g of next.groups) {
@@ -533,8 +574,11 @@ export function handleMessage(message, state, now = Date.now()) {
     }
     case 'day:get':
       return { ok: true, value: map };
-    case 'day:delete':
+    case 'day:delete': {
+      const current = map?.revision ?? null;
+      if ((message.expected ?? null) !== current) return { ok: false, error: 'Map changed in another tab.' };
       return { ok: true, value: null, effects: { map: null } };
+    }
     default:
       return { ok: false, error: 'Unknown request.' };
   }

@@ -9,6 +9,7 @@ import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
   normalizeHost, forgetResearch, excluded, isGoogleSearchHost, withheldRule,
 } from '../apps/extension/projects-capture.mjs';
+import { escapeHTML, openPage } from '../apps/shared/extension-ui.mjs';
 import { readFileSync } from 'node:fs';
 
 let failed = 0;
@@ -25,6 +26,7 @@ const projectsHtmlText = readFileSync(new URL('../apps/web/projects.html', impor
 const popupScriptText = readFileSync(new URL('../apps/extension/popup.js', import.meta.url), 'utf8');
 const projectsScriptText = readFileSync(new URL('../apps/web/projects.mjs', import.meta.url), 'utf8');
 const popupHtmlText = readFileSync(new URL('../apps/extension/popup.html', import.meta.url), 'utf8');
+const sharedUiText = readFileSync(new URL('../apps/shared/extension-ui.mjs', import.meta.url), 'utf8');
 check('onboarding actions wait for settings load', /<button id="start"[^>]*disabled/.test(welcomeHtmlText) && /<button id="sample"[^>]*disabled/.test(welcomeHtmlText) && /id="retry"/.test(welcomeHtmlText) && welcomeScriptText.includes('settingsReady'));
 check('onboarding copy describes permission cleanup truthfully', !/gives the permission back straight away/i.test(welcomeHtmlText) && /tries to remove/i.test(welcomeHtmlText));
 check('privacy copy separates captures from saved maps', projectsHtmlText.includes('Saved maps and backups stay unchanged') && projectsHtmlText.includes('AI assistants') && projectsHtmlText.includes('historyAccess'));
@@ -41,11 +43,37 @@ check('badge calculation is guarded against malformed maps', /async function bad
 check('projects page includes capture warning, clear control, and history cleanup', projectsHtmlText.includes('id="captureWarning"') && projectsHtmlText.includes('id="clearCaptureError"') && projectsHtmlText.includes('removeHistoryAccess'));
 check('popup exposes a dismiss control for capture errors', popupHtmlText.includes('id="noticeText"') && popupHtmlText.includes('id="clearError"'));
 check('popup keeps dismissal for failed capture toggles', popupScriptText.includes('persistentWarning = !!status.captureError') && popupScriptText.includes("showError(message, persistentWarning || /could not save/i.test(message))"));
-check('popup and projects guard stale loads and replace stale tab hashes', popupScriptText.includes('renderSeq') && projectsScriptText.includes('loadSeq') && popupScriptText.includes('if (existing.url !== target) patch.url = target') && projectsScriptText.includes('if (existing.url !== target) patch.url = target'));
+check('popup and projects guard stale loads and share tab-hash navigation', popupScriptText.includes('renderSeq') && projectsScriptText.includes('loadSeq') && popupScriptText.includes("from '../shared/extension-ui.mjs'") && projectsScriptText.includes("from '../shared/extension-ui.mjs'") && sharedUiText.includes('if (existing.url !== target) patch.url = target') && sharedUiText.includes('api.windows.update(existing.windowId, { focused: true })'));
+check('projects errors use assertive alerts and invalid host feedback', /id="notice"[^>]*role="alert"[^>]*aria-live="assertive"/.test(projectsHtmlText) && projectsScriptText.includes("el.setAttribute('role', error ? 'alert' : 'status')") && projectsScriptText.includes("el.setAttribute('aria-live', error ? 'assertive' : 'polite')") && projectsScriptText.includes("input.setAttribute('aria-invalid', 'true')") && projectsScriptText.includes('input.focus()') && projectsScriptText.includes("if (!host) return invalidHost('Enter a site name such as example.com.')"));
 check('projects copy names search terms, sections, and variants', projectsHtmlText.includes('search terms, sections, and variants') && projectsScriptText.includes('search terms, sections, and variants'));
 check('onboarding search terms checkbox is unchecked by default', /id="rich"/.test(welcomeHtmlText) && !/<input[^>]*id="rich"[^>]*checked/.test(welcomeHtmlText));
 check('onboarding mirrors stored rich setting', welcomeScriptText.includes("$('#rich').checked = settings.richCapture"));
 check('worker has no raw late-title fallback', !/slice\(0,\s*180\)/.test(backgroundText) && !/String\(title\)\.trim\(\)/.test(backgroundText));
+{
+  let tabUpdate = null, otherUpdate = null, focusWindow = null;
+  const target = 'chrome-extension://fake/index.html#captured';
+  const sameWindowApi = {
+    runtime: { id: 'fake', getURL: path => 'chrome-extension://fake/' + path },
+    tabs: {
+      query: async query => query.currentWindow ? [{ id: 5, url: 'chrome-extension://fake/index.html', windowId: 2 }] : [],
+      update: async (id, patch) => { tabUpdate = { id, patch }; },
+    },
+    windows: { update: async () => { throw Error('same-window tab should not refocus another window'); } },
+  };
+  const sameResult = await openPage('index.html#captured', sameWindowApi);
+  check('shared openPage reuses same-window tab and updates the hash', sameResult?.id === 5 && tabUpdate?.id === 5 && tabUpdate.patch.active === true && tabUpdate.patch.url === target);
+  const otherWindowApi = {
+    runtime: { id: 'fake', getURL: path => 'chrome-extension://fake/' + path },
+    tabs: {
+      query: async query => query.currentWindow ? [] : [{ id: 6, url: 'chrome-extension://fake/index.html', windowId: 9 }],
+      update: async (id, patch) => { otherUpdate = { id, patch }; },
+    },
+    windows: { update: async (id, patch) => { focusWindow = { id, patch }; } },
+  };
+  const otherResult = await openPage('index.html', otherWindowApi);
+  check('shared openPage focuses another window and activates its tab', otherResult?.id === 6 && otherUpdate?.patch.active === true && focusWindow?.id === 9 && focusWindow.patch.focused === true);
+  check('shared escapeHTML escapes markup', escapeHTML('<a x="&">') === '&lt;a x=&quot;&amp;&quot;&gt;');
+}
 
 // Existing privacy rules still hold.
 check('private login blocked', sanitizeProjectUrl('https://example.com/account/login') === null);
@@ -76,6 +104,10 @@ for (const url of [
   'https://one.google.com/about/plans', 'https://keep.google.com/', 'https://tasks.google.com/embed/list',
   'https://meet.google.com/abc-defg-hij', 'https://messages.google.com/web/conversations',
   'https://wallet.google.com/', 'https://security.google.com/settings/security',
+  'https://classroom.google.com/c/abc123', 'https://hangouts.google.com/webchat/start',
+  'https://script.google.com/home/projects/123', 'https://console.firebase.google.com/project/demo/overview',
+  'https://timeline.google.com/maps/timeline', 'https://groups.google.com/g/team-notes',
+  'https://sites.google.com/view/team',
 ]) {
   check('google private service blocked in basic mode ' + url, sanitizeProjectUrl(url) === null);
   check('google private service blocked in rich mode ' + url, researchAddress(url) === null && withheldRule(url) === 'account');
@@ -83,6 +115,34 @@ for (const url of [
 check('google root stays safely redacted', sanitizeProjectUrl('https://www.google.com/')?.reopenUrl === null);
 check('public google search still kept in rich mode', researchAddress('https://www.google.com/search?q=sqlite+locks')?.reopenUrl === 'https://www.google.com/search?q=sqlite+locks');
 check('public google support docs still allowed', sanitizeProjectUrl('https://support.google.com/docs/answer/123')?.reopenUrl === 'https://support.google.com/docs/answer/123');
+for (const url of [
+  'https://developer.mozilla.org/en-US/docs/Web/HTTP/Authentication',
+  'https://docs.djangoproject.com/en/5.0/topics/auth/',
+  'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github',
+  'https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps',
+  'https://docs.example.org/reference/profiles/guide', 'https://docs.example.org/reference/accounts/guide',
+  'https://docs.example.org/reference/auth/guide', 'https://docs.example.org/reference/authentication/guide',
+  'https://docs.example.org/guide/oauth.html', 'https://docs.python.org/3/library/authentication.html',
+]) {
+  check('public docs auth topic allowed basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+  check('public docs auth topic allowed rich ' + url, researchAddress(url)?.reopenUrl === url);
+}
+for (const url of [
+  'https://docs.example.org/login.html', 'https://docs.example.org/password-reset',
+  'https://docs.example.org/settings/token', 'https://docs.example.org/guide/password',
+]) {
+  check('credential docs path stays blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
+for (const url of [
+  'https://example.com/u/jane-doe-software-engineer-portfolio',
+  'https://example.com/members/john-doe-product-designer-portfolio',
+  'https://www.linkedin.com/in/jane-doe', 'https://www.linkedin.com/messaging/',
+  'https://www.linkedin.com/messaging/thread/123',
+]) {
+  check('profile or messaging route blocked basic ' + url, sanitizeProjectUrl(url) === null);
+  check('profile or messaging route blocked rich ' + url, researchAddress(url) === null);
+}
+check('public how-to profile-style article still allowed', sanitizeProjectUrl('https://example.com/u/how-to-vote')?.reopenUrl === 'https://example.com/u/how-to-vote');
 
 // AI assistant pages are private in both basic and rich capture.
 for (const url of [
@@ -359,6 +419,31 @@ check('snapshot tolerates null stored events', malformedEvents.ok && malformedEv
 const malformedStatus = handleMessage({ type: 'projects:status' }, { events: [null], settings: base, map: { groups: [], steps: {} } }, Date.now());
 check('status tolerates malformed map and events', malformedStatus.ok && malformedStatus.value.count === 0 && Array.isArray(malformedStatus.value.map?.pending));
 
+// Stored basic events are revalidated after privacy rules tighten.
+const legacyBlockedEvents = [
+  { id: 'legacy-pay', time: 700000, url: 'https://pay.google.com/gp/w/home', reopenUrl: 'https://pay.google.com/gp/w/home', pageTitle: 'Google Pay' },
+  { id: 'legacy-encoded', time: 700000, url: 'https://sqlite.org/%zz', reopenUrl: 'https://sqlite.org/%zz', pageTitle: 'Bad address' },
+  { id: 'legacy-safe', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'WAL' },
+];
+for (const richCapture of [false, true]) {
+  const settings = { ...base, richCapture };
+  const prunedLegacy = pruneEvents(legacyBlockedEvents, settings, 700000);
+  check('legacy blocked events pruned rich=' + richCapture, prunedLegacy.length === 1 && prunedLegacy[0].id === 'legacy-safe');
+  const snapLegacy = snapshotEvents(legacyBlockedEvents, settings, 700000);
+  check('legacy blocked events hidden from snapshot rich=' + richCapture, snapLegacy.length === 1 && snapLegacy[0].id === 'legacy-safe');
+  const statusLegacy = handleMessage({ type: 'projects:status' }, { events: legacyBlockedEvents, settings, map: null }, 700000);
+  check('legacy blocked events excluded from status rich=' + richCapture, statusLegacy.ok && statusLegacy.value.count === 1);
+}
+
+// Unsorted legacy arrays keep the newest visits when the 2,000 cap applies.
+const freshCapped = Array.from({ length: 2000 }, (_, i) => ({ id: 'cap-new-' + i, time: 700000 + i, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'WAL' }));
+const oldestAtEnd = { id: 'cap-oldest-end', time: 700000 - 10 * 86400000, url: 'https://sqlite.org/old.html', reopenUrl: 'https://sqlite.org/old.html', pageTitle: 'Old' };
+const protectedOldest = { id: 'cap-protected-old', time: 700000 - 20 * 86400000, url: 'https://sqlite.org/keep.html', reopenUrl: 'https://sqlite.org/keep.html', pageTitle: 'Keep' };
+const cappedUnsorted = pruneEvents([...freshCapped, oldestAtEnd, protectedOldest], { ...base, days: 90 }, 700002, new Set(['cap-protected-old']));
+check('unsorted stored events keep newest visits at the cap', cappedUnsorted.length === 2001 && cappedUnsorted.some(e => e.id === 'cap-new-0') && cappedUnsorted.some(e => e.id === 'cap-new-1999') && cappedUnsorted.some(e => e.id === 'cap-protected-old') && !cappedUnsorted.some(e => e.id === 'cap-oldest-end'));
+const directCapped = retain([...freshCapped, oldestAtEnd, protectedOldest], 700002, 90, new Set(['cap-protected-old']));
+check('direct retain sorts unsorted events at the cap', directCapped.length === 2001 && directCapped.some(e => e.id === 'cap-new-0') && directCapped.some(e => e.id === 'cap-new-1999') && directCapped.some(e => e.id === 'cap-protected-old') && !directCapped.some(e => e.id === 'cap-oldest-end'));
+
 // Message contract used by day.mjs.
 const state = { events, settings: { ...base, richCapture: true }, map: null };
 const status = handleMessage({ type: 'projects:status' }, state, 700000);
@@ -392,6 +477,13 @@ const firstSave = handleMessage({ type: 'day:save', map: validSaveMap({ steps: [
 check('first map save accepted', firstSave.ok);
 const stale = handleMessage({ type: 'day:save', map: validSaveMap(), expected: 'wrong' }, { ...state, map: { ...firstSave.value, revision: 'r2' } });
 check('stale map save rejected', stale.ok === false);
+const deleteState = { ...state, map: { ...firstSave.value, revision: 'r2' } };
+const staleDelete = handleMessage({ type: 'day:delete', expected: 'wrong' }, deleteState, 700000);
+check('stale map delete rejected', staleDelete.ok === false && /changed in another tab/i.test(staleDelete.error || ''));
+const currentDelete = handleMessage({ type: 'day:delete', expected: 'r2' }, deleteState, 700000);
+check('current map delete accepted', currentDelete.ok && currentDelete.value === null && currentDelete.effects?.map === null);
+const emptyDelete = handleMessage({ type: 'day:delete', expected: null }, { events: [], settings: base, map: null }, 700000);
+check('empty map delete accepted', emptyDelete.ok && emptyDelete.effects?.map === null);
 const clear = handleMessage({ type: 'projects:clear' }, state);
 check('clear removes events', clear.ok && clear.effects.events.length === 0);
 const setPaused = handleMessage({ type: 'projects:settings:set', settings: { paused: true } }, state);
@@ -533,6 +625,19 @@ const collisionCases = {
   'usable event with leading-space url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: ' https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
   'usable event with uppercase scheme': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'HTTPS://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
   'usable event with newline url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html\n' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with credentials': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://user:pass@sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with username': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://user@sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with malformed percent': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/%zz' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with encoded NUL': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/a%00b' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with encoded slash': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/a%2Fb' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with private host': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://pay.google.com/gp/w/home' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'loose event id': validSaveMap({ events: [{ id: 'loose', time: 700000, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['loose'] }] }),
+  'zero event time': validSaveMap({ events: [{ id: 'v0', time: 0, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'negative event time': validSaveMap({ events: [{ id: 'v0', time: -1, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'max event time': validSaveMap({ events: [{ id: 'v0', time: 8640000000000000, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'fractional event time': validSaveMap({ events: [{ id: 'v0', time: 700000.5, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'self link parent': validSaveMap({ events: [{ ...validSaveMap().events[0], linkParentId: 'v0' }] }),
+  'self same-tab parent': validSaveMap({ events: [{ ...validSaveMap().events[0], sameTabParentId: 'v0' }] }),
   'reserved prototype event id': validSaveMap({ events: [{ id: 'constructor', time: 700000, reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['constructor'] }] }),
   'oversized event page title': validSaveMap({ events: [{ ...validSaveMap().events[0], pageTitle: 't'.repeat(601) }] }),
   'oversized event title': validSaveMap({ events: [{ ...validSaveMap().events[0], title: 't'.repeat(601) }] }),
@@ -620,7 +725,7 @@ try {
   await wait();
   local[KEYS.events] = [{ id: 't0', time: Date.now(), url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'Old title' }];
   session[KEYS.tabs] = { 7: { eventId: 't0', url: 'https://sqlite.org/wal.html', time: Date.now() } };
-  listeners.updated[0](7, { title: 'New safe title' }, { openerTabId: undefined });
+  listeners.updated[0](7, { title: 'New safe title' }, { url: 'https://sqlite.org/wal.html', openerTabId: undefined });
   await wait();
   check('late title write updates the saved title', local[KEYS.events][0].pageTitle === 'New safe title');
   check('late title write clears the old capture error', !session[KEYS.error]);
@@ -637,6 +742,45 @@ try {
   failReads = false;
   const afterReadRecovers = await send({ type: 'projects:error:clear' });
   check('error clear works after storage read recovers', afterReadRecovers.ok && !session[KEYS.error]);
+  local[KEYS.events] = []; local[KEYS.map] = { groups: [], steps: {}, revision: 'r5' }; session[KEYS.tabs] = {};
+  const staleWorkerDelete = await send({ type: 'day:delete', expected: 'old' });
+  check('worker serialized delete rejects stale revision', staleWorkerDelete.ok === false && /changed in another tab/i.test(staleWorkerDelete.error || '') && local[KEYS.map]?.revision === 'r5');
+  const workerDelete = await send({ type: 'day:delete', expected: 'r5' });
+  check('worker serialized delete removes the current map', workerDelete.ok === true && local[KEYS.map] === null);
+  const resolvedUrl = 'https://sqlite.org/resolved.html';
+  listeners.updated[0](21, { url: resolvedUrl, title: 'Just a moment...' }, { url: resolvedUrl });
+  await wait();
+  check('interstitial challenge keeps safe pending tab address', session[KEYS.tabs][21]?.pending === true && session[KEYS.tabs][21]?.url === resolvedUrl && local[KEYS.events].length === 0);
+  listeners.updated[0](21, { title: 'Write-Ahead Logging' }, { url: resolvedUrl });
+  await wait();
+  check('resolved interstitial page is captured', local[KEYS.events].some(e => e.reopenUrl === resolvedUrl && e.pageTitle === 'Write-Ahead Logging'));
+  const isolationUrl = 'https://sqlite.org/isolation.html';
+  listeners.updated[0](22, { url: isolationUrl }, { url: isolationUrl });
+  await wait();
+  check('provisional page saved before challenge title', local[KEYS.events].some(e => e.reopenUrl === isolationUrl));
+  listeners.updated[0](22, { title: 'Just a moment...' }, { url: isolationUrl });
+  await wait();
+  check('late interstitial removes provisional page and keeps pending address', !local[KEYS.events].some(e => e.reopenUrl === isolationUrl) && session[KEYS.tabs][22]?.pending === true && session[KEYS.tabs][22]?.url === isolationUrl);
+  listeners.updated[0](22, { title: 'Isolation In SQLite' }, { url: isolationUrl });
+  await wait();
+  check('page recaptured after late interstitial resolves', local[KEYS.events].some(e => e.reopenUrl === isolationUrl && e.pageTitle === 'Isolation In SQLite') && !session[KEYS.tabs][22]?.pending);
+  const privateChallenge = 'https://pay.google.com/gp/w/home';
+  listeners.updated[0](23, { url: privateChallenge, title: 'Just a moment...' }, { url: privateChallenge });
+  await wait();
+  check('private interstitial keeps no pending secret address', !session[KEYS.tabs][23]?.url && !session[KEYS.tabs][23]?.pending && !local[KEYS.events].some(e => String(e.reopenUrl || e.url).includes('pay.google.com')));
+  const titleA = 'https://sqlite.org/title-a.html', titleB = 'https://sqlite.org/title-b.html';
+  listeners.updated[0](24, { url: titleA }, { url: titleA });
+  await wait();
+  listeners.updated[0](24, { url: titleB }, { url: titleB });
+  await wait();
+  const titleBBefore = local[KEYS.events].find(e => e.reopenUrl === titleB)?.pageTitle;
+  listeners.updated[0](24, { title: 'Title from A page' }, { url: titleA });
+  await wait();
+  const titleBAfterStale = local[KEYS.events].find(e => e.reopenUrl === titleB)?.pageTitle;
+  check('stale title from previous url does not overwrite new page', !!titleBBefore && titleBAfterStale === titleBBefore);
+  listeners.updated[0](24, { title: 'Title B Page' }, { url: titleB });
+  await wait();
+  check('matching tab url title still updates page', local[KEYS.events].find(e => e.reopenUrl === titleB)?.pageTitle === 'Title B Page');
 } catch (error) {
   check('fake Chrome worker harness runs', false, error?.message || String(error));
 }
