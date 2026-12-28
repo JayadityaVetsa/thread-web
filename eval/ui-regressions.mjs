@@ -191,6 +191,44 @@ check('normalized legacy maps pass saved-map validation', () => {
   assert.equal(validSavedMap(map), true);
 });
 
+check('normalizeStoredMap aligns failed flags and link scores with save and restore', () => {
+  const now = 1767225600000;
+  for (const failed of ['false', 'true', 1, 0, null, {}, []]) {
+    const map = normalizeStoredMap({
+      events: [
+        { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+        { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', failed },
+      ],
+      groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+    });
+    assert.equal('failed' in map.events[1], false, 'non-true failed flag is removed for ' + JSON.stringify(failed));
+    assert.equal(validSavedMap(map), true);
+  }
+  const failedMap = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: now + 1, reopenUrl: null, failed: true },
+    ],
+    groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+  });
+  assert.equal(failedMap.events[1].failed, true);
+  assert.equal(validSavedMap(failedMap), true);
+  const scores = [
+    [1, 1], [-1000000, -1000000], [1000000, 1000000],
+    [1000000.5, undefined], [-2000000, undefined], [NaN, undefined], [Infinity, undefined], ['0.5', undefined], [null, undefined],
+  ];
+  for (const [score, expected] of scores) {
+    const map = normalizeStoredMap({
+      events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+      groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+      links: [{ a: 'g0', b: 'v0', score }],
+    });
+    assert.equal(map.links[0].score, expected, 'normalized score for ' + String(score));
+    assert.equal(validSavedMap(map), true, 'normalized score validates for ' + String(score));
+    assert.equal(roundTripMap(map).links[0].score, expected, 'normalized score restores for ' + String(score));
+  }
+});
+
 check('normalizeStoredMap sanitizes nested metadata and link reasons', () => {
   const now = 1767225600000;
   const raw = {
@@ -316,6 +354,7 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
       goal: 'Old goal A', status: 'answered', statusText: 'Finished look', question: 'Which battery?',
       found: [{ text: 'Found A', sourceId: 'p1' }],
       connections: [{ text: 'Link to B', other: 'g2' }, { text: 'Kept link', other: 'g3' }],
+      options: ['Battery A', 'Shared option', 'x'.repeat(400)],
     },
     nextQuestion: { text: 'Next A', ids: ['g2', 'p1'] },
     options: [{ id: 'o1', title: 'Option A', sourceIds: ['p1'] }],
@@ -328,6 +367,7 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
       goal: 'Old goal B', statusText: 'Later status', question: 'Which switch?',
       found: [{ text: 'Found B', sourceId: 'p3' }],
       connections: [{ text: 'Link back to A', other: 'g1' }],
+      options: ['Battery B', 'Shared option', ''],
     },
     nextQuestion: { text: 'Next B', ids: ['p3'] },
     options: [{ id: 'o2', title: 'Option B', sourceIds: ['p3'] }, { id: 'o1', title: 'Option A2', sourceIds: ['p2'] }],
@@ -353,11 +393,17 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
   assert.match(merged.recap.question, /Which switch\?/);
   assert.deepEqual(merged.recap.found.map(f => [f.text, f.sourceId]), [['Found A', 'p1'], ['Found B', 'p3']]);
   assert.deepEqual(merged.recap.connections.map(c => c.text), ['Kept link'], 'self connections are removed');
+  assert.deepEqual(merged.recap.options, ['Battery A', 'Shared option', 'x'.repeat(MAP_LIMITS.optionTitle), 'Battery B'], 'legacy recap options merge, dedupe and clamp');
   assert.match(merged.nextQuestion.text, /Next A/);
   assert.match(merged.nextQuestion.text, /Next B/);
   assert.deepEqual(merged.nextQuestion.ids, ['p1', 'p3'], 'merged questions keep only event references');
   assert.deepEqual(merged.options.map(o => o.id), ['o1', 'o2']);
   assert.deepEqual(merged.options[0].sourceIds, ['p1', 'p2']);
+  const capMerge = mergeThemeRecords(
+    { id: 'a', title: 'A', ids: ['v0'], recap: { options: Array.from({ length: 40 }, (_, i) => 'A' + i) } },
+    { id: 'b', title: 'B', ids: ['v1'], recap: { options: Array.from({ length: 40 }, (_, i) => 'B' + i) } },
+  );
+  assert.equal(capMerge.recap.options.length, MAP_LIMITS.options, 'merged recap options respect the option limit');
 
   const heavyLeft = { id: 'h1', title: 'Heavy A', ids: ['v0'],
     facts: Array.from({ length: 40 }, (_, i) => ({ text: 'Fact A' + i, ids: ['v0'] })),
@@ -537,6 +583,8 @@ check('research options, facts, connections, search, rename, and previews are wi
   }
   const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
   assert.ok(script.includes('<h3>Options compared</h3>'));
+  assert.ok(script.includes("const legacyOptions=Array.isArray(recap?.options)?recap.options.filter(o=>typeof o==='string'):[];"));
+  assert.ok(script.includes("...extraOptions.map(title=>'<div class=\"optionRow\"><strong>'+esc(title)+'</strong></div>')"));
   assert.ok(script.includes('<h3>Key facts</h3>'));
   assert.ok(script.includes('>SOURCES</div>'));
   assert.ok(script.includes('researchHTML+optionsHTML+recapHTML'));
@@ -555,13 +603,28 @@ check('malformed library and home entries get a safe unavailable state', () => {
   const good = {
     events: [{ id: 'v0', time: 1000, reopenUrl: 'https://example.org/a' }],
     groups: [{ id: 'g0', ids: ['v0'] }],
-    steps: [{ target: 'g0', body: 'Next', done: false }, null, { done: true }],
+    steps: [{ target: 'g0', body: 'Next', done: false }, { target: 'g0', body: 'Finished', done: true }],
   };
   assert.deepEqual(storedMapInfo(good), { readable: true, title: 'Reading list', visits: 1, firstTime: 1000, pendingSteps: 1 });
+  const overlap = {
+    events: [
+      { id: 'v0', time: 1, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: 2, reopenUrl: 'https://example.org/b' },
+    ],
+    groups: [{ id: 'g0', title: 'First', ids: ['v0'] }, { id: 'g1', title: 'Second', ids: ['v0', 'v1'] }],
+  };
+  assert.equal(storedMapInfo(overlap).readable, true, 'repairable overlap maps remain readable');
+  assert.equal(storedMapInfo(overlap).visits, 2);
   for (const bad of [null, [], { events: 'bad', groups: [{ id: 'g0', ids: ['v0'] }] },
     { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0' }] },
     { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: [] }] },
-    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }] }]) {
+    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }, { id: 'v0', time: 2, reopenUrl: 'https://example.org/b' }], groups: [{ id: 'g0', ids: ['v0'] }] },
+    { events: [{ id: 'bad id!', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['bad id!'] }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['missing'] }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'v0', ids: ['v0'] }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['v0'] }], notes: [{ id: 'v0', title: 'Collision' }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['v0'] }], steps: [{ target: 'g0', body: 'Next', done: 'yes' }] }]) {
     const info = storedMapInfo(bad);
     assert.equal(info.readable, false);
     assert.equal(info.title, 'Unavailable map');

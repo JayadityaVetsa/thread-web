@@ -692,7 +692,12 @@ function details(id,move=true){
  const facts=Array.isArray(g?.facts)?g.facts.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
  const sources=Array.isArray(g?.sources)?g.sources:[];
  const options=Array.isArray(g?.options)?g.options.filter(o=>isRecordValue(o)&&typeof o.title==='string'):[];
- const optionsHTML=options.length?'<section class="options"><h3>Options compared</h3>'+options.map(o=>'<div class="optionRow"><strong>'+esc(o.title)+'</strong>'+citations(o.sourceIds??o.ids??[])+'</div>').join('')+'</section>':'';
+ const legacyOptions=Array.isArray(recap?.options)?recap.options.filter(o=>typeof o==='string'):[];
+ const optionTitles=new Set(options.map(o=>o.title.trim().toLowerCase()));
+ const extraOptions=[];
+ for(const title of legacyOptions){const clean=title.trim(),key=clean.toLowerCase();if(!clean||optionTitles.has(key))continue;optionTitles.add(key);extraOptions.push(clean)}
+ const optionRows=[...options.map(o=>'<div class="optionRow"><strong>'+esc(o.title)+'</strong>'+citations(o.sourceIds??o.ids??[])+'</div>'),...extraOptions.map(title=>'<div class="optionRow"><strong>'+esc(title)+'</strong></div>')];
+ const optionsHTML=optionRows.length?'<section class="options"><h3>Options compared</h3>'+optionRows.join('')+'</section>':'';
  const researchHTML=(g?.goal?'<p>'+esc(g.goal)+'</p>':'')+
    (g&&sources.length?'<section class="sources"><div class="eyebrow">SOURCES</div>'+citations(sources)+'</section>':'')+
    (g&&facts.length?'<section class="facts"><h3>Key facts</h3>'+facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join('')+'</section>':'');

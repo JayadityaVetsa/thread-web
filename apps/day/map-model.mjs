@@ -30,26 +30,21 @@ export function searchTitle(entry, labelFn) {
   return '';
 }
 
-// Safe summary for stored library entries. Malformed records must not break
-// the map picker; they get a clear unavailable state instead.
+// Safe summary for stored library entries. A record is readable only when
+// the same normalization used by opening it succeeds and it has a usable page.
+// Malformed records get a clear unavailable state instead.
 export function storedMapInfo(map) {
-  const rawEvents = isRecord(map) && Array.isArray(map.events) ? map.events : [];
-  const rawGroups = isRecord(map) && Array.isArray(map.groups) ? map.groups : [];
-  const validEvent = event => isRecord(event) && typeof event.id === 'string' && !!event.id && Number.isFinite(Number(event.time));
-  const validGroup = group => isRecord(group) && typeof group.id === 'string' && !!group.id && Array.isArray(group.ids) && group.ids.length > 0 && group.ids.every(id => typeof id === 'string');
-  const events = rawEvents.filter(validEvent);
-  const groups = rawGroups.filter(validGroup);
-  const steps = isRecord(map) && Array.isArray(map.steps)
-    ? map.steps.filter(s => isRecord(s) && !s.done) : [];
-  const readable = isRecord(map) && rawEvents.length > 0 && rawEvents.every(validEvent) &&
-    events.some(e => e.failed !== true && !!e.reopenUrl) &&
-    rawGroups.length > 0 && rawGroups.every(validGroup);
+  const unavailable = { readable: false, title: 'Unavailable map', visits: 0, firstTime: null, pendingSteps: 0 };
+  let normalized;
+  try { normalized = normalizeStoredMap(map); } catch { return unavailable; }
+  const events = normalized.events;
+  if (!events.some(e => e.failed !== true && !!e.reopenUrl)) return unavailable;
   return {
-    readable,
-    title: readable ? (mapDisplayName(map) || 'Saved map') : 'Unavailable map',
+    readable: true,
+    title: mapDisplayName(map) || 'Saved map',
     visits: events.length,
-    firstTime: events.length ? Number(events[0].time) : null,
-    pendingSteps: steps.length,
+    firstTime: Number(events[0].time),
+    pendingSteps: normalized.steps.filter(s => !s.done).length,
   };
 }
 
@@ -100,7 +95,9 @@ export function normalizeStoredMap(raw) {
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
     eventIds.add(event.id);
     if (event.failed === true) failedIds.add(event.id);
-    return { ...event, time };
+    const clean = { ...event, time };
+    if (clean.failed !== true) delete clean.failed;
+    return clean;
   });
 
   const seenGroups = new Set(), rawGroupIds = new Set(), groupIds = new Set(), claimed = new Set();
@@ -352,7 +349,7 @@ export function normalizeStoredMap(raw) {
     const clean = { ...link, a, b };
     if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => eventIds.has(id)).slice(0, MAP_LIMITS.linkIds);
     clean.reason = typeof link.reason === 'string' ? link.reason.slice(0, MAP_LIMITS.linkReason) : '';
-    if (typeof link.score !== 'number' || !Number.isFinite(link.score)) delete clean.score;
+    if (typeof link.score !== 'number' || !Number.isFinite(link.score) || Math.abs(link.score) > 1000000) delete clean.score;
     return [clean];
   });
 
@@ -705,6 +702,10 @@ export function mergeThemeRecords(left, right, { titleOverride = '', goal = '', 
     if (found.length) recap.found = found;
     const connections = mergeConnections(recaps.map(r => r.connections), mapId, left.id);
     if (connections.length) recap.connections = connections;
+    const legacyOptions = unique(recaps.flatMap(r => Array.isArray(r.options) ? r.options : [])
+      .filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean)
+      .map(x => x.slice(0, MAP_LIMITS.optionTitle))).slice(0, MAP_LIMITS.options);
+    if (legacyOptions.length) recap.options = legacyOptions;
     if (Object.keys(recap).length) result.recap = recap;
     else delete result.recap;
   } else {
