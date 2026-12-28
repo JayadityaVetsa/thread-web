@@ -30,17 +30,49 @@ export function privateAddressPath(path){
     article=segments.some(s=>articleSlug(s,grammar.test(s)||segments.some(x=>/^health[-_][a-z]/i.test(x))?3:/[a-z]\d{8,}$/i.test(s)?4:5))&&!segments.some(s=>personal.test(s));
   return segments.some(s=>privatePath.test(s)&&!articleSlug(s)&&!(article&&section.test(s)));
 }
+// Normalize one user-supplied site to a bare host name. Accept URLs, paths
+// and a leading www. so that one rule covers the whole site. Return '' when
+// the input is not a public domain name.
+export function normalizeHost(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().toLowerCase();
+  if (!text) return '';
+  let host = '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(text)) {
+    try {
+      const u = new URL(text);
+      if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return '';
+      host = u.hostname;
+    } catch { return ''; }
+  } else {
+    if (text.includes('@')) return '';
+    const first = text.split(/[/?#]/)[0];
+    host = first.replace(/:\d+$/, '');
+  }
+  host = host.replace(/^\*\./, '').replace(/\.$/, '').replace(/^www\./, '');
+  const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+  if (!host || host.length > 253 || !new RegExp('^(?:' + label + '\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$').test(host)) return '';
+  return host;
+}
 export function exclusions(input) {
   if (!Array.isArray(input)) return [];
-  return [...new Set(input.slice(0, 100).flatMap(x => {
-    if (typeof x !== 'string') return [];
-    const host = x.trim().toLowerCase().replace(/^\*\./,'').replace(/\.$/,'');
-    return /^[a-z0-9][a-z0-9.-]{0,252}$/.test(host) && !host.includes('..') ? [host] : [];
-  }))];
+  const out = [];
+  const seen = new Set();
+  for (const value of input) {
+    const host = normalizeHost(value);
+    if (!host || seen.has(host)) continue;
+    seen.add(host);
+    out.push(host);
+    if (out.length >= 100) break;
+  }
+  return out;
 }
 export function excluded(url, hosts) {
-  const name = new URL(url).hostname;
-  return hosts.some(host => name === host || name.endsWith('.'+host));
+  const name = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  return (Array.isArray(hosts) ? hosts : []).some(raw => {
+    const host = normalizeHost(raw) || String(raw ?? '').trim().toLowerCase();
+    return host && (name === host || name.endsWith('.'+host));
+  });
 }
 function stripTracking(u){
   for(const key of [...u.searchParams.keys()]){
@@ -118,7 +150,7 @@ export function reviewableAddress(raw,hosts=[]){
 }
 // Rich capture is a separate opt-in. Never generalize Google query access to
 // other hosts, nested redirects, or arbitrary parameters on a results page.
-const google=/^(?:www\.)?google\.(?:com|ca|de|fr|es|it|nl|in|com\.au|co\.(?:uk|in|jp|nz))$/;
+const google=/^(?:www\.)?google\.(?:com|net|org|cat|gal|[a-z]{2}|(?:com|co)\.[a-z]{2})$/i;
 export function cleanText(value,limit=180){
   const text=String(value??'').replace(/\s+/g,' ').trim();
   if(!text||/https?:\/\/|@|(?:\d[\s-]?){10,}|[a-z\d_-]{32,}|\b(?:otp|password|api key|access token|verification code|recovery phrase|social security)\b/i.test(text))return '';
@@ -150,9 +182,15 @@ export function researchAddress(raw,hosts=[]){
   return {...safe,reopenUrl:u.href,exactKind:u.hash?'Section':u.search?'Variant':'Clean link',rich:true,basic:base};
 }
 export function forgetResearch(event){
-  if(!event.rich)return event;
-  const {rich,basic,query,pageTitle,description,headings,activeMs,switches,...rest}=event;
-  return {...rest,...basic,...(event.failed?{reopenUrl:null}:{})};
+  if(!event||typeof event!=='object')return event;
+  let search=!!event.query;
+  if(!search){try{const u=new URL(event.reopenUrl||event.url||'');search=/(^|\.)google\.[a-z.]+$/i.test(u.hostname)&&u.pathname==='/search'&&u.searchParams.has('q')}catch{}}
+  if(search)return null;
+  if(!event.rich&&event.exactKind!=='Section'&&event.exactKind!=='Variant'&&!event.basic)return event;
+  const base=sanitizeProjectUrl(event.url||event.reopenUrl,[]);
+  if(!base?.reopenUrl)return null;
+  const {rich,basic,query,pageTitle,description,headings,activeMs,switches,exactKind,...rest}=event;
+  return {...rest,...base,pageTitle:cleanText(pageTitle??'',180)||base.title,...(event.failed?{reopenUrl:null}:{})};
 }
 // Visits someone named, noted, moved or decided on stay until they delete
 // them. Only untouched visits follow the retention period and the size limit.

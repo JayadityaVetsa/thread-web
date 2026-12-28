@@ -1,15 +1,29 @@
 #!/usr/bin/env node
 // Extension capture state checks. Runs in Node with no browser.
 import {
-  normalizeSettings, captureVisit, addVisit, updateTitle, filterExcluded,
-  snapshotEvents, handleMessage, addExcludedHost, removeExcludedHost, KEYS,
+  normalizeSettings, captureVisit, addVisit, addVisitResult, mapKeptIds, redactRichEvents,
+  updateTitle, filterExcluded, snapshotEvents, pruneEvents, handleMessage, addExcludedHost,
+  removeExcludedHost, KEYS, DEFAULT_SETTINGS,
 } from '../apps/extension/store.mjs';
-import { sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS } from '../apps/extension/projects-capture.mjs';
+import {
+  sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
+  normalizeHost, forgetResearch, excluded,
+} from '../apps/extension/projects-capture.mjs';
+import { readFileSync } from 'node:fs';
 
 let failed = 0;
 function check(name, condition, detail = '') {
   if (!condition) { failed++; console.error('FAIL', name, detail); }
 }
+
+// Static privacy defaults: search terms are opt-in and the worker never writes
+// an uncleaned late title.
+const welcomeHtmlText = readFileSync(new URL('../apps/extension/welcome.html', import.meta.url), 'utf8');
+const welcomeScriptText = readFileSync(new URL('../apps/extension/welcome.js', import.meta.url), 'utf8');
+const backgroundText = readFileSync(new URL('../apps/extension/background.js', import.meta.url), 'utf8');
+check('onboarding search terms checkbox is unchecked by default', /id="rich"/.test(welcomeHtmlText) && !/<input[^>]*id="rich"[^>]*checked/.test(welcomeHtmlText));
+check('onboarding mirrors stored rich setting', welcomeScriptText.includes("$('#rich').checked = settings.richCapture"));
+check('worker has no raw late-title fallback', !/slice\(0,\s*180\)/.test(backgroundText) && !/String\(title\)\.trim\(\)/.test(backgroundText));
 
 // Existing privacy rules still hold.
 check('private login blocked', sanitizeProjectUrl('https://example.com/account/login') === null);
@@ -20,12 +34,23 @@ check('google query withheld in basic mode', sanitizeProjectUrl('https://www.goo
 const rich = researchAddress('https://www.google.com/search?q=sqlite+locks');
 check('google query kept in rich mode', rich.query === 'sqlite locks' && rich.reopenUrl?.includes('q=sqlite+locks'));
 
+// Rich Google capture works for country domains and never for look-alike hosts.
+for (const host of ['www.google.com.br', 'google.de', 'google.co.jp', 'www.google.com.au', 'google.fr']) {
+  const info = researchAddress(`https://${host}/search?q=sqlite+locks`);
+  check('rich google domain ' + host, info.query === 'sqlite locks' && info.reopenUrl === `https://${host}/search?q=sqlite+locks`);
+}
+const lookalike = researchAddress('https://google.evil.example/search?q=sqlite+locks');
+check('google lookalike gets no query', !lookalike.query && lookalike.reopenUrl === null && lookalike.redactionReason);
+
 // Capture respects pause, protocol, exclusions and privacy.
 const base = normalizeSettings({});
+check('rich capture default off', DEFAULT_SETTINGS.richCapture === false && base.richCapture === false);
 check('paused skips capture', captureVisit({ url: 'https://sqlite.org/wal.html', title: 'WAL' }, { ...base, paused: true }).skip === 'paused');
 check('http skipped', captureVisit({ url: 'http://sqlite.org/wal.html', title: 'WAL' }, base).skip === 'protocol');
 check('private skipped', captureVisit({ url: 'https://mail.google.com/mail/u/0', title: 'Inbox' }, { ...base, richCapture: true }).event === undefined);
 check('excluded host skipped', captureVisit({ url: 'https://docs.python.org/3/library/', title: 'Python docs' }, { ...base, excludedHosts: ['python.org'] }).skip === 'filtered');
+check('legacy www exclusion blocks apex', captureVisit({ url: 'https://example.com/docs/page', title: 'Docs page' }, { ...base, excludedHosts: ['www.example.com'] }).skip === 'filtered');
+check('apex exclusion blocks www', captureVisit({ url: 'https://www.example.com/docs/page', title: 'Docs page' }, { ...base, excludedHosts: ['example.com'] }).skip === 'filtered');
 const basic = captureVisit({ url: 'https://www.google.com/search?q=sqlite+locks', title: 'sqlite locks' }, base);
 check('basic google search redacted', !basic.event && basic.skip === 'redacted');
 const search = captureVisit({ url: 'https://www.google.com/search?q=sqlite+locks', title: 'sqlite locks' }, { ...base, richCapture: true }, { time: 1000, tabId: 1 });
@@ -50,6 +75,15 @@ const renamed = updateTitle([slugEvent], slugEvent.id, 'Write-Ahead Logging — 
 check('slug title replaced by tab title', renamed[0].pageTitle === 'Write-Ahead Logging — SQLite');
 const removed = updateTitle([slugEvent], slugEvent.id, 'Attention Required! | Cloudflare');
 check('late interstitial removal', removed.length === 0);
+const unsafeTitle = updateTitle([slugEvent], slugEvent.id, 'Contact user@example.com — verification code 1234567890123456');
+check('unsafe late title rejected', unsafeTitle[0].pageTitle === 'wal');
+const passwordTitle = updateTitle([slugEvent], slugEvent.id, 'https://example.org/reset password reset');
+check('url-like late title rejected', passwordTitle[0].pageTitle === 'wal');
+
+// Folded duplicate must report the stored event id, not the dropped id.
+const firstAdd = addVisitResult([], page.event, base, 2000);
+const duplicateAdd = addVisitResult(firstAdd.events, { ...page.event, id: 'dup-second', time: 22000 }, base, 22000);
+check('folded duplicate returns stored id', duplicateAdd.folded && duplicateAdd.eventId === page.event.id && duplicateAdd.events.length === 1);
 
 const old = Date.now() - 40 * 86400000;
 const oldEvent = { ...page.event, id: 'old', time: old };
@@ -60,8 +94,59 @@ check('retention prunes old visits', kept.length === 1 && kept[0].id === 'new');
 const excludedState = filterExcluded([page.event, { ...page.event, id: 'x', reopenUrl: 'https://neon.com/docs', url: 'https://neon.com/docs' }], { ...base, excludedHosts: ['neon.com'] });
 check('exclusion filters saved visits', excludedState.length === 1 && excludedState[0].id === page.event.id);
 const hosts = addExcludedHost(base, 'https://www.Example.com/foo');
-check('host normalization', hosts.excludedHosts[0] === 'www.example.com');
-check('host removal', removeExcludedHost(hosts, 'www.example.com').excludedHosts.length === 0);
+check('host normalization strips www and path', hosts.excludedHosts.length === 1 && hosts.excludedHosts[0] === 'example.com');
+check('path entry normalized', addExcludedHost(base, 'example.org/docs/page?x=1').excludedHosts[0] === 'example.org');
+check('www subdomain entry normalized', addExcludedHost(base, 'https://mail.example.org/inbox').excludedHosts[0] === 'mail.example.org');
+check('invalid single label rejected', addExcludedHost(base, 'com').excludedHosts.length === 0);
+check('email is not a host entry', normalizeHost('user@example.com') === '');
+check('bad scheme rejected', normalizeHost('ftp://example.com') === '');
+check('host removal', removeExcludedHost(hosts, 'https://www.example.com/x').excludedHosts.length === 0);
+check('excluded() normalizes saved hosts', excluded('https://example.com/x', ['www.example.com']) && excluded('https://www.example.com/x', ['example.com']));
+
+// Turning off rich capture removes stored search terms and rich details.
+const richVariant = captureVisit({ url: 'https://sqlite.org/wal.html?variant=12', title: 'WAL variant' }, { ...base, richCapture: true }, { time: 4000 });
+check('rich variant stored while enabled', richVariant.event?.exactKind === 'Variant' && richVariant.event?.reopenUrl === 'https://sqlite.org/wal.html?variant=12');
+const richEvents = [search.event, richVariant.event, page.event].filter(Boolean);
+const richOffState = { events: richEvents, settings: { ...base, richCapture: true }, map: null };
+const switchedOff = handleMessage({ type: 'projects:settings:set', settings: { richCapture: false } }, richOffState, 700000);
+const offEvents = switchedOff.effects?.events ?? [];
+check('rich off removes stored searches', switchedOff.ok && offEvents.length === 2 && !offEvents.some(e => e.id === search.event.id) && offEvents.some(e => e.id === page.event.id));
+check('rich off removes queries and variants', offEvents.every(e => !e.query && !e.rich && !e.reopenUrl.includes('q=') && !e.reopenUrl.includes('variant=') && e.reopenUrl === 'https://sqlite.org/wal.html'));
+const snapOff = snapshotEvents(richEvents, { ...base, richCapture: false }, 700000);
+check('snapshot hides rich data when off', snapOff.length === 2 && snapOff.every(e => !e.query && e.reopenUrl === 'https://sqlite.org/wal.html'));
+const prunedOff = pruneEvents(richEvents, { ...base, richCapture: false }, 700000);
+check('prune removes rich data when off', prunedOff.every(e => !e.query && !e.reopenUrl.includes('q=')));
+check('redactRichEvents is pure and safe', redactRichEvents(richEvents).length === 2 && redactRichEvents(null).length === 0);
+check('forgetResearch drops search and strips variant', forgetResearch(search.event) === null && forgetResearch(richVariant.event)?.reopenUrl === 'https://sqlite.org/wal.html');
+
+// Kept pages survive retention and appear in status/snapshot while the user's map names them.
+const oldNamed = { ...page.event, id: 'cap-named', captureId: 'cap-named', titleOverride: 'My page', time: old, reopenUrl: 'https://sqlite.org/named.html', url: 'https://sqlite.org/named.html' };
+const oldGroup = { ...page.event, id: 'cap-group', captureId: 'cap-group', time: old, reopenUrl: 'https://sqlite.org/group.html', url: 'https://sqlite.org/group.html' };
+const oldPlain = { ...page.event, id: 'cap-plain', captureId: 'cap-plain', time: old, reopenUrl: 'https://sqlite.org/plain.html', url: 'https://sqlite.org/plain.html' };
+const savedMap = {
+  events: [
+    { id: 'v0', captureId: 'cap-named', titleOverride: 'Renamed' },
+    { id: 'v1', captureId: 'cap-group' },
+    { id: 'v2', captureId: 'cap-plain' },
+  ],
+  groups: [{ id: 'g0', title: 'Trip', ids: ['v1'], goal: 'Plan a trip' }],
+  steps: [],
+};
+const mapKeep = mapKeptIds(savedMap);
+check('map kept ids include named and goal pages', mapKeep.has('cap-named') && mapKeep.has('cap-group') && !mapKeep.has('cap-plain'));
+const stepKeep = mapKeptIds({ events: [{ id: 'v0', captureId: 'cap-step' }], steps: [{ target: 'v0', body: 'Read it' }] });
+check('step target page is kept', stepKeep.has('cap-step'));
+const noteKeep = mapKeptIds({ events: [{ id: 'v0', captureId: 'cap-noted' }], notes: [{ id: 'n1', title: 'Remember this' }], links: [{ a: 'v0', b: 'n1', user: true }] });
+check('page linked to a note is kept', noteKeep.has('cap-noted'));
+const keptOld = pruneEvents([oldNamed, oldGroup, oldPlain], { ...base, days: 14 }, Date.now(), mapKeep);
+check('kept old visits survive retention', keptOld.length === 2 && keptOld.some(e => e.id === 'cap-named') && keptOld.some(e => e.id === 'cap-group'));
+const independentOld = pruneEvents([oldNamed, oldGroup, oldPlain], { ...base, days: 14 }, Date.now());
+check('untouched old visits still expire', independentOld.length === 0);
+const freshEvent = { ...page.event, id: 'cap-fresh', captureId: 'cap-fresh', time: Date.now(), reopenUrl: 'https://sqlite.org/fresh.html', url: 'https://sqlite.org/fresh.html' };
+const addedKept = addVisitResult([oldNamed, oldPlain], freshEvent, { ...base, days: 14 }, Date.now(), new Set(['cap-named']));
+check('addVisit keeps protected old visits', addedKept.eventId === 'cap-fresh' && addedKept.events.some(e => e.id === 'cap-named') && addedKept.events.some(e => e.id === 'cap-fresh') && !addedKept.events.some(e => e.id === 'cap-plain'));
+const keptStatus = handleMessage({ type: 'projects:status' }, { events: [oldNamed, oldGroup, oldPlain], settings: { ...base, days: 14 }, map: savedMap });
+check('status includes kept old pages', keptStatus.ok && keptStatus.value.count === 2);
 
 // Message contract used by day.mjs.
 const state = { events, settings: { ...base, richCapture: true }, map: null };
@@ -83,6 +168,28 @@ check('revision stored', ok2.ok && ok2.value.revision === 'r1' && save2.ok);
 const stale2 = handleMessage({ type: 'day:save', map: { events: [], groups: [], revision: 'r2' }, expected: null }, { ...state, map: ok2.value });
 check('second save needs current revision', stale2.ok === false);
 check('retention days', DEFAULT_DAYS === 90 && retain([], Date.now(), 90).length === 0);
+
+// Settings and host entries report what was rejected instead of dropping it silently.
+const hostSet = handleMessage({
+  type: 'projects:settings:set',
+  settings: { excludedHosts: ['https://mail.example.com/inbox', 'bad host', 'com', 'example.org/path', 'www.example.com'] },
+}, { events: [], settings: base }, 700000);
+check('settings set normalizes valid hosts', hostSet.ok && JSON.stringify(hostSet.value.excludedHosts) === JSON.stringify(['mail.example.com', 'example.org', 'example.com']), JSON.stringify(hostSet.value?.excludedHosts));
+check('settings set reports rejected hosts', hostSet.rejectedHosts?.length === 2 && hostSet.rejectedHosts.includes('bad host') && hostSet.rejectedHosts.includes('com'));
+const manyHosts = Array.from({ length: 102 }, (_, i) => 'h' + (i + 1) + '.example.com');
+const cappedSet = handleMessage({ type: 'projects:settings:set', settings: { excludedHosts: manyHosts } }, { events: [], settings: base }, 700000);
+check('settings set caps excluded hosts', cappedSet.ok && cappedSet.value.excludedHosts.length === 100 && cappedSet.overLimitHosts.length === 2);
+const fullSettings = { ...base, excludedHosts: manyHosts.slice(0, 100) };
+const overCap = handleMessage({ type: 'projects:exclude', host: 'extra.example.com' }, { events: [], settings: fullSettings });
+check('exclude over cap returns clear error', overCap.ok === false && /100/.test(overCap.error || ''));
+const excludeBad = handleMessage({ type: 'projects:exclude', host: 'com' }, { events: [], settings: base });
+check('exclude invalid host rejected', excludeBad.ok === false && /example\.com/.test(excludeBad.error || ''));
+const excludeUrl = handleMessage({ type: 'projects:exclude', host: 'https://www.Example.com/foo' }, { events: [], settings: base });
+check('exclude URL normalized', excludeUrl.ok && excludeUrl.host === 'example.com' && excludeUrl.value.excludedHosts[0] === 'example.com');
+const excludeAgain = handleMessage({ type: 'projects:exclude', host: 'https://www.Example.com/other' }, { events: [], settings: { ...base, excludedHosts: ['example.com'] } });
+check('exclude already excluded host is idempotent', excludeAgain.ok && excludeAgain.alreadyExcluded === true && excludeAgain.host === 'example.com' && excludeAgain.value.excludedHosts.length === 1);
+const unexcluded = handleMessage({ type: 'projects:unexclude', host: 'https://www.Example.com/foo' }, { events: [], settings: { ...base, excludedHosts: ['example.com'] } });
+check('unexclude normalizes URL input', unexcluded.ok && unexcluded.value.excludedHosts.length === 0);
 
 if (failed) { console.error('extension checks failed:', failed); process.exit(1); }
 console.log('extension checks passed');

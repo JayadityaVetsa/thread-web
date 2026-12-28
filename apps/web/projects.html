@@ -10,13 +10,14 @@
 </head><body>
 <header>
   <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 14C6 2 27 2 27 12S9 24 9 15C9 7 31 11 31 21S8 36 6 23" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>Thread</div>
-  <nav class="row"><button id="back" class="ghost">Back to map</button></nav>
+  <nav class="row"><button id="back" class="ghost" type="button">Back to map</button></nav>
 </header>
 <main>
   <div class="eyebrow">Projects and privacy</div>
   <h1>What Thread knows, and what it never keeps.</h1>
   <p class="lead">Everything on this page stays in this browser. Thread has no account, no server and no analytics.</p>
-  <div id="notice" class="empty" hidden></div>
+  <div id="notice" class="empty" role="status" aria-live="polite" hidden></div>
+  <button id="retryLoad" class="ghost" type="button" hidden>Try again</button>
 
   <section class="stats" aria-label="Saved activity">
     <div class="card stat"><div class="eyebrow">Saved visits</div><strong id="visitCount">0</strong><small id="visitRange">Nothing saved yet</small></div>
@@ -30,15 +31,15 @@
       <p id="mapEmpty" class="muted" hidden>Open Thread and choose Use saved visits to turn your saved pages into themes. Your map will appear here.</p>
       <div id="mapGroups" class="groups"></div>
       <div class="row actions">
-        <button id="openMap" class="primary">Open map</button>
-        <button id="mapVisits" class="ghost">Map saved visits</button>
+        <button id="openMap" class="primary" type="button">Open map</button>
+        <button id="mapVisits" class="ghost" type="button">Map saved visits</button>
       </div>
     </section>
 
     <section class="card">
       <h2>Privacy controls</h2>
       <label class="switch"><input type="checkbox" id="paused"><span>Capture new visits<small>Turn off to pause saving any new pages.</small></span></label>
-      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording so searches connect to pages. Off saves only clean addresses.</small></span></label>
+      <label class="switch"><input type="checkbox" id="rich"><span>Include search terms<small>Keeps clean Google search wording so searches connect to pages. Turning this off removes stored search terms and keeps only clean addresses.</small></span></label>
       <label class="field">Keep visits for
         <select id="days">
           <option value="1">1 day</option>
@@ -56,7 +57,7 @@
   <div class="columns">
     <section class="card">
       <h2>Excluded sites</h2>
-      <p class="muted">Thread never saves pages from these sites. Adding a site also removes its saved visits.</p>
+      <p class="muted">Thread never saves pages from these sites. A full address or path is reduced to its site name; example.com also covers www.example.com. Adding a site removes its saved visits.</p>
       <form id="addHostForm" class="row">
         <input id="addHost" type="text" class="grow" spellcheck="false" autocomplete="off" placeholder="example.com" aria-label="Site to exclude">
         <button class="ghost" type="submit">Exclude site</button>
@@ -72,16 +73,16 @@
 
   <section class="card danger">
     <div><h2>Delete saved visits</h2><p class="muted">Removes every saved visit and capture trail from this browser. Your saved map, notes and next steps stay until you erase them in Thread.</p></div>
-    <button id="clear" class="dangerBtn">Delete saved visits</button>
+    <button id="clear" class="dangerBtn" type="button">Delete saved visits</button>
   </section>
-  <p id="toast" class="toast" role="status"></p>
+  <p id="toast" class="toast" role="status" aria-live="polite"></p>
 </main>
 <dialog id="confirm" aria-labelledby="confirmTitle">
   <h2 id="confirmTitle">Delete all saved visits?</h2>
   <p>This removes the pages Thread captured in this browser. It cannot be undone.</p>
   <div class="row">
-    <button id="cancelClear" class="ghost">Cancel</button>
-    <button id="confirmClear" class="primary">Delete visits</button>
+    <button id="cancelClear" class="ghost" type="button">Cancel</button>
+    <button id="confirmClear" class="primary" type="button">Delete visits</button>
   </div>
 </dialog>
 <script type="module" src="projects.mjs"></script>

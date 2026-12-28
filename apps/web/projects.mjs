@@ -2,6 +2,8 @@
 const $ = s => document.querySelector(s);
 const api = globalThis.chrome?.runtime?.id ? chrome : null;
 let state = { status: null, events: [] };
+let pendingExclude = '';
+let pendingTimer;
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = time => time ? new Date(time).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
@@ -17,12 +19,24 @@ function toast(text, error = false) {
   el.textContent = text;
   el.classList.toggle('error', error);
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.textContent = ''; }, 4000);
+  toast.timer = setTimeout(() => { el.textContent = ''; }, error ? 6000 : 4000);
 }
 
-function openPage(path) {
-  if (api) return api.tabs.create({ url: api.runtime.getURL(path) });
-  location.href = path;
+async function openPage(path) {
+  if (!api) { location.href = path; return; }
+  const target = api.runtime.getURL(path);
+  try {
+    const tabs = await api.tabs.query({});
+    const base = target.split('#')[0];
+    const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
+    if (existing?.id != null) {
+      const patch = { active: true };
+      if (path.includes('#') && existing.url !== target) patch.url = target;
+      await api.tabs.update(existing.id, patch);
+      return;
+    }
+  } catch {}
+  return api.tabs.create({ url: target });
 }
 
 function hostOf(url) {
@@ -31,11 +45,12 @@ function hostOf(url) {
 
 function renderHosts(settings) {
   $('#hostList').innerHTML = settings.excludedHosts.length
-    ? settings.excludedHosts.map(h => '<span class="chip">' + esc(h) + '<button data-remove="' + esc(h) + '" aria-label="Stop excluding ' + esc(h) + '">×</button></span>').join('')
+    ? settings.excludedHosts.map(h => '<span class="chip">' + esc(h) + '<button type="button" data-remove="' + esc(h) + '" aria-label="Stop excluding ' + esc(h) + '">×</button></span>').join('')
     : '<p class="muted">No extra sites excluded. Private pages are still skipped automatically.</p>';
 }
 
 function renderSites(events) {
+  pendingExclude = '';
   const byHost = new Map();
   for (const e of events) {
     const host = hostOf(e.reopenUrl || e.url || '');
@@ -47,7 +62,7 @@ function renderSites(events) {
   }
   const rows = [...byHost].sort((a, b) => b[1].count - a[1].count || b[1].last - a[1].last);
   $('#siteList').innerHTML = rows.length
-    ? rows.map(([host, info]) => '<div class="site"><b>' + esc(host) + '</b><small>' + info.count + (info.count === 1 ? ' visit' : ' visits') + '</small><span class="grow"></span><button data-exclude="' + esc(host) + '">Exclude</button></div>').join('')
+    ? rows.map(([host, info]) => '<div class="site"><b>' + esc(host) + '</b><small>' + info.count + (info.count === 1 ? ' visit' : ' visits') + '</small><span class="grow"></span><button type="button" data-exclude="' + esc(host) + '">Exclude</button></div>').join('')
     : '<div class="empty">No saved visits from any site yet.</div>';
 }
 
@@ -75,18 +90,28 @@ function render() {
   renderSites(state.events);
 }
 
+function showLoadError(message) {
+  $('#notice').hidden = false;
+  $('#notice').textContent = message;
+  $('#retryLoad').hidden = false;
+  document.querySelectorAll('section.card,section.stats').forEach(el => el.hidden = true);
+  $('.danger').hidden = true;
+}
+
 async function load() {
   const [statusResponse, snapshot] = await Promise.all([
     send({ type: 'projects:status' }),
     send({ type: 'projects:snapshot' }),
   ]);
   if (!statusResponse?.ok) {
-    $('#notice').hidden = false;
-    $('#notice').textContent = statusResponse?.error || 'Open this page from the Thread extension.';
-    document.querySelectorAll('section.card,section.stats').forEach(el => el.hidden = true);
-    $('.danger').hidden = true;
+    showLoadError(statusResponse?.error || 'Open this page from the Thread extension.');
     return;
   }
+  $('#notice').hidden = true;
+  $('#notice').textContent = '';
+  $('#retryLoad').hidden = true;
+  document.querySelectorAll('section.card,section.stats').forEach(el => el.hidden = false);
+  $('.danger').hidden = false;
   state.status = statusResponse.value;
   state.events = snapshot?.ok ? snapshot.value.events : [];
   render();
@@ -94,14 +119,26 @@ async function load() {
 
 async function updateSettings(settings, message) {
   const response = await send({ type: 'projects:settings:set', settings });
-  if (!response?.ok) return toast(response?.error || 'Could not save settings.', true);
+  if (!response?.ok) {
+    toast(response?.error || 'Could not save settings. Your previous choice is still active.', true);
+    await load();
+    return;
+  }
   toast(message);
   await load();
 }
 
 $('#paused').addEventListener('change', event => updateSettings({ paused: !event.target.checked }, event.target.checked ? 'Capture resumed' : 'Capture paused'));
-$('#rich').addEventListener('change', event => updateSettings({ richCapture: event.target.checked }, event.target.checked ? 'Search terms will be kept' : 'Only clean addresses will be saved'));
+$('#rich').addEventListener('change', event => updateSettings(
+  { richCapture: event.target.checked },
+  event.target.checked ? 'Search terms will be kept for new visits' : 'Stored search terms removed. Only clean addresses are saved.'
+));
 $('#days').addEventListener('change', event => updateSettings({ days: Number(event.target.value) }, 'Retention updated'));
+
+$('#retryLoad').addEventListener('click', () => {
+  $('#retryLoad').hidden = true;
+  load();
+});
 
 $('#addHostForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -109,8 +146,11 @@ $('#addHostForm').addEventListener('submit', async event => {
   if (!host) return;
   const response = await send({ type: 'projects:exclude', host });
   if (!response?.ok) return toast(response?.error || 'Enter a site name such as example.com.', true);
+  const accepted = response.host || host;
   $('#addHost').value = '';
-  toast(host + ' excluded. Its saved visits were removed.');
+  toast(response.alreadyExcluded
+    ? accepted + ' was already excluded.'
+    : accepted + ' excluded. Its saved visits were removed.');
   await load();
 });
 
@@ -124,8 +164,21 @@ $('#hostList').addEventListener('click', async event => {
 });
 
 $('#siteList').addEventListener('click', async event => {
-  const host = event.target.closest('[data-exclude]')?.dataset.exclude;
-  if (!host) return;
+  const button = event.target.closest('[data-exclude]');
+  if (!button) return;
+  const host = button.dataset.exclude;
+  if (pendingExclude !== host) {
+    const previous = pendingExclude && event.currentTarget.querySelector('[data-exclude="' + CSS.escape(pendingExclude) + '"]');
+    if (previous) { previous.textContent = 'Exclude'; previous.classList.remove('confirm'); }
+    pendingExclude = host;
+    button.textContent = 'Confirm exclude';
+    button.classList.add('confirm');
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => { if (pendingExclude === host) renderSites(state.events); }, 4500);
+    return;
+  }
+  clearTimeout(pendingTimer);
+  pendingExclude = '';
   const response = await send({ type: 'projects:exclude', host });
   if (!response?.ok) return toast(response?.error || 'Could not exclude that site.', true);
   toast(host + ' excluded. Its saved visits were removed.');

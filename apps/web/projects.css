@@ -35,5 +35,8 @@ h1{font-size:clamp(28px,4vw,40px);letter-spacing:-.04em;margin:10px 0 8px;max-wi
 dialog{border:1px solid var(--line);border-radius:16px;padding:22px;max-width:420px;box-shadow:var(--shadow)}
 dialog::backdrop{background:#12214d3d}
 dialog .row{justify-content:flex-end;margin-top:16px}
-body>main>.toast{margin-top:14px}
+body>main>.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;max-width:min(520px,calc(100% - 28px));background:white;border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:10px 14px;min-height:0}
+body>main>.toast:empty{display:none}
+.site button.confirm{color:#9b2727;background:#fff3f3;border:1px solid #efcaca}
+#retryLoad{margin-top:10px}
 @media(max-width:760px){.columns,.stats{grid-template-columns:1fr}.danger{flex-direction:column;align-items:flex-start}main{padding:22px 14px 60px}}

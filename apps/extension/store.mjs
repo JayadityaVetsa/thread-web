@@ -2,7 +2,7 @@
 // Everything here is local: no network, no page content, only safe address
 // metadata and the tab title the browser already shows.
 import {
-  sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText,
+  sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText, normalizeHost,
   retain, withheldRule, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
 } from './projects-capture.mjs';
 
@@ -32,17 +32,18 @@ export function normalizeSettings(raw = {}) {
   };
 }
 
-// Add one user-supplied host name. Invalid input is ignored.
+// Add one user-supplied site. URLs, paths and a leading www. are normalized
+// to one canonical host so example.com covers every subdomain.
 export function addExcludedHost(settings, host) {
-  const clean = exclusions([String(host ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0]]);
-  if (!clean.length) return normalizeSettings(settings);
   const current = normalizeSettings(settings);
-  return { ...current, excludedHosts: exclusions([...current.excludedHosts, ...clean]) };
+  const clean = normalizeHost(host);
+  if (!clean || current.excludedHosts.includes(clean)) return current;
+  return { ...current, excludedHosts: [...current.excludedHosts, clean].slice(0, 100) };
 }
 
 export function removeExcludedHost(settings, host) {
   const current = normalizeSettings(settings);
-  const name = String(host ?? '').toLowerCase();
+  const name = normalizeHost(host) || String(host ?? '').trim().toLowerCase();
   return { ...current, excludedHosts: current.excludedHosts.filter(h => h !== name) };
 }
 
@@ -85,18 +86,56 @@ export function captureVisit(row, settings, opts = {}) {
   return { event };
 }
 
-// Append a visit, fold instant duplicates, and apply the retention window.
-export function addVisit(events, event, settings, now = event.time) {
+// Rich capture can hold search terms or extra address details. Turning rich
+// capture off must remove them from stored history, not only from new visits.
+// A search with no query has no safe page to reopen, so it is dropped.
+function isSearchEvent(event) {
+  if (event?.query) return true;
+  try {
+    const u = new URL(event?.reopenUrl || event?.url || '');
+    return /^(?:www\.)?google\.(?:com|net|org|cat|gal|[a-z]{2}|(?:com|co)\.[a-z]{2})$/i.test(u.hostname) && u.pathname === '/search' && [...u.searchParams.keys()].some(k => k === 'q');
+  } catch { return false; }
+}
+
+export function redactRichEvents(events) {
+  if (!Array.isArray(events)) return [];
+  const out = [];
+  for (const event of events) {
+    if (!event || typeof event !== 'object') continue;
+    const search = isSearchEvent(event);
+    const wasRich = search || event.rich === true || !!event.basic || event.exactKind === 'Section' || event.exactKind === 'Variant';
+    if (!wasRich) { out.push(event); continue; }
+    if (search) continue;
+    const base = sanitizeProjectUrl(event.url || event.reopenUrl, []);
+    if (!base?.reopenUrl) continue;
+    const { rich, basic, query, pageTitle, description, headings, activeMs, switches, exactKind, ...rest } = event;
+    const safeTitle = cleanText(pageTitle ?? '', 180);
+    out.push({ ...rest, ...base, pageTitle: safeTitle || base.title });
+  }
+  return out;
+}
+
+// Append a visit, fold instant duplicates, and apply retention while protecting
+// pages the user named, noted, moved or gave a next step.
+export function addVisitResult(events, event, settings, now = event.time, keep = new Set()) {
   const rules = normalizeSettings(settings);
-  const list = Array.isArray(events) ? events : [];
+  const raw = Array.isArray(events) ? events : [];
+  // Basic mode must not retain rich events left over from an earlier setting.
+  const list = rules.richCapture ? raw : redactRichEvents(raw);
   const recent = [...list].reverse().find(e => e.reopenUrl === event.reopenUrl && !e.query);
-  if (recent && event.time - recent.time < 60000) return list;
+  if (recent && event.time - recent.time < 60000) return { events: list, eventId: recent.id, folded: true };
   const sorted = [...list, event].sort((a, b) => a.time - b.time);
-  return retain(sorted, Math.max(now, event.time), rules.days);
+  const next = retain(sorted, Math.max(now, event.time), rules.days, keep);
+  const stored = next.find(e => e.id === event.id);
+  return { events: next, eventId: stored?.id ?? null, folded: false };
+}
+
+export function addVisit(events, event, settings, now = event.time, keep = new Set()) {
+  return addVisitResult(events, event, settings, now, keep).events;
 }
 
 // A late tab title improves a slug label. If a page turns out to be a browser
-// challenge screen after its title loads, remove it.
+// challenge screen after its title loads, remove it. Unsafe text is rejected.
 export function updateTitle(events, id, rawTitle) {
   const list = Array.isArray(events) ? events : [];
   if (!id) return list;
@@ -106,14 +145,47 @@ export function updateTitle(events, id, rawTitle) {
   return list.map(e => {
     if (e.id !== id) return e;
     if (e.query) return e;
+    if (e.pageTitle === title) return e;
     if (e.pageTitle && e.pageTitle !== e.title && e.pageTitle !== hostOf(e.reopenUrl)) return e;
     return { ...e, pageTitle: title };
   });
 }
 
-export function pruneEvents(events, settings, now = Date.now()) {
+export function pruneEvents(events, settings, now = Date.now(), keep = new Set()) {
   if (!Array.isArray(events)) return [];
-  return retain(events, now, normalizeSettings(settings).days);
+  const rules = normalizeSettings(settings);
+  const safe = rules.richCapture ? events : redactRichEvents(events);
+  return retain(safe, now, rules.days, keep);
+}
+
+// Capture ids that belong to pages the user touched in the saved map.
+export function mapKeptIds(map) {
+  const kept = new Set();
+  if (!map || typeof map !== 'object') return kept;
+  const events = Array.isArray(map.events) ? map.events : [];
+  const groups = Array.isArray(map.groups) ? map.groups : [];
+  const byId = new Map(events.filter(e => e && e.id).map(e => [e.id, e]));
+  const add = id => { const captureId = byId.get(id)?.captureId; if (captureId) kept.add(captureId); };
+  for (const e of events) if (e?.titleOverride) add(e.id);
+  for (const g of groups) {
+    if (g && (g.titleOverride || g.goal || (Array.isArray(g.facts) && g.facts.length))) {
+      for (const id of Array.isArray(g.ids) ? g.ids : []) add(id);
+    }
+  }
+  const addTarget = target => {
+    add(target);
+    for (const g of groups) if (g?.id === target) for (const id of Array.isArray(g.ids) ? g.ids : []) add(id);
+  };
+  for (const step of Array.isArray(map.steps) ? map.steps : []) {
+    if (step?.target) addTarget(step.target);
+  }
+  const noteIds = new Set((Array.isArray(map.notes) ? map.notes : []).map(n => n?.id).filter(Boolean));
+  for (const link of Array.isArray(map.links) ? map.links : []) {
+    if (!link) continue;
+    if (noteIds.has(link.a)) addTarget(link.b);
+    else if (noteIds.has(link.b)) addTarget(link.a);
+  }
+  return kept;
 }
 
 // Remove every saved visit from hosts the user just excluded.
@@ -126,9 +198,9 @@ export function filterExcluded(events, settings) {
   });
 }
 
-export function snapshotEvents(events, settings, now = Date.now()) {
+export function snapshotEvents(events, settings, now = Date.now(), keep = new Set()) {
   const rules = normalizeSettings(settings);
-  return pruneEvents(filterExcluded(events, rules), rules, now)
+  return pruneEvents(filterExcluded(events, rules), rules, now, keep)
     .filter(e => e && e.reopenUrl)
     .map(e => ({ ...e, pageTitle: e.pageTitle || e.title || hostOf(e.reopenUrl) }));
 }
@@ -159,49 +231,76 @@ export function handleMessage(message, state, now = Date.now()) {
   const events = Array.isArray(state.events) ? state.events : [];
   const settings = normalizeSettings(state.settings);
   const map = state.map ?? null;
+  const keep = mapKeptIds(map);
   switch (message?.type) {
     case 'projects:status':
       return {
         ok: true,
         value: {
           ...settings,
-          count: snapshotEvents(events, settings, now).length,
+          count: snapshotEvents(events, settings, now, keep).length,
           map: mapSummary(map),
         },
       };
-    case 'projects:snapshot':
+    case 'projects:snapshot': {
+      const visible = snapshotEvents(events, settings, now, keep);
       return {
         ok: true,
         value: {
-          events: snapshotEvents(events, settings, now),
+          events: visible,
           excludedHosts: settings.excludedHosts,
           settings,
-          count: snapshotEvents(events, settings, now).length,
-        },
-      };
-    case 'projects:settings:get':
-      return { ok: true, value: settings };
-    case 'projects:settings:set': {
-      const next = normalizeSettings({ ...settings, ...(message.settings ?? {}) });
-      const filtered = filterExcluded(events, next);
-      return {
-        ok: true,
-        value: next,
-        effects: {
-          events: pruneEvents(filtered, next, now),
-          removed: events.length - filtered.length,
+          count: visible.length,
         },
       };
     }
-    case 'projects:exclude': {
-      const next = addExcludedHost(settings, message.host);
-      if (!next.excludedHosts.length || next.excludedHosts.length === settings.excludedHosts.length && !next.excludedHosts.includes(String(message.host ?? '').trim().toLowerCase())) {
-        if (!exclusions([message.host]).length) return { ok: false, error: 'Enter a site name such as example.com.' };
+    case 'projects:settings:get':
+      return { ok: true, value: settings };
+    case 'projects:settings:set': {
+      const incoming = message.settings && typeof message.settings === 'object' ? message.settings : {};
+      let hosts;
+      const rejectedHosts = [], overLimitHosts = [];
+      if (Array.isArray(incoming.excludedHosts)) {
+        const seen = new Set();
+        hosts = [];
+        for (const raw of incoming.excludedHosts) {
+          if (raw == null) continue;
+          if (typeof raw !== 'string') { rejectedHosts.push(String(raw)); continue; }
+          if (!raw.trim()) continue;
+          const host = normalizeHost(raw);
+          if (!host) { rejectedHosts.push(raw.trim()); continue; }
+          if (seen.has(host)) continue;
+          seen.add(host);
+          hosts.push(host);
+        }
+        overLimitHosts.push(...hosts.slice(100));
+        hosts = hosts.slice(0, 100);
       }
+      const next = normalizeSettings({ ...settings, ...incoming, ...(hosts !== undefined ? { excludedHosts: hosts } : {}) });
+      const filtered = filterExcluded(events, next);
+      const nextEvents = pruneEvents(filtered, next, now, keep);
+      return {
+        ok: true,
+        value: next,
+        effects: { events: nextEvents, removed: events.length - nextEvents.length },
+        ...(rejectedHosts.length ? { rejectedHosts } : {}),
+        ...(overLimitHosts.length ? { overLimitHosts } : {}),
+      };
+    }
+    case 'projects:exclude': {
+      const host = normalizeHost(message.host);
+      if (!host) return { ok: false, error: 'Enter a site name such as example.com.' };
+      if (settings.excludedHosts.includes(host)) {
+        const filtered = filterExcluded(events, settings);
+        return { ok: true, value: settings, host, alreadyExcluded: true, effects: { events: filtered, removed: events.length - filtered.length } };
+      }
+      if (settings.excludedHosts.length >= 100) return { ok: false, error: 'You can exclude up to 100 sites. Remove one first.' };
+      const next = addExcludedHost(settings, host);
       const filtered = filterExcluded(events, next);
       return {
         ok: true,
         value: next,
+        host,
         effects: { events: filtered, removed: events.length - filtered.length },
       };
     }

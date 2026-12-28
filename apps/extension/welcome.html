@@ -34,14 +34,14 @@
       </select>
       <small>Untouched visits expire after this period. Pages you name, note or move stay until you delete them.</small>
     </label>
-    <label class="switch"><input type="checkbox" id="rich" checked><span>Include search terms<small>Keeps clean Google search wording so searches connect to the pages they led to. Turn off to save only clean page addresses.</small></span></label>
+    <label class="switch"><input type="checkbox" id="rich"><span>Include Google search terms<small>Off by default. When on, clean search wording is kept so searches connect to the pages they led to. When off, only clean page addresses are saved.</small></span></label>
     <label class="field">Sites Thread should never save
       <textarea id="hosts" spellcheck="false" placeholder="mail.example.com&#10;intranet.example.org"></textarea>
-      <small>One site per line. Accounts, email, banking, health and password pages are always skipped, even if you add nothing here.</small>
+      <small>One site per line. A full address or path is accepted and reduced to its site name. Accounts, email, banking, health and password pages are always skipped, even if you add nothing here.</small>
     </label>
     <div class="row actions">
-      <button id="start" class="primary grow">Start using Thread</button>
-      <button id="sample" class="ghost">See a sample map</button>
+      <button id="start" class="primary grow" type="button">Start using Thread</button>
+      <button id="sample" class="ghost" type="button">See a sample map</button>
     </div>
     <p id="message" class="toast" role="status"></p>
   </section>

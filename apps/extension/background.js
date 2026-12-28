@@ -1,14 +1,13 @@
 // Thread background worker. Captures safe visit metadata into local storage,
 // answers requests from the Thread pages, and never sends data over a network.
 import {
-  KEYS, normalizeSettings, captureVisit, addVisit, updateTitle, pruneEvents,
-  filterExcluded, handleMessage, snapshotEvents, mapSummary, hostOf, RETENTION_DAYS,
+  KEYS, normalizeSettings, captureVisit, addVisitResult, mapKeptIds, updateTitle, pruneEvents,
+  filterExcluded, handleMessage, mapSummary,
 } from './store.mjs';
-import { isInterstitial } from './projects-capture.mjs';
 
 const ALARM = 'thread-maintenance';
 let queue = Promise.resolve();
-const serial = task => (queue = queue.then(task).catch(() => {}));
+const serial = task => (queue = queue.then(task).catch(error => console.warn('Thread capture task failed:', error?.message || error)));
 
 async function read() {
   const data = await chrome.storage.local.get([KEYS.events, KEYS.settings, KEYS.map]);
@@ -58,7 +57,7 @@ async function applyEffects(effects) {
 
 async function maintenance() {
   const state = await read();
-  const pruned = pruneEvents(filterExcluded(state.events, state.settings), state.settings, Date.now());
+  const pruned = pruneEvents(filterExcluded(state.events, state.settings), state.settings, Date.now(), mapKeptIds(state.map));
   if (pruned.length !== state.events.length) await write({ events: pruned });
   await badge(state.map);
 }
@@ -76,6 +75,16 @@ async function saveTabState(tabs) {
   try { await chrome.storage.session.set({ [KEYS.tabs]: tabs }); } catch {}
 }
 
+// Keep one empty tombstone per known tab so the next page does not inherit a
+// parent across a paused gap, a private page or an extension restart.
+async function breakTabTrail() {
+  const tabs = await tabState();
+  const next = {};
+  const now = Date.now();
+  for (const key of Object.keys(tabs)) next[key] = { eventId: null, url: null, time: now };
+  await saveTabState(next);
+}
+
 function recentParent(tabs, tabId, now, maxAge = 30 * 60000) {
   const entry = tabs?.[tabId];
   if (!entry?.eventId || !Number.isFinite(entry.time)) return null;
@@ -85,11 +94,20 @@ function recentParent(tabs, tabId, now, maxAge = 30 * 60000) {
 
 async function recordUrl(tabId, url, title, openerTabId) {
   const state = await read();
-  if (state.settings.paused) return;
   const now = Date.now();
   const tabs = await tabState();
-  const linkParentId = openerTabId != null && openerTabId !== tabId ? recentParent(tabs, openerTabId, now) : null;
+  if (state.settings.paused) {
+    // Pausing breaks the trail. Never link a later visit across this gap.
+    tabs[tabId] = { eventId: null, url: null, time: now };
+    await saveTabState(tabs);
+    return;
+  }
+  // The opener link belongs to the tab's first navigation only. Later pages
+  // in the same tab must not attach to whatever the opener tab shows now.
+  const firstNavigation = !tabs[tabId];
   const sameTabParentId = recentParent(tabs, tabId, now);
+  const linkParentId = firstNavigation && openerTabId != null && openerTabId !== tabId
+    ? recentParent(tabs, openerTabId, now) : null;
   const result = captureVisit({ url, title }, state.settings, {
     time: now, tabId, sameTabParentId, linkParentId,
   });
@@ -99,9 +117,9 @@ async function recordUrl(tabId, url, title, openerTabId) {
     await saveTabState(tabs);
     return;
   }
-  const events = addVisit(state.events, result.event, state.settings, now);
-  await write({ events });
-  tabs[tabId] = { eventId: result.event.id, url: result.event.url, time: now };
+  const added = addVisitResult(state.events, result.event, state.settings, now, mapKeptIds(state.map));
+  await write({ events: added.events });
+  tabs[tabId] = { eventId: added.eventId, url: result.event.url, time: now };
   await saveTabState(tabs);
 }
 
@@ -112,28 +130,22 @@ async function recordTitle(tabId, title) {
   const tabs = await tabState();
   const entry = tabs[tabId];
   if (!entry?.eventId || !entry.url) return;
-  let events = updateTitle(state.events, entry.eventId, title);
+  const events = updateTitle(state.events, entry.eventId, title);
   if (events.length !== state.events.length) {
     await write({ events });
     tabs[tabId] = { ...entry, eventId: null };
     await saveTabState(tabs);
     return;
   }
-  // A slug title from the address is replaced once the real page title arrives.
-  const stored = events.find(e => e.id === entry.eventId);
-  if (stored && !stored.query && stored.pageTitle !== title) {
-    const clean = String(title).trim().slice(0, 180);
-    if (clean && !isInterstitial(clean) && (stored.pageTitle === stored.title || stored.pageTitle === hostOf(stored.reopenUrl))) {
-      events = events.map(e => e.id === stored.id ? { ...e, pageTitle: clean } : e);
-      await write({ events });
-    }
-  }
+  // updateTitle cleans the text and rejects unsafe or empty values. Only a
+  // safe change is written; raw tab text is never stored directly.
+  if (events.some((e, i) => e !== state.events[i])) await write({ events });
 }
 
 chrome.runtime.onInstalled.addListener(details => {
   serial(async () => {
     await ensureSettings();
-    await badgesRefresh();
+    await maintenance();
     chrome.alarms.create(ALARM, { periodInMinutes: 360 });
     if (details.reason === 'install') {
       await chrome.tabs.create({ url: chrome.runtime.getURL('apps/extension/welcome.html') });
@@ -198,6 +210,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (message?.type === 'projects:clear') {
           await write({ events: [] });
           try { await chrome.storage.session.set({ [KEYS.tabs]: {} }); } catch {}
+        } else if (message?.type === 'projects:settings:set' && Object.hasOwn(message.settings ?? {}, 'paused')) {
+          await breakTabTrail();
         }
       }
       const { effects, ...clean } = response;

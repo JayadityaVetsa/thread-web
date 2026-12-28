@@ -10,9 +10,21 @@ function show(selector, visible) {
   $(selector).hidden = !visible;
 }
 
-function openPage(path) {
-  if (api) return api.tabs.create({ url: api.runtime.getURL(path) });
-  location.href = path;
+async function openPage(path) {
+  if (!api) { location.href = path; return; }
+  const target = api.runtime.getURL(path);
+  try {
+    const tabs = await api.tabs.query({});
+    const base = target.split('#')[0];
+    const existing = tabs.find(t => t.url && t.url.split('#')[0] === base);
+    if (existing?.id != null) {
+      const patch = { active: true };
+      if (path.includes('#') && existing.url !== target) patch.url = target;
+      await api.tabs.update(existing.id, patch);
+      return;
+    }
+  } catch {}
+  return api.tabs.create({ url: target });
 }
 
 async function send(message) {
@@ -24,24 +36,37 @@ async function send(message) {
   }
 }
 
+function showError(text) {
+  const notice = $('#notice');
+  notice.hidden = false;
+  notice.textContent = text;
+}
+
 async function render() {
+  show('#retry', false);
   const response = await send({ type: 'projects:status' });
   if (!response?.ok) {
     const pill = $('#status');
     pill.classList.add('paused');
     pill.querySelector('span').textContent = 'Unavailable';
-    show('#notice', true);
-    $('#notice').textContent = response?.error || 'Open this page from the Thread extension.';
+    showError(response?.error || 'Open this page from the Thread extension.');
+    show('#retry', true);
     show('#resumeCard', false);
     show('#mapCard', false);
     $('#captureCard').hidden = true;
+    show('#openEmpty', false);
+    show('#setup', false);
     return;
   }
   const status = response.value;
   const statusPill = $('#status');
+  statusPill.classList.remove('paused');
   statusPill.classList.toggle('paused', status.paused);
   statusPill.querySelector('span').textContent = status.paused ? 'Paused' : 'Capturing';
   $('#captureToggle').checked = !status.paused;
+  $('#notice').hidden = true;
+  $('#notice').textContent = '';
+  $('#captureCard').hidden = false;
 
   const steps = status.map?.pending ?? [];
   if (steps.length) {
@@ -70,21 +95,28 @@ async function render() {
       : 'Browse research pages and Thread will keep a private trail here.';
     show('#mapVisits', false);
   }
+  show('#openEmpty', status.onboardingDone && !steps.length && !(status.map && status.map.groups.length) && !status.count);
   show('#setup', !status.onboardingDone);
 }
 
 $('#continue').addEventListener('click', () => openPage('index.html'));
 $('#openMap').addEventListener('click', () => openPage('index.html'));
+$('#openEmpty').addEventListener('click', () => openPage('index.html'));
 $('#mapVisits').addEventListener('click', () => openPage('index.html#captured'));
 $('#privacy').addEventListener('click', () => openPage('apps/web/projects.html'));
 $('#setup').addEventListener('click', () => openPage('apps/extension/welcome.html'));
+$('#retry').addEventListener('click', () => {
+  const pill = $('#status');
+  pill.querySelector('span').textContent = 'Checking…';
+  render();
+});
 $('#captureToggle').addEventListener('change', async event => {
   const paused = !event.target.checked;
   const response = await send({ type: 'projects:settings:set', settings: { paused } });
   if (!response?.ok) {
     event.target.checked = !event.target.checked;
-    $('#notice').hidden = false;
-    $('#notice').textContent = response?.error || 'Could not change capture.';
+    showError(response?.error || 'Could not change capture.');
+    show('#retry', false);
     return;
   }
   await render();

@@ -1,14 +1,30 @@
 // First-run setup. Saves local settings and opens Thread.
+import { normalizeHost } from './projects-capture.mjs';
+
 const $ = s => document.querySelector(s);
 const api = globalThis.chrome?.runtime?.id ? chrome : null;
 
 async function send(message) {
   if (!api) return { ok: false, error: 'Open this page from the Thread extension.' };
-  return api.runtime.sendMessage(message);
+  try {
+    return await api.runtime.sendMessage(message);
+  } catch (error) {
+    return { ok: false, error: error?.message || 'Thread is not available right now.' };
+  }
 }
 
 function hostsFrom(text) {
-  return text.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+  const hosts = [];
+  const rejected = [];
+  const seen = new Set();
+  for (const raw of text.split(/[\n,]/).map(s => s.trim()).filter(Boolean)) {
+    const host = normalizeHost(raw);
+    if (!host) { rejected.push(raw); continue; }
+    if (seen.has(host)) continue;
+    seen.add(host);
+    hosts.push(host);
+  }
+  return { hosts, rejected };
 }
 
 function notice(text, error = false) {
@@ -18,7 +34,16 @@ function notice(text, error = false) {
 }
 
 async function save(extra = {}) {
-  const hosts = hostsFrom($('#hosts').value);
+  const { hosts, rejected } = hostsFrom($('#hosts').value);
+  if (rejected.length) {
+    $('#hosts').setAttribute('aria-invalid', 'true');
+    throw Error('These entries are not valid site names: ' + rejected.slice(0, 3).join(', ') + (rejected.length > 3 ? ' and ' + (rejected.length - 3) + ' more' : '') + '. Use a name like example.com.');
+  }
+  if (hosts.length > 100) {
+    $('#hosts').setAttribute('aria-invalid', 'true');
+    throw Error('You can exclude up to 100 sites. Remove some entries first.');
+  }
+  $('#hosts').removeAttribute('aria-invalid');
   const response = await send({
     type: 'projects:settings:set',
     settings: {
@@ -30,6 +55,8 @@ async function save(extra = {}) {
     },
   });
   if (!response?.ok) throw Error(response?.error || 'Could not save settings.');
+  if (response.rejectedHosts?.length) throw Error('These entries are not valid site names: ' + response.rejectedHosts.slice(0, 3).join(', ') + '.');
+  if (response.overLimitHosts?.length) throw Error('You can exclude up to 100 sites. Remove some entries first.');
   return response.value;
 }
 
@@ -53,14 +80,21 @@ $('#sample').addEventListener('click', async () => {
   }
 });
 
+$('#hosts').addEventListener('input', () => $('#hosts').removeAttribute('aria-invalid'));
+
 (async () => {
-  const response = await send({ type: 'projects:settings:get' });
-  if (!response?.ok) {
-    notice(response?.error || 'Open this page from the Thread extension.', true);
-    return;
+  try {
+    const response = await send({ type: 'projects:settings:get' });
+    if (!response?.ok) {
+      notice(response?.error || 'Open this page from the Thread extension.', true);
+      return;
+    }
+    const settings = response.value;
+    $('#days').value = String(settings.days);
+    // Search terms are opt-in. Never check this box for the user.
+    $('#rich').checked = settings.richCapture;
+    $('#hosts').value = settings.excludedHosts.join('\n');
+  } catch (error) {
+    notice(error?.message || 'Could not load settings. Reload and try again.', true);
   }
-  const settings = response.value;
-  $('#days').value = String(settings.days);
-  $('#rich').checked = settings.richCapture || !settings.onboardingDone;
-  $('#hosts').value = settings.excludedHosts.join('\n');
 })();

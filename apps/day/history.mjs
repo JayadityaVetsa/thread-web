@@ -23,6 +23,13 @@ export async function chromeVisits(api,startTime,endTime){
    await Promise.all(Array.from({length:8},read));
    return rows.sort((a,b)=>a.time-b.time);
  }finally{
-   if(!await api.permissions.remove(access))throw Error('Check Chrome extension settings to remove history access.');
+   // A successful read must not fail because cleanup could not remove access.
+   // The permission is optional and can still be removed in Chrome settings.
+   try{
+     const removed=await api.permissions.remove(access);
+     if(!removed)console.warn('Thread could not remove history permission. Remove it in Chrome extension settings.');
+   }catch(error){
+     console.warn('Thread could not remove history permission.', error);
+   }
  }
 }
