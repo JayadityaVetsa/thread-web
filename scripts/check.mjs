@@ -1,12 +1,21 @@
 #!/usr/bin/env node
-// Syntax check for every shipped module and JSON file.
+// Syntax check for every module and JSON file, plus manifest assets and the
+// bundled local model. No network access and no dependency install needed.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, extname } from 'node:path';
+import { join, extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
-const skip = new Set(['node_modules', '.git', 'models', 'dist']);
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const skip = new Set(['node_modules', '.git', 'models', 'dist', 'audit']);
 const files = [];
+let failed = 0;
+
+function fail(label, file, message) {
+  failed++;
+  console.error(label, file, String(message).slice(0, 400));
+}
+
 function walk(dir) {
   for (const name of readdirSync(dir)) {
     if (skip.has(name)) continue;
@@ -15,15 +24,85 @@ function walk(dir) {
     else files.push(path);
   }
 }
+
+function readPngSize(file) {
+  const head = readFileSync(file).subarray(0, 24);
+  const signature = '89504e470d0a1a0a';
+  if (head.length < 24 || head.toString('hex', 0, 8) !== signature || head.toString('ascii', 12, 16) !== 'IHDR') return null;
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
+
+function checkManifest() {
+  const manifestPath = join(root, 'manifest.json');
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); }
+  catch (error) { fail('MANIFEST', manifestPath, error.message); return 0; }
+  if (manifest.manifest_version !== 3) fail('MANIFEST', manifestPath, 'manifest_version must be 3');
+  if (!manifest.name || !manifest.version) fail('MANIFEST', manifestPath, 'name and version are required');
+  const refs = new Map();
+  const add = (value, label, size) => {
+    if (typeof value !== 'string' || !value) { fail('MANIFEST', manifestPath, `missing ${label}`); return; }
+    if (!refs.has(value)) refs.set(value, new Set());
+    if (size != null) refs.get(value).add(size);
+  };
+  add(manifest.background?.service_worker, 'background.service_worker');
+  add(manifest.action?.default_popup, 'action.default_popup');
+  add(manifest.options_ui?.page, 'options_ui.page');
+  for (const [size, icon] of Object.entries(manifest.action?.default_icon ?? {})) add(icon, 'action.default_icon', size);
+  for (const [size, icon] of Object.entries(manifest.icons ?? {})) add(icon, 'icons', size);
+  for (const [relative, sizes] of refs) {
+    const target = resolve(root, relative);
+    if (target !== root && !target.startsWith(root + sep)) { fail('MANIFEST', relative, 'must stay inside the extension'); continue; }
+    let info;
+    try { info = statSync(target); } catch { fail('MANIFEST', relative, 'referenced file is missing'); continue; }
+    if (!info.isFile() || info.size === 0) { fail('MANIFEST', relative, 'referenced file is empty'); continue; }
+    if (extname(target).toLowerCase() === '.png' && sizes.size) {
+      let png;
+      try { png = readPngSize(target); } catch (error) { fail('MANIFEST', relative, error.message); continue; }
+      if (!png) { fail('MANIFEST', relative, 'not a valid PNG file'); continue; }
+      for (const size of sizes) {
+        const expected = Number(size);
+        if (png.width !== expected || png.height !== expected) {
+          fail('MANIFEST', relative, `declared ${size}px icon is ${png.width}x${png.height}`);
+        }
+      }
+    }
+  }
+  return refs.size;
+}
+
+function checkModel() {
+  const dir = join(root, 'models', 'potion');
+  const path = name => join(dir, name);
+  for (const name of ['vocab.json', 'weights.i8', 'LICENSE']) {
+    try {
+      const info = statSync(path(name));
+      if (!info.isFile() || info.size === 0) fail('MODEL', path(name), 'missing or empty');
+    } catch { fail('MODEL', path(name), 'missing or empty'); }
+  }
+  try {
+    const vocab = JSON.parse(readFileSync(path('vocab.json'), 'utf8'));
+    const count = Object.keys(vocab).length;
+    const bytes = statSync(path('weights.i8')).size;
+    if (!count) fail('MODEL', path('vocab.json'), 'empty vocabulary');
+    if (bytes !== 260 * count) fail('MODEL', path('weights.i8'), `expected ${260 * count} bytes for ${count} tokens, found ${bytes}`);
+  } catch (error) { fail('MODEL', path('vocab.json'), error.message); }
+}
+
 walk(root);
-let failed = 0;
-for (const file of files.filter(f => ['.js', '.mjs'].includes(extname(f)))) {
+const modules = files.filter(f => ['.js', '.mjs'].includes(extname(f)));
+const json = files.filter(f => extname(f) === '.json' && !resolve(f).slice(root.length + 1).split(sep).includes('eval'));
+for (const file of modules) {
   try { execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }); }
-  catch (error) { failed++; console.error('SYNTAX', file, String(error.stderr || error).slice(0, 400)); }
+  catch (error) { fail('SYNTAX', file, error.stderr || error); }
 }
-for (const file of files.filter(f => extname(f) === '.json' && !f.includes('/eval/'))) {
+for (const file of json) {
   try { JSON.parse(readFileSync(file, 'utf8')); }
-  catch (error) { failed++; console.error('JSON', file, error.message); }
+  catch (error) { fail('JSON', file, error.message); }
 }
-console.log(failed ? `check failed: ${failed}` : `check passed: ${files.length} files`);
+const assets = checkManifest();
+checkModel();
+console.log(failed
+  ? `check failed: ${failed}`
+  : `check passed: ${modules.length} modules, ${json.length} JSON files, ${assets} manifest assets, model assets OK`);
 if (failed) process.exit(1);
