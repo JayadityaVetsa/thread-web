@@ -386,7 +386,8 @@ check('workspace source keeps save warning, link cleanup, and all-failed guard',
   assert.match(script, /reviewPlan\(/);
   assert.match(script, /removeItemReferences\(state\.groups,id\)/);
   assert.match(script, /if\(linkFrom&&!\['select','link','from','close'\]\.includes\(op\)\)linkFrom=''/);
-  assert.match(script, /if\(!save\(\)\)\{state=last;clearSaveProblem\(\)/);
+  assert.match(script, /if\(!save\(\)\)\{\s*state=last;\s*if\(stale\)return false;\s*throw Error\(lastSaveError/);
+  assert.equal(script.includes("state=last;clearSaveProblem();throw Error('This map is too large"), false);
   assert.match(script, /destructive\?null:dialog\.querySelector\('\.primary'\)/);
 });
 
@@ -635,7 +636,7 @@ check('research options, facts, connections, search, rename, and previews are wi
   assert.ok(script.includes('researchHTML+optionsHTML+recapHTML'));
   assert.ok(script.includes("const other=isRecordValue(c)&&typeof c.other==='string'&&node(c.other)?c.other:'';"));
   assert.ok(script.includes('researchSearchFields(n).join(\' \')'));
-  assert.ok(script.includes("case 'questionStep':stepEditor(id,'',group(id)?.nextQuestion?.text||group(id)?.recap?.question||'');break;"));
+  assert.ok(script.includes("case 'questionStep':stepEditor(id,'',group(id)?.recap?.question||group(id)?.nextQuestion?.text||'');break;"));
   assert.ok(script.includes("btn('link','Link','link',id)+mini('rename','Edit','edit',id)"));
   assert.equal(script.includes("(e?'':mini('rename','Edit','edit',id))" ), false);
   assert.equal(searchTitle({ id: 'v0', title: 'old', titleOverride: 'New page' }, () => undefined), 'New page');
@@ -738,7 +739,8 @@ check('round 5 layout, map switching, focus, and locate persistence are wired', 
   assert.ok(script.includes('const active=document.activeElement,before=controlKey(active);'));
   assert.ok(script.includes('previous=structuredClone(state);state.expanded=[owner.id];save();'));
   assert.ok(script.includes("const owner=el.closest('article.task')?.querySelector('[data-op=\"locate\"]')?.dataset.id??'';"));
-  assert.ok(script.includes("if(target&&!target.closest('details:not([open])'))target.focus({preventScroll:true});"));
+  assert.ok(script.includes("if(target&&target.closest('details:not([open])'))target=null;"));
+  assert.ok(script.includes("else if(before.where==='#actions')($('#actions [data-op=\"menu\"]')||$('#actions button'))?.focus({preventScroll:true});"));
   assert.ok(script.includes("href=\"'+esc(eventUrl(e))+'\">"));
 });
 
@@ -888,6 +890,125 @@ check('normalized maps stay save-valid for legacy event fields and top-level dat
   assert.equal('updated' in map, false);
   const saved = normalizeStoredMap(JSON.parse(JSON.stringify(map)));
   assert.equal(validSavedMap(saved), true);
+});
+
+check('round 6 normalization enforces URL, time, ID, alias, and expansion contracts', () => {
+  const now = 1767225600000;
+  const one = url => ({
+    events: [{ id: 'v0', time: now, reopenUrl: url }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+  });
+  for (const bad of [
+    'https://user:pass@example.org/a',
+    'https://user@example.org/a',
+    'https://example.org/%zz',
+    'https://example.org/a%00b',
+    'https://example.org/a%2Fb',
+    'https://pay.google.com/gp/w/home',
+    'HTTPS://example.org/a',
+  ]) assert.throws(() => normalizeStoredMap(one(bad)), /invalid visit data/, bad);
+  assert.equal(validSavedMap(one('https://example.org/a')), true);
+  for (const time of [-1, 0, 8640000000000000, 1.5, 'bad', NaN, Infinity]) {
+    assert.throws(() => normalizeStoredMap({
+      events: [{ id: 'v0', time, reopenUrl: 'https://example.org/a' }],
+      groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    }), /invalid visit data/, String(time));
+  }
+  const stringTime = normalizeStoredMap({
+    events: [{ id: 'v0', time: String(now), reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+  });
+  assert.equal(stringTime.events[0].time, now);
+  const looseEvent = { id: 'loose', time: now, reopenUrl: 'https://example.org/a' };
+  const looseMap = { events: [looseEvent], groups: [{ id: 'g0', title: 'A', ids: ['loose'] }] };
+  assert.throws(() => normalizeStoredMap(looseMap), /invalid visit data/);
+  assert.equal(validSavedMap(looseMap), false);
+  assert.throws(() => normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' },
+    ],
+    groups: [{ id: 'g0', title: 'Kept', ids: ['v0'] }, { id: 'g1', title: 'Dropped', ids: ['v0'] }],
+    notes: [{ id: 'g1', title: 'Dropped alias collision' }],
+  }), /repeats an item id/);
+  const expanded = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' },
+    ],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }, { id: 'g1', title: 'B', ids: ['v1'] }],
+    expanded: ['g1', 'g0'],
+  });
+  assert.deepEqual(expanded.expanded, ['g1'], 'stored maps expand at most one branch');
+  const noteMap = normalizeStoredMap({
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }],
+    notes: [{ id: 'n0', title: 'Note' }],
+    positions: { n0: { x: 4, y: 5 } },
+    steps: [{ target: 'n0', body: 'Use note', done: false }],
+  });
+  assert.deepEqual(noteMap.positions, { n0: { x: 4, y: 5 } });
+  assert.deepEqual(noteMap.steps.map(s => s.target), ['n0']);
+});
+
+check('round 6 workspace erase, stale guards, and save failure handling are wired', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('async function deleteExtensionMap(expected){'));
+  assert.ok(script.includes("const response=await chrome.runtime.sendMessage({type:'day:delete',expected});"));
+  assert.equal(script.includes('chrome.storage.local.remove'), false, 'erase uses the serialized message');
+  assert.ok(script.includes("if(/changed in another tab/i.test(response?.error||'')){outdated();return false}"));
+  assert.ok(script.includes('if(!await deleteExtensionMap(revision))return;'));
+  const clearAt = script.indexOf(" case 'clear':{");
+  const deleteAt = script.indexOf('deleteExtensionMap(revision)', clearAt);
+  const nullAt = script.indexOf('state=null', clearAt);
+  assert.ok(clearAt > 0 && deleteAt > clearAt && nullAt > deleteAt, 'erase waits for the guarded delete before clearing state');
+  assert.ok(script.includes('const token=dialogToken,wasOpen=dialog.open;'));
+  assert.ok(script.includes('if(stale||dialogToken!==token||(wasOpen&&!dialog.open))return false;'));
+  assert.ok(script.includes('if(stale||dialogToken!==token||(wasOpen&&!dialog.open))return;'));
+  assert.ok(script.includes('if(err?.canceled||stale)return;'));
+  assert.ok(script.includes("function fail(err,{title='Something went wrong',openFile=false}={}){\n if(stale)return;"));
+  assert.ok(script.includes('function markSaveFailed(message){'));
+  assert.ok(script.includes('try{latest=localStorage.getItem(key)}catch{return true}'));
+  assert.ok(script.includes('try{localStorage.removeItem(key)}catch{}'));
+  assert.ok(script.includes("if(!save()){\n   state=last;\n   if(stale)return false;\n   throw Error(lastSaveError||'This map could not be saved. Select fewer visits or free browser storage.');\n }"));
+  assert.ok(script.includes('const full=error?.name===\'QuotaExceededError\'||/quota/i.test(error?.message||\'\');'));
+  assert.ok(script.includes("window.addEventListener('beforeunload',e=>{\n if(state&&(saveFailed||pendingSaves>0)){e.preventDefault();e.returnValue='';}\n});"));
+});
+
+check('round 6 layout, merge, input, search, focus, and touch guards are wired', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  for (const snippet of [
+    'LAYOUT_LARGE_NODES=320;',
+    'if(nodes.length>LAYOUT_LARGE_NODES){',
+    'function separate(nodes){\n   if(nodes.length>LAYOUT_LARGE_NODES)return;',
+    'const nodes=[],springs=[],gold=2.399963,expandedId=state.expanded[0];',
+    'const mergeTargets=id=>state.groups.filter(g=>g.id!==id&&g.id!==\'loose\');',
+    "g&&g.id!=='loose'&&mergeTargets(id).length?mini('merge','Merge themes','merge',id):''",
+    "case 'merge':{const targets=mergeTargets(id);if(targets.length)modal('Combine with',targets.map",
+    "results.querySelector('.entry button[data-op=\"openMatch\"],.entry button[data-op=\"recall\"],.entry button[data-op=\"close\"]')?.click();",
+    "if(e.key!=='Enter'||e.isComposing)return;",
+    "if(!needle)return [];",
+    "if(!q){$('#matches').innerHTML='<p>Type a title, address, theme or note to find a page.</p>';return}",
+    "const targetNode=$('[data-node=\"'+last+'\"],.item[data-id=\"'+last+'\"]');",
+    "else if(before.where==='#actions')($('#actions [data-op=\"menu\"]')||$('#actions button'))?.focus({preventScroll:true});",
+    "else if(before.where==='#views')($('#views [data-op=\"'+view+'\"]')||$('#views button'))?.focus({preventScroll:true});",
+    "else{const heading=panel.querySelector('h2');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}}",
+    "else ($('.canvas')||$('#views [data-op=\"'+view+'\"]')||main.querySelector('button'))?.focus({preventScroll:true});",
+    "if(id){linkFrom=id;linkOrigin=id;focus='';panel.hidden=true;toast('Choose another item to connect. Esc cancels.')}",
+    "const last=focus||linkOrigin;focus='';linkFrom='';linkOrigin='';panel.hidden=true;",
+    "const origin=linkOrigin;linkFrom='';linkOrigin='';",
+    "function resetPinch(){",
+    "if(touchPointers.size>=2)resetPinch();",
+    "if(touchPointers.size===2){\n     resetPinch();",
+  ]) assert.ok(script.includes(snippet), snippet);
+  assert.ok((script.match(/if\(e\.isComposing\)return;/g) || []).length >= 2, 'IME compose Enter is ignored in map-name and note handlers');
+  assert.ok(script.includes("if(e.key==='Enter'&&e.target.id==='find'&&!e.isComposing)"), 'Find ignores composing Enter');
+  assert.ok(script.includes("if(e.key!=='Enter'||e.isComposing)return;"), 'My maps ignores composing Enter');
+  assert.ok((script.match(/const token=dialogToken,wasOpen=dialog.open;/g) || []).length >= 5, 'all async dialog actions capture a token');
+  assert.ok((script.match(/if\(g\.id!==expandedId\)continue;/g) || []).length === 2, 'layout renders only one expanded branch');
+  const undoAt = script.indexOf(" case 'undo':if(previous){");
+  const undoClearAt = script.indexOf('linkOrigin=\'\';', undoAt);
+  assert.ok(undoAt > 0 && undoClearAt > undoAt, 'undo clears link origin');
 });
 
 if (failed) {

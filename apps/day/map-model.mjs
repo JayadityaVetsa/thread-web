@@ -1,6 +1,7 @@
 // Pure map helpers shared by the workspace and Node regression tests.
 // Keep this module free of DOM and extension globals.
 import { MAP_LIMITS, SAFE_MAP_ID } from '../../packages/core/limits.mjs';
+import { canonicalPageAddress } from '../../packages/core/capture.mjs';
 
 const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const isSafeId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
@@ -8,10 +9,7 @@ const clone = value => typeof structuredClone === 'function' ? structuredClone(v
 const unique = list => [...new Set(list)];
 const cleanText = value => typeof value === 'string' ? value.trim() : '';
 const cleanLimit = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
-const isHttpsUrl = value => {
-  if (typeof value !== 'string' || value.length > MAP_LIMITS.eventUrl || !/^https:\/\//i.test(value)) return false;
-  try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
-};
+const isHttpsUrl = value => canonicalPageAddress(value);
 const isBoundedNumber = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const isCaptureId = value => (typeof value === 'string' && value.length > 0 && value.length <= 100) || (typeof value === 'number' && Number.isFinite(value));
 
@@ -105,14 +103,14 @@ export function normalizeStoredMap(raw) {
   const events = raw.events.map(event => {
     const time = typeof event?.time === 'number' ? event.time :
       typeof event?.time === 'string' && event.time.trim() ? Number(event.time) : NaN;
-    if (!isRecord(event) || !isSafeId(event.id) || !Number.isFinite(time)) {
+    if (!isRecord(event) || !isSafeId(event.id) || event.id === 'loose' || !Number.isInteger(time) || time <= 0 || time >= 8640000000000000) {
       fail('This saved map has invalid visit data.');
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
     eventIds.add(event.id);
     const failed = event.failed === true;
     if (failed) {
-      if (!isHttpsUrl(event.url) || (event.reopenUrl !== undefined && event.reopenUrl !== null)) {
+      if (!canonicalPageAddress(event.url, { failed: true }) || (event.reopenUrl !== undefined && event.reopenUrl !== null)) {
         fail('This saved map has invalid visit data.');
       }
       failedIds.add(event.id);
@@ -195,7 +193,7 @@ export function normalizeStoredMap(raw) {
   const noteIds = new Set(), notes = [];
   for (const note of rawNotes) {
     if (!isRecord(note) || !isSafeId(note.id)) fail('This saved map has invalid notes.');
-    if (eventIds.has(note.id) || groupIds.has(note.id) || noteIds.has(note.id)) fail('This saved map repeats an item id.');
+    if (eventIds.has(note.id) || rawGroupIds.has(note.id) || noteIds.has(note.id)) fail('This saved map repeats an item id.');
     noteIds.add(note.id);
     const clean = {
       ...note,
@@ -231,6 +229,7 @@ export function normalizeStoredMap(raw) {
   // Empty or unknown references return null or undefined for the caller.
   const resolveRef = id => {
     if (typeof id !== 'string') return undefined;
+    if (noteIds.has(id)) return id;
     if (groupAlias.has(id)) return groupAlias.get(id);
     if (rawGroupIds.has(id) && !groupIds.has(id)) return null;
     return known(id) ? id : undefined;
@@ -425,7 +424,7 @@ export function normalizeStoredMap(raw) {
     const ref = resolveRef(id);
     if (ref === undefined) fail('This saved map has invalid expanded themes.');
     return ref ? [ref] : [];
-  }));
+  })).slice(0, 1);
 
   const rawSteps = raw.steps === undefined ? [] : raw.steps;
   if (!Array.isArray(rawSteps) || rawSteps.length > 2000) fail('This saved map has invalid next steps.');
