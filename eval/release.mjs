@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -117,14 +117,28 @@ async function checkPackage() {
         const source = await readFile(path, 'utf8');
         for (const specifier of disallowedRuntimeImports(source)) failPackage(`non-relative runtime import in package: ${file} -> ${specifier}`);
         for (const specifier of relativeImports(source)) {
+          assert.equal(isInvalidRelativeImport(specifier), false, `invalid relative import in package: ${file} -> ${specifier}`);
           const target = resolveImport(path, specifier);
           assert.ok(target.startsWith(out + sep) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
+        }
+        for (const specifier of relativeModuleImports(source)) {
+          if (isInvalidRelativeImport(specifier)) continue;
+          const targetExt = extname(resolveImport(path, specifier)).toLowerCase();
+          assert.ok(['.js', '.mjs', '.json'].includes(targetExt), `non-browser module import in package: ${file} -> ${specifier}`);
         }
       } else if (ext === '.html') {
         const source = await readFile(path, 'utf8');
         for (const asset of htmlAssets(source)) {
+          assert.equal(isRemoteAsset(asset), false, `remote asset in package: ${file} -> ${asset}`);
           const target = resolveHtmlAsset(path, asset, out);
           assert.ok(target.startsWith(out + sep) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
+        }
+      } else if (ext === '.css') {
+        const source = await readFile(path, 'utf8');
+        for (const asset of cssAssets(source)) {
+          assert.equal(isRemoteAsset(asset), false, `remote asset in package: ${file} -> ${asset}`);
+          const target = resolveHtmlAsset(path, asset, out);
+          assert.ok(target.startsWith(out + sep) && isFile(target), `missing CSS asset in package: ${file} -> ${asset}`);
         }
       }
     }
@@ -144,6 +158,19 @@ async function checkServer() {
     assert.match(log(), /bound to 127\.0\.0\.1/);
     for (const path of runtimePaths) assert.equal((await request(port, path)).status, 200, `runtime path ${path}`);
     for (const path of blockedPaths) assert.equal((await request(port, path)).status, 404, `blocked path ${path}`);
+    for (const path of ['/', '/apps/extension/popup.html', '/apps/web/projects.html']) {
+      const page = await request(port, path);
+      assert.equal(page.status, 200, `HTML page ${path}`);
+      assert.match(page.headers['content-security-policy'] || '', /default-src 'none'/, `CSP default-src for ${path}`);
+      assert.match(page.headers['content-security-policy'] || '', /frame-ancestors 'none'/, `CSP frame-ancestors for ${path}`);
+      assert.equal(page.headers['x-frame-options'], 'DENY', `X-Frame-Options for ${path}`);
+      assert.equal(page.headers['referrer-policy'], 'no-referrer', `Referrer-Policy for ${path}`);
+      assert.equal(page.headers['x-content-type-options'], 'nosniff', `nosniff for ${path}`);
+    }
+    const nonHtml = await request(port, '/apps/day/map-model.mjs');
+    assert.equal(nonHtml.headers['x-frame-options'], 'DENY', 'X-Frame-Options on runtime assets');
+    assert.equal(nonHtml.headers['referrer-policy'], 'no-referrer', 'Referrer-Policy on runtime assets');
+    assert.equal(nonHtml.headers['content-security-policy'], undefined, 'CSP header applies to HTML responses only');
     assert.equal((await request(port, '/%00')).status, 400, 'null byte');
     assert.equal((await request(port, '/', { method: 'POST' })).status, 405, 'POST rejected');
     const head = await request(port, '/', { method: 'HEAD' });

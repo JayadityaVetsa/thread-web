@@ -91,11 +91,18 @@ const server = createServer(async (req, res) => {
       : !!realIndex && real === realIndex;
     if (!realAllowed) { res.writeHead(403).end(); return; }
     const body = await readFile(real);
-    res.writeHead(200, {
-      'content-type': types[extname(real).toLowerCase()] || 'application/octet-stream',
+    const contentType = types[extname(real).toLowerCase()] || 'application/octet-stream';
+    const headers = {
+      'content-type': contentType,
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
-    });
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+    };
+    if (contentType.startsWith('text/html')) {
+      headers['content-security-policy'] = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    }
+    res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : body);
   } catch {
     res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');

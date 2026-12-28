@@ -222,7 +222,8 @@ function tokenize(source) {
 // policy uses the count to fail closed when a specifier is not literal.
 function scanModuleImports(source) {
   const tokens = tokenize(source);
-  const found = [];
+  const entries = [];
+  const add = (value, asset = false) => entries.push({ value, asset });
   let computed = 0;
   const staticSpecifier = token => token?.type === 'string' || token?.type === 'template' ? token.value : null;
   const parenthesizedSpecifier = start => {
@@ -246,10 +247,10 @@ function scanModuleImports(source) {
       const prev = tokens[i - 1];
       if (prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue; // property access
       const next = tokens[i + 1];
-      if (next?.type === 'string') { found.push(next.value); continue; }
+      if (next?.type === 'string') { add(next.value); continue; }
       if (next?.type === 'punct' && next.value === '(') {
         const argument = parenthesizedSpecifier(i + 2);
-        if (argument) found.push(argument.value);
+        if (argument) add(argument.value);
         else computed++;
         continue;
       }
@@ -258,7 +259,7 @@ function scanModuleImports(source) {
         const part = tokens[j];
         if (part.type === 'punct' && part.value === ';') break;
         if (part.type === 'id' && part.value === 'from' && tokens[j + 1]?.type === 'string') {
-          found.push(tokens[j + 1].value);
+          add(tokens[j + 1].value);
           break;
         }
         if (part.type === 'id' && (part.value === 'import' || part.value === 'export')) break;
@@ -272,7 +273,7 @@ function scanModuleImports(source) {
         const part = tokens[j];
         if (part.type === 'punct' && part.value === ';') break;
         if (part.type === 'id' && part.value === 'from' && tokens[j + 1]?.type === 'string') {
-          found.push(tokens[j + 1].value);
+          add(tokens[j + 1].value);
           break;
         }
         if (part.type === 'id' && (part.value === 'import' || part.value === 'export')) break;
@@ -283,10 +284,10 @@ function scanModuleImports(source) {
       const argument = parenthesizedSpecifier(i + 2);
       if (!argument || tokens[argument.next]?.value !== ',') continue;
       const tail = tokens.slice(argument.next + 1, argument.next + 7).map(part => part.value).join('');
-      if (tail.includes('import.meta.url')) found.push(argument.value);
+      if (tail.includes('import.meta.url')) add(argument.value, true);
     }
   }
-  return { found: [...new Set(found)], computed };
+  return { found: [...new Set(entries.map(entry => entry.value))], entries, computed };
 }
 
 // Return every static module specifier found in imports/exports, literal dynamic
@@ -296,23 +297,59 @@ export function moduleImports(source) {
   return scanModuleImports(source).found;
 }
 
-// Return unique relative specifiers referenced by static imports, re-exports,
-// dynamic imports, and new URL(..., import.meta.url) calls.
-export function relativeImports(source) {
+// Browser ES modules cannot load a directory or parent-directory specifier.
+export function isInvalidRelativeImport(specifier) {
+  const clean = String(specifier ?? '').split(/[?#]/)[0];
+  return clean === '.' || clean === '..' || clean.endsWith('/');
+}
+
+const relativeClean = specifier => {
+  const clean = String(specifier ?? '').split(/[?#]/)[0];
+  return clean === '.' || clean === '..' || clean.startsWith('./') || clean.startsWith('../') ? clean : null;
+};
+
+// Module import specifiers, including invalid relative forms such as '.', '..',
+// and trailing-slash paths. URL asset calls are kept separate because a
+// directory URL like new URL('..', import.meta.url) is valid for Node helpers.
+export function relativeModuleImports(source) {
   const found = [];
-  for (const specifier of moduleImports(source)) {
-    const clean = specifier.split(/[?#]/)[0];
-    if (clean.startsWith('.') && clean !== '.' && clean !== '..' && !clean.endsWith('/')) found.push(clean);
+  for (const entry of scanModuleImports(source).entries) {
+    if (entry.asset) continue;
+    const clean = relativeClean(entry.value);
+    if (clean !== null) found.push(clean);
   }
   return [...new Set(found)];
 }
 
+// Concrete relative URL asset references from new URL(..., import.meta.url).
+export function relativeAssetUrls(source) {
+  const found = [];
+  for (const entry of scanModuleImports(source).entries) {
+    if (!entry.asset) continue;
+    const clean = relativeClean(entry.value);
+    if (clean !== null && !isInvalidRelativeImport(clean)) found.push(clean);
+  }
+  return [...new Set(found)];
+}
+
+// Return unique relative specifiers referenced by module imports, re-exports,
+// dynamic imports, and concrete URL assets.
+export function relativeImports(source) {
+  return [...new Set([...relativeModuleImports(source), ...relativeAssetUrls(source)])];
+}
+
 // Runtime browser modules must use only relative static imports. Node builtins,
-// bare packages, data: URLs, remote URLs, and computed dynamic imports are not
-// browser-loadable under this policy.
+// bare packages, data: URLs, remote URLs, invalid relative forms, and computed
+// dynamic imports are not browser-loadable under this policy.
 export function disallowedRuntimeImports(source) {
   const { found, computed } = scanModuleImports(source);
-  const problems = found.filter(specifier => !specifier.startsWith('.'));
+  const problems = [];
+  for (const specifier of found) {
+    const clean = specifier.split(/[?#]/)[0];
+    const relative = clean === '.' || clean === '..' || clean.startsWith('./') || clean.startsWith('../');
+    if (!relative) problems.push(specifier);
+    else if (isInvalidRelativeImport(clean)) problems.push(`<invalid relative import: ${clean}>`);
+  }
   if (computed) problems.push('<computed dynamic import>');
   return problems;
 }
@@ -355,6 +392,16 @@ function cspProblems(csp) {
 // Enforce the documented privacy boundary in the extension manifest.
 export function manifestPolicyProblems(manifest) {
   const problems = [];
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return ['manifest must be an object'];
+  const allowedManifestKeys = new Set([
+    'manifest_version', 'name', 'short_name', 'description', 'version', 'minimum_chrome_version',
+    'permissions', 'optional_permissions', 'host_permissions', 'optional_host_permissions',
+    'content_scripts', 'web_accessible_resources', 'externally_connectable',
+    'content_security_policy', 'background', 'action', 'options_ui', 'icons',
+  ]);
+  for (const key of Object.keys(manifest)) {
+    if (!allowedManifestKeys.has(key)) problems.push(`manifest key is not allowed: ${key}`);
+  }
   const allowedPermissions = new Set(['storage', 'tabs', 'alarms']);
   if (!Array.isArray(manifest.permissions)) problems.push('permissions must be a list');
   else {
@@ -403,23 +450,113 @@ export function manifestPolicyProblems(manifest) {
     }
   }
   if (manifest.side_panel !== undefined) problems.push('side_panel is not allowed');
-  if (manifest.content_security_policy !== undefined) {
-    problems.push(...cspProblems(manifest.content_security_policy));
+  const rejectExtraKeys = (value, allowed, label) => {
+    if (value === undefined) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      problems.push(`${label} must be an object`);
+      return;
+    }
+    for (const key of Object.keys(value)) {
+      if (!allowed.has(key)) problems.push(`${label}.${key} is not allowed`);
+    }
+  };
+  const checkString = (value, label) => {
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) problems.push(`${label} must be a non-empty string`);
+  };
+  rejectExtraKeys(manifest.background, new Set(['service_worker', 'type']), 'background');
+  if (manifest.background && typeof manifest.background === 'object' && !Array.isArray(manifest.background)) {
+    checkString(manifest.background.service_worker, 'background.service_worker');
+    if (manifest.background.type !== undefined && manifest.background.type !== 'module') {
+      problems.push('background.type must be module');
+    }
   }
+  rejectExtraKeys(manifest.action, new Set(['default_title', 'default_popup', 'default_icon']), 'action');
+  if (manifest.action && typeof manifest.action === 'object' && !Array.isArray(manifest.action)) {
+    checkString(manifest.action.default_title, 'action.default_title');
+    checkString(manifest.action.default_popup, 'action.default_popup');
+    if (manifest.action.default_icon !== undefined) {
+      if (!manifest.action.default_icon || typeof manifest.action.default_icon !== 'object' || Array.isArray(manifest.action.default_icon)) {
+        problems.push('action.default_icon must be an object');
+      } else {
+        for (const [size, icon] of Object.entries(manifest.action.default_icon)) {
+          if (!/^\d+$/.test(size)) problems.push(`action.default_icon.${size} is not a valid size`);
+          checkString(icon, `action.default_icon.${size}`);
+        }
+      }
+    }
+  }
+  rejectExtraKeys(manifest.options_ui, new Set(['page', 'open_in_tab']), 'options_ui');
+  if (manifest.options_ui && typeof manifest.options_ui === 'object' && !Array.isArray(manifest.options_ui)) {
+    checkString(manifest.options_ui.page, 'options_ui.page');
+    if (manifest.options_ui.open_in_tab !== undefined && typeof manifest.options_ui.open_in_tab !== 'boolean') {
+      problems.push('options_ui.open_in_tab must be a boolean');
+    }
+  }
+  if (manifest.icons !== undefined) {
+    if (!manifest.icons || typeof manifest.icons !== 'object' || Array.isArray(manifest.icons)) {
+      problems.push('icons must be an object');
+    } else {
+      for (const [size, icon] of Object.entries(manifest.icons)) {
+        if (!/^\d+$/.test(size)) problems.push(`icons.${size} is not a valid size`);
+        checkString(icon, `icons.${size}`);
+      }
+    }
+  }
+  // CSP is mandatory: a missing policy must never pass the privacy gate.
+  problems.push(...cspProblems(manifest.content_security_policy));
   return problems;
 }
 
-// Return unique local HTML src/href values. Remote URLs, data URLs, fragments,
-// and query-only values are ignored.
+const ignoredAsset = /^(?:data:|blob:|about:|javascript:|mailto:|tel:)/i;
+function cleanAsset(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text.startsWith('#') || text.startsWith('?') || ignoredAsset.test(text)) return null;
+  return text.split(/[?#]/)[0];
+}
+
+// Remote, protocol-relative, and non-data external asset references are not
+// allowed in the offline runtime. Data/blob/about URLs are handled separately.
+export function isRemoteAsset(value) {
+  const text = String(value ?? '').trim();
+  if (!text || /^(?:data:|blob:|about:)/i.test(text)) return false;
+  return text.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(text);
+}
+
+// Return unique asset URLs from CSS url(...) and quoted @import rules.
+export function cssAssets(source) {
+  const found = [];
+  const add = value => { const clean = cleanAsset(value); if (clean) found.push(clean); };
+  let match;
+  const urlPattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi;
+  while ((match = urlPattern.exec(source))) add(match[1] ?? match[2] ?? match[3]);
+  const importPattern = /@import\s+(?:"([^"]+)"|'([^']+)')/gi;
+  while ((match = importPattern.exec(source))) add(match[1] ?? match[2]);
+  return [...new Set(found)];
+}
+
+// Return unique asset URLs from HTML src/href, srcset, inline style, and style
+// blocks. Data URLs, fragments, and query-only values are ignored; remote and
+// protocol-relative URLs are returned so gates can reject them explicitly.
 export function htmlAssets(source) {
   const found = [];
-  const pattern = /\b(?:src|href)\s*=\s*["']([^"']+)["']/gi;
+  const add = value => { const clean = cleanAsset(value); if (clean) found.push(clean); };
   let match;
-  while ((match = pattern.exec(source))) {
-    const value = match[1].trim();
-    if (!value || value.startsWith('#') || value.startsWith('?') || value.startsWith('//')) continue;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) continue;
-    found.push(value.split(/[?#]/)[0]);
+  const attrPattern = /\b(?:src|href)\s*=\s*(["'])(.*?)\1/gi;
+  while ((match = attrPattern.exec(source))) add(match[2]);
+  const srcsetPattern = /\bsrcset\s*=\s*(["'])(.*?)\1/gi;
+  while ((match = srcsetPattern.exec(source))) {
+    for (const candidate of match[2].split(',')) {
+      const url = candidate.trim().split(/\s+/)[0];
+      if (url) add(url);
+    }
+  }
+  const styleAttrPattern = /\bstyle\s*=\s*(["'])([\s\S]*?)\1/gi;
+  while ((match = styleAttrPattern.exec(source))) {
+    for (const asset of cssAssets(match[2])) add(asset);
+  }
+  const styleBlockPattern = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  while ((match = styleBlockPattern.exec(source))) {
+    for (const asset of cssAssets(match[1])) add(asset);
   }
   return [...new Set(found)];
 }

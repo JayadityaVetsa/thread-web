@@ -3,9 +3,10 @@
 // No dependencies and no network access. Development notes, audits, tests,
 // scripts, and git metadata are never copied.
 import { cp, lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(root, 'dist');
@@ -85,7 +86,13 @@ async function main() {
     if ((await lstat(source)).isSymbolicLink()) fail(`Symbolic link is not allowed in runtime tree: ${file}`);
     await cp(source, join(out, file));
   }
-  for (const dir of ['apps', 'packages', 'models/potion']) await copyRuntimeDir(dir);
+  for (const dir of ['apps', 'packages']) await copyRuntimeDir(dir);
+  const modelsPath = join(root, 'models');
+  let modelsInfo;
+  try { modelsInfo = await lstat(modelsPath); } catch { fail('Missing runtime folder: models'); }
+  if (modelsInfo.isSymbolicLink()) fail('Symbolic link is not allowed in runtime tree: models');
+  if (!modelsInfo.isDirectory()) fail('Runtime path is not a directory: models');
+  await copyRuntimeDir('models/potion');
 
   const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
   for (const name of top) {
@@ -156,6 +163,18 @@ async function main() {
 
   let importsChecked = 0, htmlChecked = 0;
   const packaged = new Set(files);
+  // Standalone packaging must reject syntax-broken runtime modules even when
+  // the full check gate was not run first.
+  for (const file of files) {
+    const ext = extname(file).toLowerCase();
+    if (ext !== '.js' && ext !== '.mjs') continue;
+    try {
+      execFileSync(process.execPath, ['--check', join(out, file)], { stdio: 'pipe' });
+    } catch (error) {
+      const detail = String(error.stderr || error).trim().split('\n').slice(0, 3).join(' ');
+      fail(`Syntax error in runtime module: ${file}${detail ? ' (' + detail + ')' : ''}`);
+    }
+  }
   for (const file of files) {
     const path = join(out, file);
     const ext = extname(file).toLowerCase();
@@ -164,16 +183,36 @@ async function main() {
       for (const specifier of disallowedRuntimeImports(source)) fail(`Non-relative runtime import in package: ${file} -> ${specifier}`);
       for (const specifier of relativeImports(source)) {
         importsChecked++;
+        if (isInvalidRelativeImport(specifier)) fail(`Invalid relative import in package: ${file} -> ${specifier}`);
         const target = resolveImport(path, specifier);
         const rel = relative(out, target).split(sep).join('/');
         if (!inside(out, target) || !packaged.has(rel)) {
           fail(`Unresolved relative import in package: ${file} -> ${specifier}`);
         }
       }
+      for (const specifier of relativeModuleImports(source)) {
+        if (isInvalidRelativeImport(specifier)) continue;
+        const targetExt = extname(resolveImport(path, specifier)).toLowerCase();
+        if (!['.js', '.mjs', '.json'].includes(targetExt)) {
+          fail(`Module import is not browser-loadable in package: ${file} -> ${specifier}`);
+        }
+      }
     } else if (ext === '.html') {
       const source = await readFile(path, 'utf8');
       for (const asset of htmlAssets(source)) {
         htmlChecked++;
+        if (isRemoteAsset(asset)) fail(`Remote asset is not allowed in package: ${file} -> ${asset}`);
+        const target = resolveHtmlAsset(path, asset, out);
+        const rel = relative(out, target).split(sep).join('/');
+        if (!inside(out, target) || !packaged.has(rel)) {
+          fail(`Missing local asset in package: ${file} -> ${asset}`);
+        }
+      }
+    } else if (ext === '.css') {
+      const source = await readFile(path, 'utf8');
+      for (const asset of cssAssets(source)) {
+        htmlChecked++;
+        if (isRemoteAsset(asset)) fail(`Remote asset is not allowed in package: ${file} -> ${asset}`);
         const target = resolveHtmlAsset(path, asset, out);
         const rel = relative(out, target).split(sep).join('/');
         if (!inside(out, target) || !packaged.has(rel)) {

@@ -5,7 +5,7 @@ import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, extname, resolve, sep, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const skip = new Set(['node_modules', '.git', 'models', 'dist', 'audit']);
@@ -109,6 +109,7 @@ walk(root);
 const modules = files.filter(f => ['.js', '.mjs'].includes(extname(f)));
 const html = files.filter(f => extname(f) === '.html');
 const json = files.filter(f => extname(f) === '.json');
+const styles = files.filter(f => extname(f) === '.css');
 for (const file of modules) {
   try { execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }); }
   catch (error) { fail('SYNTAX', file, error.stderr || error); }
@@ -119,8 +120,16 @@ for (const file of modules) {
   try { source = readFileSync(file, 'utf8'); } catch (error) { fail('IMPORT', file, error.message); continue; }
   for (const specifier of relativeImports(source)) {
     importsChecked++;
+    if (isInvalidRelativeImport(specifier)) { fail('IMPORT', file, `invalid relative import: ${specifier}`); continue; }
     const target = resolveImport(file, specifier);
     if (!isFile(target)) fail('IMPORT', file, `cannot resolve ${specifier}`);
+  }
+  for (const specifier of relativeModuleImports(source)) {
+    if (isInvalidRelativeImport(specifier)) continue;
+    const targetExt = extname(resolveImport(file, specifier)).toLowerCase();
+    if (!['.js', '.mjs', '.json'].includes(targetExt)) {
+      fail('IMPORT', file, `module import is not browser-loadable: ${specifier}`);
+    }
   }
   const rel = relative(root, file).split(sep).join('/');
   if (rel.startsWith('apps/') || rel.startsWith('packages/')) {
@@ -135,8 +144,19 @@ for (const file of html) {
   try { source = readFileSync(file, 'utf8'); } catch (error) { fail('HTML', file, error.message); continue; }
   for (const asset of htmlAssets(source)) {
     htmlChecked++;
+    if (isRemoteAsset(asset)) { fail('HTML', file, `remote asset is not allowed: ${asset}`); continue; }
     const target = resolveHtmlAsset(file, asset, root);
     if (!isFile(target)) fail('HTML', file, `missing local asset ${asset}`);
+  }
+}
+for (const file of styles) {
+  let source;
+  try { source = readFileSync(file, 'utf8'); } catch (error) { fail('CSS', file, error.message); continue; }
+  for (const asset of cssAssets(source)) {
+    htmlChecked++;
+    if (isRemoteAsset(asset)) { fail('CSS', file, `remote asset is not allowed: ${asset}`); continue; }
+    const target = resolveHtmlAsset(file, asset, root);
+    if (!isFile(target)) fail('CSS', file, `missing local asset ${asset}`);
   }
 }
 for (const file of json) {

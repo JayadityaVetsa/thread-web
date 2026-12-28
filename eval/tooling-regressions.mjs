@@ -2,11 +2,12 @@
 // Focused regression checks for shared static tooling.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { cp, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { moduleImports, relativeImports, disallowedRuntimeImports, manifestPolicyProblems } from '../scripts/checks-lib.mjs';
+import { moduleImports, relativeImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset } from '../scripts/checks-lib.mjs';
+import { heldoutEvent } from '../eval/runner-heldout.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -193,7 +194,47 @@ assert.deepEqual(
   ['<computed dynamic import>'],
   'computed template dynamic imports fail closed in runtime policy',
 );
-assert.deepEqual(disallowedRuntimeImports("const p = './x.mjs'; import('./ok.mjs');"), []);
+assert.deepEqual(
+  disallowedRuntimeImports("const p = './x.mjs'; import('./ok.mjs');"), []);
+
+assert.deepEqual(
+  relativeImports("import '.'; import './dir/'; import '../'; import './ok.mjs'; new URL('..', import.meta.url); new URL('./asset.json', import.meta.url);"),
+  ['.', './dir/', '../', './ok.mjs', './asset.json'],
+  'relative imports include invalid module forms while valid asset URLs stay in the list',
+);
+assert.equal(isInvalidRelativeImport('.'), true);
+assert.equal(isInvalidRelativeImport('..'), true);
+assert.equal(isInvalidRelativeImport('./dir/'), true);
+assert.equal(isInvalidRelativeImport('./ok.mjs'), false);
+assert.deepEqual(
+  disallowedRuntimeImports("import '.'; import './dir/'; import '../'; import './ok.mjs';"),
+  ['<invalid relative import: .>', '<invalid relative import: ./dir/>', '<invalid relative import: ../>'],
+  'runtime module policy rejects directory and parent-directory implications',
+);
+
+assert.deepEqual(
+  htmlAssets('<link rel="stylesheet" href="app.css?v=1"><img srcset="./a.png 1x, //cdn.example/b.png 2x"><div style="background:url(\'bg.png\')"></div><style>.x{background:url(css-bg.png)}</style><link rel="icon" href="data:image/svg+xml,x">'),
+  ['app.css', './a.png', '//cdn.example/b.png', 'bg.png', 'css-bg.png'],
+  'HTML assets include srcset, inline style, and style blocks while ignoring data URLs',
+);
+assert.deepEqual(
+  cssAssets('body{background:url(../img/x.png)} @import "foo.css"; @import url("bar.css?v=2");').sort(),
+  ['../img/x.png', 'bar.css', 'foo.css'],
+  'CSS assets include url() and quoted @import references',
+);
+assert.equal(isRemoteAsset('https://cdn.example/x.js'), true);
+assert.equal(isRemoteAsset('//cdn.example/x.js'), true);
+assert.equal(isRemoteAsset('./local.js'), false);
+assert.equal(isRemoteAsset('data:image/svg+xml,x'), false);
+
+const heldoutClock = Date.parse('2026-12-19T10:00:00Z');
+const heldoutEvents = [{ id: 'v0', time: heldoutClock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Same' }];
+const titleUsed = new Set();
+assert.equal(heldoutEvent({ title: 'Same', url: 'https://example.org/a' }, 0, heldoutEvents, heldoutClock, titleUsed)?.id, 'v0');
+assert.equal(heldoutEvent({ title: 'Same', url: 'https://example.org/b' }, 1, heldoutEvents, heldoutClock, titleUsed), null, 'duplicate-title held-out row cannot reuse an event');
+const urlUsed = new Set();
+assert.equal(heldoutEvent({ title: 'Other', url: 'https://example.org/a' }, 0, heldoutEvents, heldoutClock, urlUsed)?.id, 'v0');
+assert.equal(heldoutEvent({ title: 'Other', url: 'https://example.org/a' }, 1, heldoutEvents, heldoutClock, urlUsed), null, 'duplicate-URL held-out row cannot reuse an event');
 
 const validManifest = {
   permissions: ['storage', 'tabs', 'alarms'],
@@ -222,7 +263,22 @@ for (const csp of [
 ]) {
   assert.ok(manifestPolicyProblems({ ...validManifest, content_security_policy: csp }).length > 0, 'unsafe CSP rejected: ' + JSON.stringify(csp));
 }
-assert.deepEqual(manifestPolicyProblems({ ...validManifest, web_accessible_resources: [], externally_connectable: {}, chrome_url_overrides: {} }), []);
+assert.ok(manifestPolicyProblems({ ...validManifest, content_security_policy: undefined }).some(problem => /content_security_policy/.test(problem)), 'missing CSP is rejected');
+for (const [key, value, pattern] of [
+  ['sandbox', { pages: ['apps/extension/popup.html'] }, /sandbox|manifest key/],
+  ['omnibox', { keyword: 'thread' }, /omnibox|manifest key/],
+  ['commands', { open: { suggested_key: { default: 'Ctrl+Shift+Y' } } }, /commands|manifest key/],
+  ['update_url', 'https://updates.example/manifest.json', /manifest key/],
+  ['background', { scripts: ['apps/extension/background.js'] }, /background\.scripts/],
+  ['background', { service_worker: 'apps/extension/background.js', type: 'classic' }, /background\.type/],
+  ['action', { default_popup: 'apps/extension/popup.html', default_icon: { 16: 'apps/extension/icons/icon16.png' }, extra: true }, /action\.extra/],
+  ['options_ui', { page: 'apps/web/projects.html', extra: true }, /options_ui\.extra/],
+  ['icons', { 16: 'apps/extension/icons/icon16.png', wide: 'apps/extension/icons/icon16.png' }, /icons\.wide/],
+]) {
+  assert.ok(manifestPolicyProblems({ ...validManifest, [key]: value }).some(problem => pattern.test(problem)), `${key} policy gap is rejected`);
+}
+assert.deepEqual(manifestPolicyProblems({ ...validManifest, web_accessible_resources: [], externally_connectable: {} }), []);
+assert.ok(manifestPolicyProblems({ ...validManifest, chrome_url_overrides: {} }).some(problem => /chrome_url_overrides/.test(problem)), 'URL overrides rejected even when empty');
 
 // Symlinks in runtime folders must fail both check and package validation.
 const fixture = await mkdtemp(join(tmpdir(), 'thread-tooling-'));
@@ -246,6 +302,58 @@ try {
   }, 'package must reject symlinks in runtime folders');
 } finally {
   await rm(fixture, { recursive: true, force: true });
+}
+
+// Browser-invalid imports, missing/remote assets, standalone syntax errors,
+// and symlinked parent folders must all fail the gates.
+const gateFixture = await mkdtemp(join(tmpdir(), 'thread-gates-'));
+try {
+  for (const name of ['apps', 'packages', 'models', 'scripts']) {
+    await cp(join(root, name), join(gateFixture, name), { recursive: true });
+  }
+  for (const name of ['index.html', 'manifest.json', 'LICENSE', 'package.json', 'README.md']) {
+    await cp(join(root, name), join(gateFixture, name));
+  }
+  const packageGate = () => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
+    cwd: gateFixture, encoding: 'utf8', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/thread-extension' },
+  });
+  assert.match(packageGate(), /Packaged extension:/, 'standalone package accepts the clean runtime tree');
+  await writeFile(join(gateFixture, 'apps', 'r6-bad-import.mjs'), "import './missing-dir/';\n");
+  await writeFile(join(gateFixture, 'apps', 'r6-bad-assets.html'), '<!doctype html><img srcset="missing-one.png 1x"><div style="background:url(missing-bg.png)"></div>\n');
+  assert.throws(() => execFileSync(process.execPath, ['scripts/check.mjs'], { cwd: gateFixture, stdio: 'pipe' }), error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /invalid relative import/.test(output) && /missing local asset/.test(output);
+  }, 'check must reject directory imports and srcset/style assets that are missing');
+  assert.throws(packageGate, error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /Invalid relative import|Missing local asset|Unresolved relative import/.test(output);
+  }, 'package must reject bad runtime imports and assets');
+  await unlink(join(gateFixture, 'apps', 'r6-bad-import.mjs'));
+  await unlink(join(gateFixture, 'apps', 'r6-bad-assets.html'));
+  await writeFile(join(gateFixture, 'apps', 'r6-bad.css'), 'body{background:url(//cdn.example/x.png)}\n');
+  assert.throws(() => execFileSync(process.execPath, ['scripts/check.mjs'], { cwd: gateFixture, stdio: 'pipe' }), error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /remote asset is not allowed/.test(output);
+  }, 'check must reject remote CSS assets');
+  assert.throws(packageGate, error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /Remote asset is not allowed/.test(output);
+  }, 'package must reject remote CSS assets');
+  await unlink(join(gateFixture, 'apps', 'r6-bad.css'));
+  await writeFile(join(gateFixture, 'apps', 'r6-bad-syntax.js'), 'export const = ;\n');
+  assert.throws(packageGate, error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /Syntax error in runtime module/.test(output);
+  }, 'standalone package must reject syntax errors');
+  await unlink(join(gateFixture, 'apps', 'r6-bad-syntax.js'));
+  await rename(join(gateFixture, 'models'), join(gateFixture, 'models-real'));
+  await symlink('models-real', join(gateFixture, 'models'));
+  assert.throws(packageGate, error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /Symbolic link is not allowed in runtime tree: models/.test(output);
+  }, 'package must reject a symlinked models parent');
+} finally {
+  await rm(gateFixture, { recursive: true, force: true });
 }
 
 console.log('tooling regressions passed');

@@ -100,5 +100,42 @@ assert.equal(merged.strictPass, false);
 assert.equal(merged.groupCount, 1);
 assert.equal(merged.groupCountOk, false);
 
+// Ownership invariants: one event cannot be owned twice, an id must exist, and
+// group ids must be unique. These outputs must fail even if rows look covered.
+const duplicateOwnership = scoreScenario(healthy, eventsFor(healthy), groupsFor(
+  { id: 'g0', ids: ['v0', 'v1'] },
+  { id: 'g1', ids: ['v1'] },
+));
+assert.equal(duplicateOwnership.invariantOk, false);
+assert.ok(duplicateOwnership.invariantProblems.length > 0, 'duplicate event ownership is reported');
+assert.equal(duplicateOwnership.pass, false);
+assert.equal(duplicateOwnership.strictPass, false);
+
+const dangling = scoreScenario(healthy, eventsFor(healthy), groupsFor(
+  { id: 'g0', ids: ['v0', 'ghost'] },
+  { id: 'g1', ids: ['v1'] },
+));
+assert.equal(dangling.invariantOk, false);
+assert.ok(dangling.invariantProblems.some(problem => /dangling/.test(problem)));
+assert.equal(dangling.pass, false);
+assert.equal(dangling.strictPass, false);
+
+const duplicateGroup = scoreScenario(healthy, eventsFor(healthy), groupsFor(
+  { id: 'g0', ids: ['v0'] },
+  { id: 'g0', ids: ['v1'] },
+));
+assert.equal(duplicateGroup.invariantOk, false);
+assert.ok(duplicateGroup.invariantProblems.some(problem => /duplicate group id/.test(problem)));
+assert.equal(duplicateGroup.pass, false);
+assert.equal(duplicateGroup.strictPass, false);
+
+const unowned = scoreScenario(healthy, eventsFor(healthy), groupsFor(
+  { id: 'g0', ids: ['v0'] },
+));
+assert.equal(unowned.invariantOk, false);
+assert.ok(unowned.invariantProblems.some(problem => /not owned/.test(problem)));
+assert.equal(unowned.pass, false);
+assert.equal(unowned.strictPass, false);
+
 assert.ok(scenarios.length > 0, 'scenario list is loadable');
-console.log('adversarial OK: real scorer detects missing, loose, contaminated, false-merge, and strict fragmented outputs. scenarios=', scenarios.length);
+console.log('adversarial OK: real scorer detects missing, loose, contaminated, false-merge, strict fragmented, and ownership-invariant outputs. scenarios=', scenarios.length);

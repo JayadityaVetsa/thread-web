@@ -24,12 +24,64 @@ function rowEvent(row, events, used) {
   return candidates.find(e => !used.has(e.id)) ?? null;
 }
 
+export function groupingInvariantProblems(events, groups) {
+  const problems = [];
+  const eventList = Array.isArray(events) ? events : [];
+  const groupList = Array.isArray(groups) ? groups : [];
+  if (!Array.isArray(events)) problems.push('events must be a list');
+  if (!Array.isArray(groups)) problems.push('groups must be a list');
+  const eventIds = new Set();
+  for (const event of eventList) {
+    if (!event || typeof event !== 'object' || typeof event.id !== 'string' || !event.id) {
+      problems.push('event needs a string id');
+      continue;
+    }
+    if (eventIds.has(event.id)) problems.push(`duplicate event id: ${event.id}`);
+    eventIds.add(event.id);
+  }
+  const groupIds = new Set();
+  const owner = new Map();
+  for (const [index, group] of groupList.entries()) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) {
+      problems.push(`group ${index} must be an object`);
+      continue;
+    }
+    const label = typeof group.id === 'string' && group.id ? group.id : `#${index}`;
+    if (typeof group.id !== 'string' || !group.id) problems.push(`group ${index} needs a string id`);
+    else if (groupIds.has(group.id)) problems.push(`duplicate group id: ${group.id}`);
+    else groupIds.add(group.id);
+    if (!Array.isArray(group.ids)) {
+      problems.push(`group ${label} needs an ids list`);
+      continue;
+    }
+    const seen = new Set();
+    for (const id of group.ids) {
+      if (typeof id !== 'string' || !eventIds.has(id)) {
+        problems.push(`dangling event id in group ${label}: ${String(id)}`);
+        continue;
+      }
+      if (seen.has(id)) problems.push(`event ${id} repeated in group ${label}`);
+      seen.add(id);
+      if (owner.has(id)) problems.push(`event ${id} owned by multiple groups: ${owner.get(id)} and ${label}`);
+      else owner.set(id, label);
+    }
+  }
+  for (const id of eventIds) {
+    if (!owner.has(id)) problems.push(`event ${id} is not owned by any group`);
+  }
+  return problems;
+}
+
 export function scoreScenario(sc, events, groups) {
+  const eventList = Array.isArray(events) ? events : [];
+  const groupList = Array.isArray(groups) ? groups : [];
+  const invariantProblems = groupingInvariantProblems(events, groups);
+  const invariantsOk = invariantProblems.length === 0;
   const placement = new Map(); // eventId -> group id (or 'loose')
-  for (const g of groups) for (const id of g.ids ?? []) placement.set(id, g.id);
+  for (const g of groupList) for (const id of Array.isArray(g?.ids) ? g.ids : []) placement.set(id, g.id);
   const used = new Set();
   const matched = sc.rows.map(row => {
-    const event = rowEvent(row, events, used);
+    const event = rowEvent(row, eventList, used);
     if (event) used.add(event.id);
     return event;
   });
@@ -94,16 +146,17 @@ export function scoreScenario(sc, events, groups) {
   const f1 = (precision + recall) ? 2 * precision * recall / (precision + recall) : 1;
 
   // Expected group counts count themes, not the synthetic loose bucket.
-  const groupCount = groups.filter(g => g.id !== 'loose').length;
+  const groupCount = groupList.filter(g => g?.id !== 'loose').length;
   const expectedGroupCount = sc.expectedGroupCount ?? null;
   const groupCountOk = expectedGroupCount == null || groupCount === expectedGroupCount;
-  const pass = missing.length === 0 && looseRelevant.length === 0 && contaminated.length === 0 && falseMerge === 0;
-  const strictPass = pass && fragmented === 0 && groupCountOk;
+  const pass = invariantsOk && missing.length === 0 && looseRelevant.length === 0 && contaminated.length === 0 && falseMerge === 0;
+  const strictPass = invariantsOk && pass && fragmented === 0 && groupCountOk;
 
   return {
     tp, fp, fn, missing: missing.length, looseRelevant: looseRelevant.length,
     contaminated: contaminated.length, fragmented, falseMerge,
-    precision, recall, f1, pass,
+    precision, recall, f1,
+    invariantOk: invariantsOk, invariantProblems, pass,
     groupCount, expectedGroupCount, groupCountOk, strictPass,
     missingTitles: missing, looseTitles: looseRelevant, contaminatedTitles: contaminated,
   };
