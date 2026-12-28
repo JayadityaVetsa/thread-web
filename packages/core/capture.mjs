@@ -3,9 +3,9 @@ export const EVENT_LIMIT = 2000;
 // Long enough to come back weeks later. Settings can shorten it.
 export const DEFAULT_DAYS = 90;
 export const MAX_AGE_MS = DEFAULT_DAYS * 86400000;
-const privateHost = /(?:^|\.)(?:accounts?|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|mybank|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin)(?:\.|$)/i;
+const privateHost = /(?:^|\.)(?:accounts?|myaccount|myprofile|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|mybank|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin|billing|payroll|hr|members|vpn|orders|invoices)(?:\.|$)/i;
 const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|analytics|ads|search|mybusiness|voice)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
-const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkout|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboard|callback|users?)(?:[\W_]|$)/i;
+const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkouts?|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboards?|callback|users?)(?:[\W_]|$)/i;
 // One of these means the page is about a person's own affairs.
 const personal=/(?:^|[-_])(?:my|your|results?|records?|appointments?|claims?|history|visits?|tests?|confirmation|status|policy|forms?|summary|requests?|refills?|customer|statement|invoice|receipt)(?:[-_]|$)/i;
 // A readable article slug ("knee-pain-running") names a topic. An account screen
@@ -21,7 +21,7 @@ const articleSlug=(segment,least=4)=>{
   return parts.length>=least&&parts.filter(p=>/^[a-z]{2,22}$/i.test(p)).length>=least&&parts.every((p,i)=>p.length<=22&&(i===parts.length-1||!/\d{7,}/.test(p)));
 };
 // Credential actions stay blocked everywhere, including documentation contexts.
-const credential=/(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|sso|token|secret|invite|invitation|callback|checkout|inbox|wallet|password[-_]?reset|reset[-_]?password)(?:[\W_]|$)/i;
+const credential=/(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|sso|token|secret|invite|invitation|callback|inbox|wallet|password[-_]?reset|reset[-_]?password)(?:[\W_]|$)/i;
 // A newspaper section can be called Health. A patient record can't.
 const section=/^(?:health(?:[-_][a-z]+){0,3}|[a-z]+[-_]health|medical[-_][a-z]+|insurance|personal[-_]finance|users?[-_]guide)$/i;
 // AI assistants hold private conversations, not research pages. Use exact
@@ -35,7 +35,9 @@ const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|mess
 const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 const docChatTerm=/^(?:chats?|conversations?|messages?|assistant|threads?)(?:[-_].*)?$/i;
 // Public documentation vocabulary, including topics inside hyphenated article slugs.
-const docPublicTerm=/(?:^|[-_])(?:chats?|conversations?|messages?|messaging|assistant|threads?|settings|users?|auth(?:entication)?|oauth2?|accounts?|profiles?)(?=[-_]|$)/i;
+const docPublicTerm=/(?:^|[-_])(?:chats?|conversations?|messages?|messaging|assistant|threads?|settings|users?|auth(?:entication)?|oauth2?|accounts?|profiles?|payments?|billing|orders?|dashboards?|checkouts?)(?=[-_]|$)/i;
+// Generic public anchors are safe to drop; named or sensitive fragments stay redacted.
+const safePublicFragment=/^#(?:history|readme|comments|overview|introduction|examples?|usage|faq|details|top|contents|resources|summary|background|references?|see-also|further-reading|notes|installation|configuration|options|parameters|returns?|methods?|description|syntax|gallery|reviews?|specs?|specifications?|section|content)$/i;
 const docSegment=/^(?:docs?|documentation|reference|manual|api-reference)$/i;
 const publicContentSegment=/^(?:wiki|blogs?|articles?|news|stories|story|posts?|magazine|learn|academy|help|library|topics?)(?:[-_].*)?$/i;
 const docFileExtension=/\.(?:x?html?|php|aspx?|md|rst|txt)$/i;
@@ -160,7 +162,7 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     const u = new URL(raw);
     if (!['https:','http:'].includes(u.protocol) || u.username || u.password || u.port) return null;
     const name = u.hostname, path = decodeURIComponent(u.pathname);
-    if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|onion|lan|corp)$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
+    if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|localdomain|onion|lan|corp)$/.test(name) || /(?:^|\.)home\.arpa$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
     const transactionDoc=/^(www\.)?sqlite\.org$/.test(name)&&path==='/lang_transaction.html';
     const docsHost=isDocsHost(name), docContext=isDocsContext(name,path);
     if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
@@ -185,12 +187,13 @@ export function sanitizeProjectUrl(raw, hosts = []) {
       const url=u.origin+u.pathname;
       return {url,reopenUrl:url+known,exactKind:'Page',title:name.replace(/^www\./,'')};
     }
-    if (u.search || u.hash || /(^|\.)google\.[a-z.]+$/.test(name) && /^\/(?:search|webhp)?$/.test(path)) {
-      const isSearch = /(^|\.)google\.[a-z.]+$/.test(name) && /^\/(?:search|webhp)?$/.test(path);
-      return {url:u.origin+(isSearch?'/search':'/'),reopenUrl:null,
-        redactionReason:isSearch?'Search terms were withheld by your capture settings or the sensitive text filter.':
+    const isGoogleRoot=isGoogleSearchHost(name)&&/^\/(?:search|webhp)?$/.test(path);
+    const safeAnchor=!!u.hash&&!u.search&&!isGoogleRoot&&!isDocsHost(name)&&safePublicFragment.test(u.hash)&&!privatePath.test(u.hash)&&!credential.test(u.hash);
+    if (u.search || (u.hash && !safeAnchor) || isGoogleRoot) {
+      return {url:u.origin+(isGoogleRoot?'/search':'/'),reopenUrl:null,
+        redactionReason:isGoogleRoot?'Search terms were withheld by your capture settings or the sensitive text filter.':
           u.search?'Privacy filter withheld unrecognized URL parameters.':'Privacy filter withheld the link fragment.',
-        title:isSearch?'Google search (query not saved)':name+' (address not saved)'};
+        title:isGoogleRoot?'Google search (query not saved)':name+' (address not saved)'};
     }
     const url = u.origin+u.pathname;
     const slug = path.split('/').filter(Boolean).at(-1)?.replace(/\.(?:html?|php|aspx?|pdf|md)$/i,'').replace(/[_+-]+/g,' ').trim();
