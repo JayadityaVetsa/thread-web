@@ -121,7 +121,7 @@ Test notes:
 - `npm run check` checks syntax of every `.js`/`.mjs` file, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
 - `npm test` is the default gate. It runs `check`, extension tests, held-out tests, and all regression scripts. It does not run the development benchmark.
 - `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions, and ui-regressions.
-- `npm run test:extension` runs Node tests of pure extension logic. No Chromium is installed in this environment, so service-worker, popup, welcome, options page, IndexedDB UI, and real `chrome.*` runtime behavior are not covered automatically.
+- `npm run test:extension` runs Node tests of pure extension logic. It does not cover the real Chrome service worker, popup, welcome page, options page, IndexedDB UI, or `chrome.*` runtime behavior.
 - `npm run test:heldout` runs 25 held-out scenarios.
 - `npm run eval:dev` is the development benchmark. It still fails 21 of 121 scenarios (100 pass), the same baseline as before the fixes; some failures are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Its scenarios and thresholds are unchanged, and it is not part of `npm test`. Run it for current numbers and read [audit/core.md](audit/core.md) for the evidence.
 - `.github/workflows/ci.yml` runs `npm test` on Node.js 20. It also runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
