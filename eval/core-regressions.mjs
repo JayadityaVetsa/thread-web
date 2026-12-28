@@ -14,6 +14,7 @@ import {readableAddress} from '../packages/core/journeys.mjs';
 import {normalizeStoredMap} from '../apps/day/map-model.mjs';
 import {validSavedMap} from '../apps/extension/store.mjs';
 import {scoreScenario} from './runner.mjs';
+import scenarios from './scenarios.mjs';
 
 const vocab = JSON.parse(await readFile(new URL('../models/potion/vocab.json', import.meta.url), 'utf8'));
 const buf = await readFile(new URL('../models/potion/weights.i8', import.meta.url));
@@ -1171,6 +1172,149 @@ check('readDay drops malformed descriptions and heading entries', () => {
   assert.deepEqual(data.events[1].headings, ['Good heading']);
   assert.equal('description' in data.events[2], false);
   assert.equal(data.events[2].headings, undefined);
+});
+
+const scenarioEvents = name => {
+  const scenario = scenarios.find(item => item.name === name);
+  const rows = scenario.rows.map((row, i) => ({ id: 'r' + i, url: row.url, pageTitle: row.title, description: row.description || '', time: clock + (row.timeOffset || i * M) }));
+  return readDay(rows).events;
+};
+
+check('explicit topic rules keep SQLite pages together and attach the matching keyboard query', () => {
+  const sqlite = analyzeDay(scenarioEvents('sqlite-debugging'), encode, false);
+  const sqliteThemes = sqlite.groups.filter(group => group.id !== 'loose');
+  assert.equal(sqliteThemes.length, 1);
+  assert.equal(sqliteThemes[0].kind, 'debugging');
+  assert.match(sqliteThemes[0].title, /SQLite/i);
+  assert.deepEqual(sqliteThemes[0].ids, ['v0', 'v1', 'v2', 'v3']);
+  assert.equal(sqlite.groups.some(group => group.kind === 'research-memory'), false);
+  assert.deepEqual(sqlite.groups.find(group => group.id === 'loose').ids, ['v4']);
+
+  const keyboard = analyzeDay(scenarioEvents('quiet-keyboard'), encode, false);
+  const keyboardThemes = keyboard.groups.filter(group => group.id !== 'loose');
+  assert.equal(keyboardThemes.length, 1);
+  assert.equal(keyboardThemes[0].kind, 'comparison');
+  assert.match(keyboardThemes[0].title, /Keyboard/i);
+  assert.deepEqual(keyboardThemes[0].ids, ['v0', 'v1', 'v2', 'v3', 'v4']);
+  assert.equal(keyboard.groups.some(group => group.kind === 'research-memory'), false);
+  assert.deepEqual(keyboard.groups.find(group => group.id === 'loose').ids, ['v5']);
+});
+
+check('cross-institution transfer pages become one topic and keep the Wikipedia detour loose', () => {
+  const out = analyzeDay(scenarioEvents('community-college-transfer'), encode, false);
+  const themes = out.groups.filter(group => group.id !== 'loose');
+  assert.equal(themes.length, 1);
+  assert.equal(themes[0].kind, 'topic');
+  assert.match(themes[0].title, /transfer/i);
+  assert.deepEqual(themes[0].ids, ['v0', 'v1', 'v2', 'v3', 'v4', 'v5']);
+  assert.deepEqual(out.groups.find(group => group.id === 'loose').ids, ['v6']);
+});
+
+check('restoreMap drops failed references, keeps usable ones, and clamps expanded to one branch', () => {
+  const data = readDay([
+    { id: 'r0', url: 'https://sqlite.org/wal.html', pageTitle: 'SQLite WAL', time: clock },
+    { id: 'r1', url: 'https://sqlite.org/isolation.html', pageTitle: 'Isolation', time: clock + M },
+    { id: 'r2', url: 'https://sqlite.org/busy.html', pageTitle: 'Just a moment...', time: clock + 2 * M },
+  ]);
+  assert.equal(data.events[2].failed, true);
+  const state = {
+    events: data.events,
+    groups: [{
+      id: 'g0', title: 'SQLite', ids: ['v0', 'v1'],
+      sources: ['v0', 'v2'],
+      facts: [{ text: 'fact', ids: ['v0', 'v2'], sourceIds: ['v0', 'v2'] }],
+      sections: [{ id: 's', title: 'Section', ids: ['v0', 'v2'] }],
+      options: [{ id: 'o', title: 'Option', sourceIds: ['v0', 'v2'] }],
+      nextQuestion: { text: 'Next?', ids: ['v0', 'v2'], sourceIds: ['v0', 'v2'] },
+      recap: {
+        found: [{ text: 'failed finding', sourceId: 'v2' }, { text: 'usable finding', sourceId: 'v0' }],
+        connections: [{ text: 'connection', sourceIds: ['v0', 'v2'] }],
+      },
+    }],
+    notes: [{ id: 'n0', kind: 'note', title: 'Note' }],
+    links: [
+      { a: 'g0', b: 'v2', user: true, reason: 'failed link', ids: ['v0', 'v2'] },
+      { a: 'g0', b: 'n0', user: true, reason: 'kept link', ids: ['v0', 'v2'] },
+    ],
+    hidden: ['v0:v2', 'g0:v0'],
+    positions: { g0: { x: 1, y: 2 }, v2: { x: 3, y: 4 } },
+    steps: [{ target: 'v2', body: 'failed step', done: false }, { target: 'g0', body: 'kept step', done: false }],
+    expanded: ['g0', 'n0'],
+    name: 'Failed refs', pasted: false, sources: [['cap-1', 'https://sqlite.org/wal.html']], demo: true,
+  };
+  const file = mapFile(state);
+  assert.deepEqual(file.sources, [['cap-1', 'https://sqlite.org/wal.html']]);
+  assert.equal(file.demo, true);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(JSON.parse(JSON.stringify(file)), reread.events);
+  assert.deepEqual(restored.sources, [['cap-1', 'https://sqlite.org/wal.html']]);
+  assert.equal(restored.demo, true);
+  const [rg] = restored.groups;
+  assert.deepEqual(rg.ids, ['v0', 'v1']);
+  assert.deepEqual(rg.sources, ['v0']);
+  assert.deepEqual(rg.facts, [{ text: 'fact', ids: ['v0'], sourceIds: ['v0'] }]);
+  assert.deepEqual(rg.sections, [{ id: 's', title: 'Section', ids: ['v0'] }]);
+  assert.deepEqual(rg.options, [{ id: 'o', title: 'Option', sourceIds: ['v0'] }]);
+  assert.deepEqual(rg.nextQuestion, { text: 'Next?', ids: ['v0'], sourceIds: ['v0'] });
+  assert.deepEqual(rg.recap.found, [{ text: 'usable finding', sourceId: 'v0' }]);
+  assert.deepEqual(rg.recap.connections, [{ text: 'connection', sourceIds: ['v0'] }]);
+  assert.equal(restored.links.length, 1);
+  assert.equal(restored.links[0].reason, 'kept link');
+  assert.deepEqual(restored.links[0].ids, ['v0']);
+  assert.deepEqual(restored.steps, [{ target: 'g0', body: 'kept step', done: false }]);
+  assert.deepEqual(restored.hidden, ['g0:v0']);
+  assert.deepEqual(Object.keys(restored.positions), ['g0']);
+  assert.deepEqual(restored.expanded, ['g0']);
+  assert.equal(restored.notes[0].id, 'n0');
+});
+
+check('restoreMap validates backup sources, demo, and note id loose', () => {
+  const data = readDay([{ id: 'r0', url: 'https://sqlite.org/wal.html', pageTitle: 'SQLite WAL', time: clock }]);
+  const state = { events: data.events, groups: [{ id: 'g0', title: 'SQLite', ids: ['v0'] }], notes: [{ id: 'n0', kind: 'note', title: 'Note' }],
+    links: [], hidden: [], positions: {}, steps: [], expanded: [], name: 'Sources', pasted: false };
+  const file = mapFile(state);
+  const reread = f => readDay(JSON.parse(JSON.stringify(f)), []).events;
+  for (const mutate of [
+    f => { f.sources = [['cap-1', 'http://sqlite.org/wal.html']]; },
+    f => { f.sources = [['x'.repeat(101), 'https://sqlite.org/wal.html']]; },
+    f => { f.sources = [['cap-1', 'https://sqlite.org/wal.html'], ['cap-2', 'https://sqlite.org/wal.html']]; },
+    f => { f.demo = 'yes'; },
+    f => { f.notes = [{ id: 'loose', kind: 'note', title: 'Bad note' }]; },
+  ]) {
+    const bad = structuredClone(file);
+    mutate(bad);
+    assert.throws(() => restoreMap(bad, reread(bad)), /Thread map/);
+  }
+});
+
+check('insights open questions do not depend on event order', () => {
+  const events = [
+    { id: 'q', time: clock, url: 'https://www.google.com/search?q=best+laptop+for+robotics', reopenUrl: 'https://www.google.com/search?q=best+laptop+for+robotics', pageTitle: 'best laptop for robotics', query: 'best laptop for robotics' },
+    { id: 'a', time: clock + M, url: 'https://example.org/laptop-a', reopenUrl: 'https://example.org/laptop-a', pageTitle: 'Laptop A' },
+    { id: 'b', time: clock + 2 * M, url: 'https://example.org/laptop-b', reopenUrl: 'https://example.org/laptop-b', pageTitle: 'Laptop B' },
+  ];
+  const groups = [{ id: 'g0', title: 'Laptop', ids: ['q', 'a', 'b'] }];
+  const sorted = insights(events, groups, []);
+  const reversed = insights([...events].reverse(), groups, []);
+  assert.deepEqual(reversed, sorted);
+  assert.deepEqual(sorted.open, []);
+  assert.equal(sorted.nextActions.some(action => /still open/.test(action.text)), false);
+});
+
+check('readDay rejects boolean, string, array, and object visit times', () => {
+  const data = readDay([
+    { id: 'ok', url: 'https://sqlite.org/wal.html', pageTitle: 'SQLite WAL', time: clock },
+    { id: 'bool', url: 'https://sqlite.org/wal.html', pageTitle: 'Boolean time', time: true },
+    { id: 'string', url: 'https://sqlite.org/wal.html', pageTitle: 'String time', time: String(clock) },
+    { id: 'array', url: 'https://sqlite.org/wal.html', pageTitle: 'Array time', time: [clock] },
+    { id: 'object', url: 'https://sqlite.org/wal.html', pageTitle: 'Object time', time: { value: clock } },
+    { id: 'usec-bool', url: 'https://sqlite.org/wal.html', pageTitle: 'Boolean usec', time_usec: true },
+    { id: 'visit-string', url: 'https://sqlite.org/wal.html', pageTitle: 'String visit', visitTime: String(clock) },
+    { id: 'usec-number', url: 'https://sqlite.org/isolation.html', pageTitle: 'Isolation', time_usec: (clock + M) * 1000 },
+  ]);
+  assert.equal(data.events.length, 2);
+  assert.equal(data.skipped, 6);
+  assert.deepEqual(data.events.map(event => event.time), [clock, clock + M]);
 });
 
 console.log('core regressions passed:', passed);

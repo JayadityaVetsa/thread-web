@@ -166,18 +166,33 @@ export function inferProjects(events = [], corrections = {}, encode) {
   for(const row of allRows){
     if(!known.get(row.id).rich&&remembered.has(row.key)&&!Object.hasOwn(assignments,row.id))assignments[row.id]=remembered.get(row.key);
   }
-  const researchInput=allRows.map(r=>known.get(r.id)).filter(e=>!/wikipedia/i.test(e?.url||''));
-  const research=inferResearch(researchInput,assignments,titles,notes,encode,{visitOnly,points,branches});
+  const has = (r,id) => Object.hasOwn(assignments,r.id) ? [assignments[r.id]].flat().includes(id) : null;
+  const ruleDirect=(r,rule)=>direct(r,rule)&&(!rule.constraint||rule.constraint.test(r.words));
+  const baseResearchInput=allRows.map(r=>known.get(r.id)).filter(e=>!/wikipedia/i.test(e?.url||''));
+  const baseResearch=inferResearch(baseResearchInput,assignments,titles,notes,encode,{visitOnly,points,branches});
+  // Search-anchored research threads keep their multi-search tree. Other rule
+  // matches take priority over automatic page-only research groups and lone
+  // queries; direct rule queries join the matching rule theme.
+  const searchAnchoredResearch=new Set(baseResearch.filter(p=>(p.sourceIds??[]).some(id=>known.get(id)?.query)).flatMap(p=>p.sourceIds??[]));
+  const ruleAnchors=new Map(rules.map(rule=>[rule.id,allRows.filter(r=>!known.get(r.id).query&&!searchAnchoredResearch.has(r.id)&&ruleDirect(r,rule)&&has(r,rule.id)!==false)]));
+  const activeRuleIds=new Set([...ruleAnchors].filter(([id,matches])=>matches.some(r=>has(r,id)===true)||unique(matches.map(r=>r.key||r.words)).length>=2).map(([id])=>id));
+  const ruleAnchored=new Set([...activeRuleIds].flatMap(id=>ruleAnchors.get(id).map(r=>r.id)));
+  const ruleQueryIds=new Set();
+  for(const rule of rules){
+    if(!activeRuleIds.has(rule.id))continue;
+    for(const r of allRows)if(known.get(r.id).query&&ruleDirect(r,rule)&&has(r,rule.id)!==false)ruleQueryIds.add(r.id);
+  }
+  const researchInput=baseResearchInput.filter(e=>!ruleAnchored.has(e.id)&&!ruleQueryIds.has(e.id));
+  const research=ruleAnchored.size||ruleQueryIds.size?inferResearch(researchInput,assignments,titles,notes,encode,{visitOnly,points,branches}):baseResearch;
   const semanticIds=new Set(research.flatMap(p=>p.sourceIds));
   // Normal captured visits (rich) are not reserved for search-anchored threads:
   // a person often navigates to known addresses directly, so let topic rules
   // group them into projects too. Search-anchored visits are already taken by
   // `semanticIds`, and manual assignments always win.
-  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(assignments[r.id]||!known.get(r.id).rich||!known.get(r.id).query));
+  const rows=allRows.filter(r=>!semanticIds.has(r.id)&&(ruleAnchored.has(r.id)||ruleQueryIds.has(r.id)||assignments[r.id]||!known.get(r.id).rich||!known.get(r.id).query));
   const assigned = new Set();
   const inferred = new Map(rules.map(rule=>[rule.id,rows.filter(r=>direct(r,rule))]));
   const nonLaptopIntent=new Set(['paper-reproduction','technical-debugging'].flatMap(id=>(inferred.get(id)??[]).map(r=>r.id)));
-  const has = (r,id) => Object.hasOwn(assignments,r.id) ? [assignments[r.id]].flat().includes(id) : null;
   const projects = rules.flatMap(rule=>{
     const explicit = rows.filter(r=>has(r,rule.id)===true && !assigned.has(r.id));
     const anchors = inferred.get(rule.id).filter(r=>has(r,rule.id)!==false && !assigned.has(r.id));

@@ -261,6 +261,35 @@ export function clusterTopics(rows, known, encode) {
     }
   }
 
+  // Separate clusters can still share one strong subject term across
+  // institutions (for example "transfer" across several college pages).
+  // Merge such clusters when a specific title term appears on both sides and
+  // covers at least half of their combined members, leaving detours outside.
+  let merged = true;
+  while (merged) {
+    merged = false;
+    const live = active.filter(x => clusters[x].members.length);
+    let best = null;
+    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
+      const ca = clusters[live[i]], cb = clusters[live[j]];
+      const combined = [...ca.members, ...cb.members];
+      if (combined.length < 3) continue;
+      const counts = new Map();
+      for (const m of combined) for (const key of m.titleSet) counts.set(key, (counts.get(key) ?? 0) + 1);
+      const need = Math.max(2, Math.ceil(combined.length * 0.5));
+      const shared = [...counts].filter(([key, count]) => {
+        if (count < need || specificity(encode, key) < 0.55 || isAmbiguous(key)) return false;
+        return ca.members.some(m => m.titleSet.has(key)) && cb.members.some(m => m.titleSet.has(key));
+      }).sort((a, b) => b[1] - a[1] || specificity(encode, b[0]) - specificity(encode, a[0]));
+      if (shared.length && (!best || shared[0][1] > best.count)) best = { a: live[i], b: live[j], count: shared[0][1] };
+    }
+    if (!best) break;
+    clusters[best.a].members = [...clusters[best.a].members, ...clusters[best.b].members];
+    clusters[best.b].members = [];
+    active = active.filter(x => x !== best.b);
+    merged = true;
+  }
+
   const out = [];
   for (const c of active) {
     const members = clusters[c].members;

@@ -1,4 +1,4 @@
-import {researchAddress,cleanText} from './capture.mjs';
+import {researchAddress,cleanText,canonicalPageAddress} from './capture.mjs';
 import {MAP_LIMITS,SAFE_MAP_ID} from './limits.mjs';
 
 // Remove sentence punctuation, quotes, and unmatched closing brackets from a
@@ -96,9 +96,10 @@ function copy(value){
 export function mapFile(state){
  const {events,groups,notes,hidden,expanded,links,positions,name}=state;
  // A backup is an independent snapshot. Mutating it must not change the live map.
- return {format:'thread-map',version:2,events:events.map(e=>copy(backupEvent(e))),
-   groups:copy(groups),notes:copy(notes),hidden:copy(hidden),expanded:copy(expanded),
-   links:copy(links),positions:copy(positions),name,steps:copy(state.steps??[]),pasted:!!state.pasted};
+   return {format:'thread-map',version:2,events:events.map(e=>copy(backupEvent(e))),
+    groups:copy(groups),notes:copy(notes),hidden:copy(hidden),expanded:copy(expanded),
+    links:copy(links),positions:copy(positions),name,steps:copy(state.steps??[]),
+    sources:copy(state.sources??[]),demo:state.demo===true,pasted:!!state.pasted};
 }
 
 // All URLs come from the freshly filtered visits. Treat every imported label
@@ -141,6 +142,9 @@ export function restoreMap(file,events){
  for(const rest of slots.values())if(rest.length)invalid();
  const visit=id=>typeof id==='string'&&eventIds.has(id)?ids.get(id):invalid();
  const ref=id=>typeof id==='string'?ids.get(id)||invalid():invalid();
+ // Failed backup rows stay in events but cannot be theme evidence or targets.
+ const eventRef=id=>{const mapped=ref(id);return fresh.get(mapped)?.failed?null:mapped};
+ const usableVisits=(value,max=MAP_LIMITS.events)=>list(value,max).map(visit).filter(mapped=>!fresh.get(mapped)?.failed);
  const occupied=new Set();
  const fileGroups=list(file.groups,Math.max(2000,events.length*2));
  // Register every group id before reading recap connections so a connection
@@ -170,23 +174,30 @@ export function restoreMap(file,events){
      return day;
    });
    if(g.goal!==undefined)result.goal=text(g.goal,MAP_LIMITS.groupGoal);
-   if(g.sources!==undefined)result.sources=list(g.sources,events.length).map(visit);
-   if(g.facts!==undefined)result.facts=list(g.facts,MAP_LIMITS.facts).map(f=>{
+   if(g.sources!==undefined)result.sources=usableVisits(g.sources,events.length);
+   if(g.facts!==undefined)result.facts=list(g.facts,MAP_LIMITS.facts).flatMap(f=>{
      if(!f||typeof f!=='object')invalid();
-     return {text:text(f.text,MAP_LIMITS.factText),ids:list(f.ids,events.length).map(visit)};
+     const ids=usableVisits(f.ids,events.length);
+     if(!ids.length)return [];
+     const fact={text:text(f.text,MAP_LIMITS.factText),ids};
+     if(f.sourceIds!==undefined)fact.sourceIds=usableVisits(f.sourceIds,events.length);
+     return [fact];
    });
-   if(g.sections!==undefined)result.sections=list(g.sections,MAP_LIMITS.sections).map(s=>{
+   if(g.sections!==undefined)result.sections=list(g.sections,MAP_LIMITS.sections).flatMap(s=>{
      if(!s||typeof s!=='object')invalid();
-     const section={id:text(s.id??'',MAP_LIMITS.sectionId),title:text(s.title??'',MAP_LIMITS.sectionTitle),ids:list(s.sourceIds??s.ids??[],events.length).map(visit)};
+     const ids=usableVisits(s.sourceIds??s.ids??[],events.length);
+     if(!ids.length)return [];
+     const section={id:text(s.id??'',MAP_LIMITS.sectionId),title:text(s.title??'',MAP_LIMITS.sectionTitle),ids};
      if(s.detail!==undefined&&s.detail!==null)section.detail=text(s.detail,MAP_LIMITS.sectionDetail);
      if(typeof s.query==='string')section.query=text(s.query,MAP_LIMITS.sectionQuery);
      else if(typeof s.query==='boolean')section.query=s.query;
-     return section;
+     return [section];
    });
    if(g.nextQuestion!==undefined&&g.nextQuestion!==null){
      const q=g.nextQuestion;
      if(typeof q!=='object'||Array.isArray(q))invalid();
-     const next={text:text(q.text,MAP_LIMITS.nextQuestion),ids:list(q.ids??[],events.length).map(visit)};
+     const next={text:text(q.text,MAP_LIMITS.nextQuestion),ids:usableVisits(q.ids??[],events.length)};
+     if(q.sourceIds!==undefined)next.sourceIds=usableVisits(q.sourceIds,events.length);
      if(typeof q.from==='string')next.from=text(q.from,MAP_LIMITS.nextQuestionFrom);
      result.nextQuestion=next;
    }
@@ -198,9 +209,14 @@ export function restoreMap(file,events){
        if(r[key]!==undefined&&r[key]!==null)recap[key]=text(r[key],MAP_LIMITS.recapText);
      }
      if(typeof r.status==='string')recap.status=text(r.status,MAP_LIMITS.recapStatus);
-     if(r.found!==undefined)recap.found=list(r.found,MAP_LIMITS.recapFound).map(f=>{
+     if(r.found!==undefined)recap.found=list(r.found,MAP_LIMITS.recapFound).flatMap(f=>{
        if(!f||typeof f!=='object')invalid();
-       return {text:text(f.text,MAP_LIMITS.recapText),sourceId:visit(f.sourceId)};
+       const mapped=visit(f.sourceId);
+       if(fresh.get(mapped)?.failed)return [];
+       const item={text:text(f.text,MAP_LIMITS.recapText),sourceId:mapped};
+       if(f.ids!==undefined)item.ids=usableVisits(f.ids,events.length);
+       if(f.sourceIds!==undefined)item.sourceIds=usableVisits(f.sourceIds,events.length);
+       return [item];
      });
      if(r.connections!==undefined)recap.connections=list(r.connections,MAP_LIMITS.recapConnections).map(c=>{
        if(typeof c==='string')return {text:text(c,MAP_LIMITS.connectionText)};
@@ -208,7 +224,7 @@ export function restoreMap(file,events){
        const out={text:text(c.text??'',MAP_LIMITS.connectionText)};
        if(typeof c.kind==='string')out.kind=text(c.kind,MAP_LIMITS.connectionKind);
        if(c.other!==undefined)out.other=ref(c.other);
-       if(c.sourceIds!==undefined)out.sourceIds=list(c.sourceIds,events.length).map(visit);
+       if(c.sourceIds!==undefined)out.sourceIds=usableVisits(c.sourceIds,events.length);
        return out;
      });
      if(r.options!==undefined)recap.options=list(r.options,MAP_LIMITS.options).map(option=>{
@@ -217,12 +233,12 @@ export function restoreMap(file,events){
      });
      result.recap=recap;
    }
-   if(g.options!==undefined)result.options=list(g.options,MAP_LIMITS.options).map(o=>{
-     if(Array.isArray(o)&&o.length===2)return {id:text(o[0],MAP_LIMITS.optionId),title:text(o[1],MAP_LIMITS.optionTitle)};
+   if(g.options!==undefined)result.options=list(g.options,MAP_LIMITS.options).flatMap(o=>{
+     if(Array.isArray(o)&&o.length===2)return [{id:text(o[0],MAP_LIMITS.optionId),title:text(o[1],MAP_LIMITS.optionTitle)}];
      if(!o||typeof o!=='object')invalid();
      const out={id:text(o.id,MAP_LIMITS.optionId),title:text(o.title,MAP_LIMITS.optionTitle)};
-     if(o.sourceIds!==undefined)out.sourceIds=list(o.sourceIds,events.length).map(visit);
-     return out;
+     if(o.sourceIds!==undefined){out.sourceIds=usableVisits(o.sourceIds,events.length);if(!out.sourceIds.length)return [];}
+     return [out];
    });
    return result;
  });
@@ -230,34 +246,54 @@ export function restoreMap(file,events){
  if(occupied.size!==required)invalid();
  const notes=list(file.notes,MAP_LIMITS.notes).map((n,i)=>{
    if(!n||typeof n!=='object')invalid();
+   if(n.id==='loose')invalid();
    const id='n'+i;remember(n.id,id);
    const out={id,title:text(n.title??'',MAP_LIMITS.noteTitle),kind:n.kind==='word'?'word':'note'};
    if(n.titleOverride!==undefined)out.titleOverride=text(n.titleOverride,MAP_LIMITS.noteTitleOverride);
    return out;
  });
- const links=list(file.links,MAP_LIMITS.links).map(l=>{
+ const links=list(file.links,MAP_LIMITS.links).flatMap(l=>{
    if(!l||typeof l!=='object')invalid();
-   const out={a:ref(l.a),b:ref(l.b),user:!!l.user,reason:text(l.reason??'',MAP_LIMITS.linkReason),ids:list(l.ids??[],Math.min(events.length,MAP_LIMITS.linkIds)).map(visit)};
+   const a=eventRef(l.a),b=eventRef(l.b);
+   if(a===null||b===null||a===b)return [];
+   const out={a,b,user:!!l.user,reason:text(l.reason??'',MAP_LIMITS.linkReason),ids:usableVisits(l.ids??[],Math.min(events.length,MAP_LIMITS.linkIds))};
    if(l.score!==undefined){if(!finite(l.score,1000000))invalid();out.score=l.score}
-   return out;
+   return [out];
  });
  const hidden=list(file.hidden,MAP_LIMITS.hidden).flatMap(key=>{
    const parts=text(key,MAP_LIMITS.hiddenKey).split(':');
-   return parts.length===2&&parts.every(id=>ids.has(id))?[parts.map(ref).sort().join(':')]:[];
+   if(parts.length!==2||!parts.every(id=>ids.has(id)))return [];
+   const mapped=parts.map(eventRef);
+   if(mapped.some(id=>!id)||mapped[0]===mapped[1])return [];
+   return [mapped.slice().sort().join(':')];
  });
  if(file.positions!==undefined&&(typeof file.positions!=='object'||file.positions===null||Array.isArray(file.positions)))invalid();
  const positions={};
  for(const [key,pos] of Object.entries(file.positions??{})){
    if(!ids.has(key))continue;
+   const mapped=eventRef(key);
+   if(!mapped)continue;
    if(!pos||typeof pos!=='object'||!finite(pos.x)||!finite(pos.y))invalid();
-   positions[ref(key)]={x:pos.x,y:pos.y};
+   positions[mapped]={x:pos.x,y:pos.y};
  }
- const steps=list(file.steps??[],MAP_LIMITS.steps).map(s=>{
+ const steps=list(file.steps??[],MAP_LIMITS.steps).flatMap(s=>{
    if(!s||typeof s!=='object')invalid();
-   const target=ref(s.target),body=text(s.body,MAP_LIMITS.stepBody).trim();
+   const target=eventRef(s.target),body=text(s.body,MAP_LIMITS.stepBody).trim();
    if(!body||typeof s.done!=='boolean')invalid();
-   return {target,body,done:s.done};
+   return target?[{target,body,done:s.done}]:[];
  });
- return {events,groups,notes,links,positions,hidden,steps,pasted:file.pasted===true,
-   expanded:optionalList(file.expanded,MAP_LIMITS.expanded).map(ref),name:text(file.name??'',MAP_LIMITS.name)};
+ const rawSources=file.sources===undefined?[]:file.sources;
+ if(!Array.isArray(rawSources)||rawSources.length>Math.min(MAP_LIMITS.sources,events.length))invalid();
+ const sources=rawSources.map(pair=>{
+   if(!Array.isArray(pair)||pair.length!==2)invalid();
+   const [captureId,address]=pair;
+   const captureOk=captureId===undefined||captureId===null||
+     (typeof captureId==='string'&&captureId.length>0&&captureId.length<=100)||
+     (typeof captureId==='number'&&Number.isFinite(captureId));
+   if(!captureOk||!canonicalPageAddress(address))invalid();
+   return [captureId,address];
+ });
+ if(file.demo!==undefined&&typeof file.demo!=='boolean')invalid();
+ return {events,groups,notes,links,positions,hidden,steps,sources,demo:file.demo===true,pasted:file.pasted===true,
+   expanded:optionalList(file.expanded,MAP_LIMITS.expanded).map(eventRef).filter(Boolean).slice(0,1),name:text(file.name??'',MAP_LIMITS.name)};
 }
