@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 // Focused regression checks for shared static tooling.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { moduleImports, relativeImports, disallowedRuntimeImports, manifestPolicyProblems } from '../scripts/checks-lib.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 assert.deepEqual(
   moduleImports(`
@@ -165,10 +172,25 @@ assert.deepEqual(
   'runtime modules reject node builtins and bare packages',
 );
 assert.deepEqual(disallowedRuntimeImports("export { x } from './ok.mjs'; import('./also-ok.mjs');"), []);
+assert.deepEqual(moduleImports("const p = './x.mjs'; import(p);"), [], 'computed imports are not static specifiers');
+assert.deepEqual(
+  disallowedRuntimeImports("const p = './x.mjs'; import(p);"),
+  ['<computed dynamic import>'],
+  'computed dynamic imports fail closed in runtime policy',
+);
+assert.deepEqual(
+  disallowedRuntimeImports('const name = "x"; await import(`./${name}.mjs`);'),
+  ['<computed dynamic import>'],
+  'computed template dynamic imports fail closed in runtime policy',
+);
+assert.deepEqual(disallowedRuntimeImports("const p = './x.mjs'; import('./ok.mjs');"), []);
 
 const validManifest = {
   permissions: ['storage', 'tabs', 'alarms'],
   optional_permissions: ['history'],
+  content_security_policy: {
+    extension_pages: "default-src 'self'; script-src 'self'; object-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+  },
 };
 assert.deepEqual(manifestPolicyProblems(validManifest), []);
 assert.ok(manifestPolicyProblems({ ...validManifest, host_permissions: ['<all_urls>'] }).some(p => /host_permissions/.test(p)));
@@ -176,5 +198,44 @@ assert.ok(manifestPolicyProblems({ ...validManifest, content_scripts: [{ matches
 assert.ok(manifestPolicyProblems({ ...validManifest, optional_permissions: ['history', 'bookmarks'] }).some(p => /optional permission/.test(p)));
 assert.ok(manifestPolicyProblems({ ...validManifest, permissions: ['storage', 'tabs', 'alarms', 'cookies'] }).some(p => /permission is not allowed/.test(p)));
 assert.ok(manifestPolicyProblems({ ...validManifest, permissions: ['storage', 'tabs', 'alarms', 'storage'] }).some(p => /repeated/.test(p)));
+assert.ok(manifestPolicyProblems({ ...validManifest, web_accessible_resources: [{ resources: ['*'], matches: ['<all_urls>'] }] }).some(p => /web_accessible_resources/.test(p)), 'web accessible resources rejected');
+assert.ok(manifestPolicyProblems({ ...validManifest, externally_connectable: { matches: ['*://*/*'] } }).some(p => /externally_connectable/.test(p)), 'external connections rejected');
+assert.ok(manifestPolicyProblems({ ...validManifest, devtools_page: 'apps/extension/popup.html' }).some(p => /devtools_page/.test(p)), 'devtools page rejected');
+assert.ok(manifestPolicyProblems({ ...validManifest, chrome_url_overrides: { newtab: 'index.html' } }).some(p => /chrome_url_overrides/.test(p)), 'URL overrides rejected');
+assert.ok(manifestPolicyProblems({ ...validManifest, side_panel: { default_path: 'apps/extension/popup.html' } }).some(p => /side_panel/.test(p)), 'side panel rejected');
+for (const csp of [
+  { extension_pages: "default-src *; script-src * 'unsafe-eval'" },
+  { extension_pages: "default-src 'self'; script-src 'self' https://evil.example; object-src 'self'" },
+  { extension_pages: "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'self'" },
+  { extension_pages: "default-src 'self'; script-src 'self'" },
+  { extension_pages: "default-src 'self'; script-src 'self'; object-src 'self'", sandbox: "allow-scripts" },
+]) {
+  assert.ok(manifestPolicyProblems({ ...validManifest, content_security_policy: csp }).length > 0, 'unsafe CSP rejected: ' + JSON.stringify(csp));
+}
+assert.deepEqual(manifestPolicyProblems({ ...validManifest, web_accessible_resources: [], externally_connectable: {}, chrome_url_overrides: {} }), []);
+
+// Symlinks in runtime folders must fail both check and package validation.
+const fixture = await mkdtemp(join(tmpdir(), 'thread-tooling-'));
+try {
+  for (const name of ['apps', 'packages', 'models', 'scripts']) {
+    await cp(join(root, name), join(fixture, name), { recursive: true });
+  }
+  for (const name of ['index.html', 'manifest.json', 'LICENSE', 'package.json', 'README.md']) {
+    await cp(join(root, name), join(fixture, name));
+  }
+  await symlink(join(fixture, 'README.md'), join(fixture, 'apps', 'r5-symlink-test.txt'));
+  assert.throws(() => execFileSync(process.execPath, ['scripts/check.mjs'], { cwd: fixture, stdio: 'pipe' }), error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /SYMLINK/.test(output);
+  }, 'check must reject symlinks in runtime folders');
+  assert.throws(() => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
+    cwd: fixture, stdio: 'pipe', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/thread-extension' },
+  }), error => {
+    const output = String(error.stderr || '') + String(error.stdout || '');
+    return error.status !== 0 && /Symbolic link/.test(output);
+  }, 'package must reject symlinks in runtime folders');
+} finally {
+  await rm(fixture, { recursive: true, force: true });
+}
 
 console.log('tooling regressions passed');

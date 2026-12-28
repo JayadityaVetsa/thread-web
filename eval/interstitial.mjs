@@ -11,7 +11,10 @@ const rows=[
  {id:'r1',url:'https://sqlite.org/isolation.html',pageTitle:'Just a moment...',time:clock+60000},
 ];
 const data=readDay(rows);
-const ev=data.events.find(e=>e.pageTitle==='Just a moment...');
-if(!ev){ console.log('interstitial skipped at capture (ok)'); process.exit(0); }
-if(!ev.failed||ev.reopenUrl!==null){ console.error('FAIL: not marked failed'); process.exit(1); }
+const failed=data.events.filter(e=>e.failed===true);
+const usable=data.events.filter(e=>e.failed!==true);
+const ev=failed[0];
+if(data.events.length!==2||failed.length!==1||usable.length!==1||!ev||ev.reopenUrl!==null||ev.url!=='https://sqlite.org/isolation.html'||usable[0].reopenUrl!=='https://sqlite.org/wal.html'){
+ console.error('FAIL: interstitial row was not captured as exactly one failed row',JSON.stringify(data.events));process.exit(1);
+}
 console.log('interstitial check passed');

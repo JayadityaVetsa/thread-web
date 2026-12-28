@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
@@ -36,10 +37,11 @@ function request(port, path, { method = 'GET', host } = {}) {
   });
 }
 
-async function withServer(env, callback) {
+async function withServer(env, callback, options = {}) {
   const port = env.PORT !== undefined ? Number(env.PORT) : await freePort();
-  const child = spawn(process.execPath, ['scripts/serve.mjs'], {
-    cwd: root,
+  const script = options.script || join(root, 'scripts', 'serve.mjs');
+  const child = spawn(process.execPath, [script], {
+    cwd: options.cwd || root,
     env: { ...process.env, ...env, PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -74,6 +76,7 @@ async function collectFiles(dir, base = dir) {
   const result = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
+    if (entry.isSymbolicLink()) failPackage(`symbolic link in package: ${relative(base, path).split(sep).join('/')}`);
     if (entry.isDirectory()) result.push(...await collectFiles(path, base));
     else if (entry.isFile()) result.push(relative(base, path).split(sep).join('/'));
   }
@@ -95,9 +98,11 @@ async function checkPackage() {
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
     assert.equal(manifest.version, pkg.version, 'manifest and package versions must match');
     assert.deepEqual(manifestPolicyProblems(manifest), [], 'manifest privacy policy');
-    const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
-    for (const name of top) {
-      assert.ok(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models'].includes(name), `unexpected top-level package item: ${name}`);
+    const topEntries = await readdir(out, { withFileTypes: true });
+    const top = topEntries.map(entry => entry.name);
+    for (const entry of topEntries) {
+      assert.equal(entry.isSymbolicLink(), false, `symbolic link in package: ${entry.name}`);
+      assert.ok(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models'].includes(entry.name), `unexpected top-level package item: ${entry.name}`);
     }
     const files = await collectFiles(out);
     const packaged = new Set(files);
@@ -147,16 +152,28 @@ async function checkServer() {
     assert.equal((await request(port, '/', { host: 'rebind.example' })).status, 403, 'foreign Host rejected on loopback');
     assert.equal((await request(port, '/', { host: `localhost:${port}` })).status, 200, 'localhost Host allowed');
     assert.equal((await request(port, '/', { host: `127.0.0.1:${port}` })).status, 200, 'loopback IP Host allowed');
-    const escape = join(root, 'models', 'round4-escape-test.json');
-    try {
-      await symlink(join(root, 'README.md'), escape);
-      assert.equal((await request(port, '/models/round4-escape-test.json')).status, 403, 'symlink escaping public roots rejected');
-    } catch (error) {
-      if (error?.code !== 'EEXIST' && error?.code !== 'EPERM') throw error;
-    } finally {
-      await rm(escape, { force: true });
-    }
+    assert.equal((await request(port, '/', { host: '[::1]evil.com' })).status, 403, 'malformed bracketed Host rejected');
+    assert.equal((await request(port, '/', { host: '[::1]evil.com:80' })).status, 403, 'malformed bracketed Host with port rejected');
+    assert.equal((await request(port, '/', { host: `[::1]:${port}` })).status, 200, 'bracketed IPv6 loopback Host allowed');
   });
+
+  // Exercise symlink escape from a temporary fixture, not the repository tree.
+  const fixture = await mkdtemp(join(tmpdir(), 'thread-serve-'));
+  try {
+    await mkdir(join(fixture, 'scripts'));
+    await mkdir(join(fixture, 'models'));
+    await copyFile(join(root, 'scripts', 'serve.mjs'), join(fixture, 'scripts', 'serve.mjs'));
+    await writeFile(join(fixture, 'index.html'), '<!doctype html><title>fixture</title>');
+    await writeFile(join(fixture, 'README.md'), 'outside public roots');
+    await writeFile(join(fixture, 'models', 'vocab.json'), '{}');
+    await symlink(join(fixture, 'README.md'), join(fixture, 'models', 'escape.json'));
+    await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '' }, async port => {
+      assert.equal((await request(port, '/models/vocab.json')).status, 200, 'fixture public file served');
+      assert.equal((await request(port, '/models/escape.json')).status, 403, 'symlink escaping public roots rejected');
+    }, { script: join(fixture, 'scripts', 'serve.mjs'), cwd: fixture });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
 
   await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '', PORT: '0' }, async port => {
     assert.equal((await request(port, '/')).status, 200, 'PORT=0 logs and serves the assigned port');

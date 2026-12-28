@@ -218,12 +218,12 @@ function tokenize(source) {
   return tokens;
 }
 
-// Return every module specifier found in static imports/exports, literal
-// dynamic imports, and new URL('...', import.meta.url). Comments, strings,
-// template text, and regex literals do not produce specifiers.
-export function moduleImports(source) {
+// Return static specifiers plus a count of computed dynamic imports. Runtime
+// policy uses the count to fail closed when a specifier is not literal.
+function scanModuleImports(source) {
   const tokens = tokenize(source);
   const found = [];
+  let computed = 0;
   const staticSpecifier = token => token?.type === 'string' || token?.type === 'template' ? token.value : null;
   const parenthesizedSpecifier = start => {
     let index = start, opens = 0;
@@ -248,6 +248,7 @@ export function moduleImports(source) {
       if (next?.type === 'punct' && next.value === '(') {
         const argument = parenthesizedSpecifier(i + 2);
         if (argument) found.push(argument.value);
+        else computed++;
         continue;
       }
       if (next?.type === 'punct' && next.value === '.') continue; // import.meta
@@ -283,7 +284,14 @@ export function moduleImports(source) {
       if (tail.includes('import.meta.url')) found.push(argument.value);
     }
   }
-  return [...new Set(found)];
+  return { found: [...new Set(found)], computed };
+}
+
+// Return every static module specifier found in imports/exports, literal dynamic
+// imports, and new URL('...', import.meta.url). Comments, strings, template
+// text, and regex literals do not produce specifiers.
+export function moduleImports(source) {
+  return scanModuleImports(source).found;
 }
 
 // Return unique relative specifiers referenced by static imports, re-exports,
@@ -297,10 +305,49 @@ export function relativeImports(source) {
   return [...new Set(found)];
 }
 
-// Runtime browser modules must use only relative imports. Node builtins,
-// bare packages, data: URLs, and remote URLs are not browser-loadable here.
+// Runtime browser modules must use only relative static imports. Node builtins,
+// bare packages, data: URLs, remote URLs, and computed dynamic imports are not
+// browser-loadable under this policy.
 export function disallowedRuntimeImports(source) {
-  return moduleImports(source).filter(specifier => !specifier.startsWith('.'));
+  const { found, computed } = scanModuleImports(source);
+  const problems = found.filter(specifier => !specifier.startsWith('.'));
+  if (computed) problems.push('<computed dynamic import>');
+  return problems;
+}
+
+function cspProblems(csp) {
+  const problems = [];
+  if (!csp || typeof csp !== 'object' || Array.isArray(csp)) return ['content_security_policy must be an object'];
+  for (const key of Object.keys(csp)) {
+    if (key !== 'extension_pages') problems.push(`content_security_policy.${key} is not allowed`);
+  }
+  const policy = csp.extension_pages;
+  if (typeof policy !== 'string' || !policy.trim()) {
+    problems.push('content_security_policy.extension_pages must be a policy string');
+    return problems;
+  }
+  const directives = new Map();
+  for (const part of policy.split(';')) {
+    const tokens = part.trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) continue;
+    const name = tokens.shift().toLowerCase();
+    directives.set(name, tokens.map(token => token.toLowerCase()));
+  }
+  for (const required of ['default-src', 'script-src', 'object-src']) {
+    const values = directives.get(required);
+    if (!values || values.length !== 1 || values[0] !== "'self'") {
+      problems.push(`${required} must be exactly 'self'`);
+    }
+  }
+  for (const [name, values] of directives) {
+    for (const token of values) {
+      if (token === "'self'") continue;
+      if (name === 'img-src' && token === 'data:') continue;
+      if (name === 'style-src' && token === "'unsafe-inline'") continue;
+      problems.push(`content_security_policy ${name} contains disallowed source: ${token}`);
+    }
+  }
+  return problems;
 }
 
 // Enforce the documented privacy boundary in the extension manifest.
@@ -334,6 +381,28 @@ export function manifestPolicyProblems(manifest) {
   }
   if (manifest.content_scripts !== undefined && (!Array.isArray(manifest.content_scripts) || manifest.content_scripts.length)) {
     problems.push('content_scripts must be empty');
+  }
+  if (manifest.web_accessible_resources !== undefined) {
+    if (!Array.isArray(manifest.web_accessible_resources) || manifest.web_accessible_resources.length) {
+      problems.push('web_accessible_resources must be empty or absent');
+    }
+  }
+  if (manifest.externally_connectable !== undefined) {
+    const external = manifest.externally_connectable;
+    const empty = external && typeof external === 'object' && !Array.isArray(external) &&
+      Object.values(external).every(value => Array.isArray(value) ? value.length === 0 : value == null);
+    if (!empty) problems.push('externally_connectable is not allowed');
+  }
+  if (manifest.devtools_page !== undefined) problems.push('devtools_page is not allowed');
+  if (manifest.chrome_url_overrides !== undefined) {
+    const overrides = manifest.chrome_url_overrides;
+    if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || Object.keys(overrides).length) {
+      problems.push('chrome_url_overrides is not allowed');
+    }
+  }
+  if (manifest.side_panel !== undefined) problems.push('side_panel is not allowed');
+  if (manifest.content_security_policy !== undefined) {
+    problems.push(...cspProblems(manifest.content_security_policy));
   }
   return problems;
 }

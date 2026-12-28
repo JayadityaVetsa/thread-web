@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Syntax check for every module and JSON file, plus manifest assets and the
 // bundled local model. No network access and no dependency install needed.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, extname, resolve, sep, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,11 +18,23 @@ function fail(label, file, message) {
 }
 
 function walk(dir) {
-  for (const name of readdirSync(dir)) {
-    if (skip.has(name)) continue;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const name = entry.name;
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) walk(path);
-    else files.push(path);
+    if (entry.isSymbolicLink()) { fail('SYMLINK', path, 'symbolic links are not allowed in the source tree'); continue; }
+    if (skip.has(name)) continue;
+    if (entry.isDirectory()) walk(path);
+    else if (entry.isFile()) files.push(path);
+  }
+}
+
+function rejectSymlinks(dir) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isSymbolicLink()) fail('SYMLINK', path, 'symbolic links are not allowed in the source tree');
+    else if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') rejectSymlinks(path);
   }
 }
 
@@ -56,7 +68,8 @@ function checkManifest() {
     const target = resolve(root, relative);
     if (target !== root && !target.startsWith(root + sep)) { fail('MANIFEST', relative, 'must stay inside the extension'); continue; }
     let info;
-    try { info = statSync(target); } catch { fail('MANIFEST', relative, 'referenced file is missing'); continue; }
+    try { info = lstatSync(target); } catch { fail('MANIFEST', relative, 'referenced file is missing'); continue; }
+    if (info.isSymbolicLink()) { fail('MANIFEST', relative, 'referenced file must not be a symbolic link'); continue; }
     if (!info.isFile() || info.size === 0) { fail('MANIFEST', relative, 'referenced file is empty'); continue; }
     if (extname(target).toLowerCase() === '.png' && sizes.size) {
       let png;
@@ -74,12 +87,13 @@ function checkManifest() {
 }
 
 function checkModel() {
+  rejectSymlinks(join(root, 'models'));
   const dir = join(root, 'models', 'potion');
   const path = name => join(dir, name);
   for (const name of ['vocab.json', 'weights.i8', 'LICENSE']) {
     try {
-      const info = statSync(path(name));
-      if (!info.isFile() || info.size === 0) fail('MODEL', path(name), 'missing or empty');
+      const info = lstatSync(path(name));
+      if (info.isSymbolicLink() || !info.isFile() || info.size === 0) fail('MODEL', path(name), 'missing, empty, or a symbolic link');
     } catch { fail('MODEL', path(name), 'missing or empty'); }
   }
   try {

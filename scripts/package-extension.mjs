@@ -2,7 +2,7 @@
 // Build a runtime-only unpacked extension in dist/thread-extension.
 // No dependencies and no network access. Development notes, audits, tests,
 // scripts, and git metadata are never copied.
-import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
@@ -31,15 +31,30 @@ async function collectFiles(dir, base = dir) {
   const result = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
+    if (entry.isSymbolicLink()) fail(`Symbolic link is not allowed in package: ${relative(base, path).split(sep).join('/')}`);
     if (entry.isDirectory()) result.push(...await collectFiles(path, base));
     else if (entry.isFile()) result.push(relative(base, path).split(sep).join('/'));
   }
   return result;
 }
 
+async function assertNoSymlinks(dir, label) {
+  let info;
+  try { info = await lstat(dir); } catch { fail(`Missing runtime folder: ${label}`); }
+  if (info.isSymbolicLink()) fail(`Symbolic link is not allowed in runtime tree: ${label}`);
+  if (!info.isDirectory()) fail(`Runtime path is not a directory: ${label}`);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    const rel = relative(root, path).split(sep).join('/');
+    if (entry.isSymbolicLink()) fail(`Symbolic link is not allowed in runtime tree: ${rel}`);
+    if (entry.isDirectory()) await assertNoSymlinks(path, rel);
+  }
+}
+
 async function copyRuntimeDir(name) {
   const source = join(root, name);
   if (!await exists(source)) fail(`Missing runtime folder: ${name}`);
+  await assertNoSymlinks(source, name);
   await cp(source, join(out, name), {
     recursive: true,
     filter: sourcePath => {
@@ -67,6 +82,7 @@ async function main() {
   for (const file of ['manifest.json', 'index.html', 'LICENSE']) {
     const source = join(root, file);
     if (!await exists(source)) fail(`Missing runtime file: ${file}`);
+    if ((await lstat(source)).isSymbolicLink()) fail(`Symbolic link is not allowed in runtime tree: ${file}`);
     await cp(source, join(out, file));
   }
   for (const dir of ['apps', 'packages', 'models/potion']) await copyRuntimeDir(dir);

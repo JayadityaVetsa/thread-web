@@ -2,6 +2,7 @@
 // Tiny static server for local preview. No dependencies, no network calls out.
 // It serves only runtime files (the home page, apps/, packages/, models/).
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,11 +33,16 @@ function insideReal(parent, file) {
 }
 
 function hostKey(value) {
-  let text = String(value ?? '').trim().toLowerCase();
+  const text = String(value ?? '').trim().toLowerCase();
   if (!text) return '';
   if (text.startsWith('[')) {
     const end = text.indexOf(']');
-    if (end >= 0) return text.slice(0, end + 1);
+    if (end < 0) return '';
+    const address = text.slice(1, end);
+    const rest = text.slice(end + 1);
+    if (isIP(address) !== 6) return '';
+    if (rest && !/^:\d+$/.test(rest)) return '';
+    return `[${address}]`;
   }
   return text.replace(/:\d+$/, '');
 }
