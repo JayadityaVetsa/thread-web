@@ -88,7 +88,8 @@ for (const url of [
 for (const url of [
   'https://platform.openai.com/docs/api-reference/messages',
   'https://docs.example.org/assistant/guide',
-  'https://example.org/chat-docs/guide',
+  'https://docs.example.org/bank/transfer',
+  'https://example.org/docs/guide',
 ]) {
   check('public docs path allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
 }
@@ -99,10 +100,19 @@ for (const url of ['https://example.com/chat/docs/abc', 'https://example.com/mes
 for (const url of ['https://example.com/docs/chat/abc', 'https://example.com/docs/console/guide', 'https://example.com/docs/people/alice']) {
   check('docs before chat or route stays allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
 }
-for (const url of ['https://example.com/u/alice', 'https://example.com/members/alice', 'https://example.com/people/alice', 'https://example.com/bank/transfer', 'https://example.com/console/home']) {
+for (const url of ['https://example.com/u/alice', 'https://example.com/members/alice', 'https://example.com/people/alice', 'https://example.com/bank/transfer', 'https://example.com/console/home', 'https://example.com/bank', 'https://example.com/console', 'https://example.com/not-docs/bank/transfer', 'https://example.com/chat-docs/guide', 'https://example.com/chat-docs/u/alice', 'https://example.com/chat-docs/chat/abc', 'https://example.com/not-docs/chat/abc']) {
   check('common account route blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null && withheldRule(url) === 'account');
 }
-check('public profile article slug still allowed', sanitizeProjectUrl('https://example.com/u/how-to-manage-accounts')?.reopenUrl === 'https://example.com/u/how-to-manage-accounts');
+for (const url of [
+  'https://en.wikipedia.org/wiki/Bank', 'https://en.wikipedia.org/wiki/Console', 'https://example.org/blog/console',
+  'https://example.com/u/how-to-vote', 'https://example.com/members/how-to-vote', 'https://example.com/people/how-to-vote',
+  'https://example.com/u/how-to-manage-accounts',
+]) {
+  check('public article route allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+}
+for (const url of ['https://example.org/a;b', 'https://example.org/docs/guide']) {
+  check('safe public path punctuation allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url && researchAddress(url)?.reopenUrl === url);
+}
 for (const url of [
   'https://www.youtube.com/@veritasium', 'https://www.youtube.com/@veritasium/videos',
   'https://en.wikipedia.org/wiki/Caf%C3%A9', 'https://en.wikipedia.org/wiki/M%C3%BCnchen',
@@ -434,6 +444,9 @@ const collisionCases = {
   'long link reason': validSaveMap({ links: [{ a: 'g0', b: 'n0', reason: 'r'.repeat(201) }], notes: [{ id: 'n0', title: 'N' }] }),
   'long step body': validSaveMap({ steps: [{ target: 'g0', body: 's'.repeat(281), done: false }] }),
   'bad hidden key': validSaveMap({ hidden: ['g0:missing'] }),
+  'duplicate link ids': validSaveMap({ links: [{ a: 'g0', b: 'v0', ids: ['v0', 'v0'] }] }),
+  'duplicate fact ids': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'Fact', ids: ['v0', 'v0'] }] }] }),
+  'long recap option': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { options: ['o'.repeat(301)] } }] }),
 };
 for (const [name, map] of Object.entries(collisionCases)) {
   check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
@@ -445,11 +458,12 @@ try {
   const local = { [KEYS.settings]: normalizeSettings({}), [KEYS.events]: [] };
   const session = {};
   const listeners = { message: [], updated: [], alarm: [], installed: [], startup: [], changed: [] };
-  let failWrites = false;
+  let failWrites = false, failReads = false;
   const writeLog = [];
   const clone = value => value === undefined ? undefined : structuredClone(value);
   const makeArea = store => ({
     async get(keys) {
+      if (store === local && failReads) throw Error('Failed to read');
       const list = Array.isArray(keys) ? keys : typeof keys === 'string' ? [keys] : Object.keys(keys || store);
       const out = {};
       for (const key of list) if (Object.hasOwn(store, key)) out[key] = clone(store[key]);
@@ -500,6 +514,13 @@ try {
   const updatedSettings = await send({ type: 'projects:settings:set', settings: { days: 30 } });
   check('settings change succeeds after storage recovers', updatedSettings.ok && local[KEYS.settings].days === 30);
   check('unchanged settings change does not rewrite events', writeLog.every(keys => keys === KEYS.settings), JSON.stringify(writeLog));
+  failReads = true;
+  const failedRead = await send({ type: 'projects:status' });
+  check('worker returns friendly storage read error', failedRead.ok === false && /could not save/i.test(failedRead.error || '') && !/Failed to read/.test(failedRead.error || ''), JSON.stringify(failedRead));
+  check('worker stores persistent error after storage read failure', !!session[KEYS.error]);
+  failReads = false;
+  const afterReadRecovers = await send({ type: 'projects:error:clear' });
+  check('error clear works after storage read recovers', afterReadRecovers.ok && !session[KEYS.error]);
 } catch (error) {
   check('fake Chrome worker harness runs', false, error?.message || String(error));
 }

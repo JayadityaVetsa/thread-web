@@ -245,7 +245,9 @@ const SETTING_TYPES = new Set(['projects:settings:set', 'projects:exclude', 'pro
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   serial(async () => {
     try {
-      const state = await read();
+      let state;
+      try { state = await read(); }
+      catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
       const response = handleMessage(message, state, Date.now());
       if (response.ok) {
         const patch = {};

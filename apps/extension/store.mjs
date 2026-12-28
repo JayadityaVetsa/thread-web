@@ -239,11 +239,12 @@ export function mapSummary(map) {
 const isMapObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const isMapId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
 const isMapText = (value, limit) => typeof value === 'string' && value.length <= limit;
-const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && value.every(id => typeof id === 'string' && eventIds.has(id));
+const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && new Set(value).size === value.length && value.every(id => typeof id === 'string' && eventIds.has(id));
 
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.
 // Kept pure so the message contract can be tested without Chrome. Validation
-// matches the shared limits and the backup-restore contract.
+// enforces the shared limits and map shape; backup restore separately matches
+// visits to freshly filtered URLs.
 export function validSavedMap(next) {
   if (!isMapObject(next)) return false;
   if (!Array.isArray(next.events) || !Array.isArray(next.groups)) return false;
@@ -342,7 +343,7 @@ export function validSavedMap(next) {
           if (c.ids !== undefined && !isEventRefList(c.ids, eventIds)) return false;
         }
       }
-      if (r.options !== undefined && (!Array.isArray(r.options) || r.options.length > MAP_LIMITS.options || !r.options.every(x => typeof x === 'string'))) return false;
+      if (r.options !== undefined && (!Array.isArray(r.options) || r.options.length > MAP_LIMITS.options || !r.options.every(x => isMapText(x, MAP_LIMITS.optionTitle)))) return false;
     }
     const seen = new Set();
     for (const id of g.ids) {
