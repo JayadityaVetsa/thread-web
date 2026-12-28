@@ -52,4 +52,7 @@ async function run(method,value,retry=true){
 export const archive=map=>run('put',map);
 export const recall=uid=>run('get',uid);
 export const discard=uid=>run('delete',uid);
-export const library=async()=> (await run('getAll')).sort((a,b)=>(b.updated??0)-(a.updated??0));
+export const library=async()=>{
+ const rows=await run('getAll');
+ return (Array.isArray(rows)?rows:[]).filter(m=>m&&typeof m==='object').sort((a,b)=>(b.updated??0)-(a.updated??0));
+};

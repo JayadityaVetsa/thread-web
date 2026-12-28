@@ -5,7 +5,7 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
-import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan} from './map-model.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,researchSearchFields,remapThemeConnections,isLastUsablePage} from './map-model.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -181,12 +181,13 @@ function home(){
    (ext?btn('captured','Use saved visits','clock')+btn('history','Chrome history','search'):'')+'</div>'+
    '<small class="assurance">'+icon('lock')+'No account. Your map stays in this browser.</small></div>'+
    '<div class="art">'+illustration()+'</div></section>';
- if(!ext)library().then(maps=>{
-   if(state||!main.querySelector('.welcome')||!maps.length)return;
+ if(!ext)library().then(rows=>{
+   const maps=Array.isArray(rows)?rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable):[];
    const recent=[...maps].sort((a,b)=>(b.updated??0)-(a.updated??0))[0];
-   const steps=openSteps(recent).length;
+   if(state||!main.querySelector('.welcome')||!recent)return;
+   const info=storedMapInfo(recent),steps=openSteps(recent).length;
    $('.assurance').insertAdjacentHTML('beforebegin','<div class="continueCard"><div class="eyebrow">CONTINUE WHERE YOU LEFT OFF</div>'+
-     btn('recall',mapName(recent),'arrow',recent.uid,'continueBtn')+'<small>'+countText(recent.events.length,'visit')+(steps?' · '+steps+' next '+(steps===1?'step':'steps')+' open':' · no next step yet')+'</small></div>');
+     btn('recall',info.title,'arrow',recent.uid,'continueBtn')+'<small>'+countText(info.visits,'visit')+(steps?' · '+steps+' next '+(steps===1?'step':'steps')+' open':' · no next step yet')+'</small></div>');
  }).catch(()=>{});
 }
 function illustration(){
@@ -291,7 +292,8 @@ async function switchMap(next,guard=()=>true){
  return true;
 }
 async function showLibrary(){
- const maps=(await library()).filter(m=>m.uid!==state?.uid);
+ const rows=await library();
+ const maps=(Array.isArray(rows)?rows:[]).filter(m=>m&&typeof m==='object'&&m.uid!==state?.uid);
  if(state)maps.unshift(state);
  modal('My maps','<div class="row">'+btn('paste','Paste links','link','','primary')+btn('open','Open file','upload')+btn('sample','Sample day','map')+'</div>'+
    (maps.length?'<label>Search all maps<input id="libraryFind" type="search" spellcheck="false" autocomplete="off" placeholder="Page, website, theme, note or next step"></label>':'')+
@@ -301,13 +303,19 @@ async function showLibrary(){
  function render(){
    const q=input.value.trim().toLowerCase();
    results.innerHTML=maps.map(m=>{
-     const active=m===state,steps=openSteps(m);
+     const active=m===state,info=storedMapInfo(m);
+     if(!info.readable){
+       if(q&&!info.title.toLowerCase().includes(q))return '';
+       return '<div class="entry"><div><span>'+esc(info.title)+'<small>Unavailable saved map. Remove it to tidy My maps.</small></span></div>'+
+         (typeof m.uid==='string'?mini('forget','Delete saved map','trash',m.uid):'')+'</div>';
+     }
+     const steps=openSteps(m);
      const hit=q&&!mapName(m).toLowerCase().includes(q)?findInMap(m,q,1)[0]:null;
      if(q&&!hit&&!mapName(m).toLowerCase().includes(q))return '';
      const summary=hit?.snippet||steps[0]?.body;
      const op=hit?'openMatch':active?'close':'recall';
      return '<div class="entry"><button data-op="'+op+'" data-id="'+esc(m.uid)+'" data-target="'+esc(hit?.id)+'">'+icon(steps.length?'resume':'map')+
-       '<span>'+esc(mapName(m))+'<small>'+fmt(m.events[0].time)+' · '+countText(m.events.length,'visit')+(steps.length?' · '+steps.length+' pending':'')+(active?' · Open':'')+'</small>'+
+       '<span>'+esc(mapName(m))+'<small>'+fmt(info.firstTime)+' · '+countText(info.visits,'visit')+(info.pendingSteps?' · '+info.pendingSteps+' pending':'')+(active?' · Open':'')+'</small>'+
        (summary?'<span class="snippet">'+esc(summary)+'</span>':'')+'</span></button>'+
        mini(active?'nameMap':'forget',active?'Rename map':'Delete saved map',active?'edit':'trash',m.uid)+'</div>';
    }).join('')||'<p>No matching maps. Try a shorter phrase or a site name.</p>';
@@ -353,7 +361,7 @@ async function start(events,demo=false){
  await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:jobPending?.name||'',pasted:!!jobPending?.pasted,...result,sources:captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[],demo},
    ()=>dialog.open&&dialogToken===myDialog&&pending===jobPending);
 }
-const openSteps=m=>(m?.steps??[]).filter(s=>!s.done);
+const openSteps=m=>Array.isArray(m?.steps)?m.steps.filter(s=>isRecordValue(s)&&!s.done):[];
 const initialView=()=>openSteps(state).length?'resume':'map';
 function views(){
  const count=openSteps(state).length;
@@ -659,18 +667,22 @@ function details(id,move=true){
  const g=group(id),e=byId.get(id),owner=state.groups.find(owner=>owner.ids.includes(id));
  focus=id;panel.hidden=false;
  document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
- const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
+ const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+mini('rename','Edit','edit',id)+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
  const links=related(id).map(l=>'<section><div class="eyebrow">'+(l.user?'YOUR LINK':'SUGGESTED · '+esc(l.reason??''))+'</div>'+item(other(l,id))+(l.user?'':citations(l.ids??[])+btn('accept','Keep link','link',pairKey(l.a,l.b)))+btn('dismiss',l.user?'Unlink':'Dismiss','close',pairKey(l.a,l.b))+'</section>').join('');
  const recap=isRecordValue(g?.recap)?g.recap:null;
  const found=Array.isArray(recap?.found)?recap.found.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
  const connections=Array.isArray(recap?.connections)?recap.connections:[];
+ const connectionHTML=(c)=>{
+   const other=isRecordValue(c)&&typeof c.other==='string'&&node(c.other)?c.other:'';
+   return '<p class="connection">'+esc(typeof c==='string'?c:c?.text??'')+(other?' '+btn('select','Open '+name(other),'arrow',other):'')+'</p>';
+ };
  const recapHTML=recap?'<section class="recap">'+
    (recap.goal?'<div class="eyebrow">RESEARCH GOAL</div><p class="goalText">'+esc(recap.goal)+'</p>':'')+
    (recap.statusText?'<p class="statusLine">'+esc(recap.statusText)+'</p>':'')+
    (found.length?'<h3>What you found</h3><ul class="found">'+found.map(f=>'<li><span>'+esc(f.text)+'</span>'+citations([f.sourceId])+'</li>').join('')+'</ul>':'')+
    (recap.question?'<div class="nextQ"><div class="eyebrow">OPEN QUESTION</div><p>'+esc(recap.question)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</div>':'')+
    (recap.shift?'<p class="shift">'+esc(recap.shift)+'</p>':'')+
-   (connections.length?'<h3>Links to other work</h3>'+connections.map(c=>'<p class="connection">'+esc(typeof c==='string'?c:c?.text??'')+'</p>').join(''):'')+
+   (connections.length?'<h3>Links to other work</h3>'+connections.map(connectionHTML).join(''):'')+
    '</section>':'';
  const questionHTML=g?.nextQuestion&&!recap?.question?'<section class="nextQBlock"><div class="eyebrow">NEXT QUESTION</div><p>'+esc(g.nextQuestion.text)+'</p>'+btn('questionStep','Save as next step','plus',id)+'</section>':'';
  const sectionList=Array.isArray(g?.sections)?g.sections.filter(s=>isRecordValue(s)&&Array.isArray(s.ids)&&s.ids.length):[];
@@ -679,13 +691,17 @@ function details(id,move=true){
    sectionList.map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  const facts=Array.isArray(g?.facts)?g.facts.filter(f=>isRecordValue(f)&&typeof f.text==='string'):[];
  const sources=Array.isArray(g?.sources)?g.sources:[];
+ const options=Array.isArray(g?.options)?g.options.filter(o=>isRecordValue(o)&&typeof o.title==='string'):[];
+ const optionsHTML=options.length?'<section class="options"><h3>Options compared</h3>'+options.map(o=>'<div class="optionRow"><strong>'+esc(o.title)+'</strong>'+citations(o.sourceIds??o.ids??[])+'</div>').join('')+'</section>':'';
+ const researchHTML=(g?.goal?'<p>'+esc(g.goal)+'</p>':'')+
+   (g&&sources.length?'<section class="sources"><div class="eyebrow">SOURCES</div>'+citations(sources)+'</section>':'')+
+   (g&&facts.length?'<section class="facts"><h3>Key facts</h3>'+facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join('')+'</section>':'');
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
  '<div class="row">'+(g||!e||eventUsable(e)?btn('step','Next step','resume',id,'stepBtn'):'')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
  (e?'<div class="row">'+(owner?btn('move','Move to theme','layers',id):'')+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
- (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(sources)+facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids??[])).join(''):'')+
- recapHTML+questionHTML+sectionsHTML+
+ researchHTML+optionsHTML+recapHTML+questionHTML+sectionsHTML+
  (g?.reason?'<p class="why"><span class="eyebrow">WHY THIS GROUP</span><br>'+esc(g.reason)+'</p>':'')+links+
  (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(id=>item(id)).join('')+'</section>':'');
  if(move){panel.scrollTop=0;panel.querySelector('button').focus({preventScroll:true})}
@@ -773,6 +789,7 @@ function confirm(){
    Object.assign(left,mergeThemeRecords(left,right,{titleOverride,goal,review:m}));
    left.ids.sort((x,y)=>(byId.get(x)?.time??0)-(byId.get(y)?.time??0));
    state.groups=state.groups.filter(g=>g.id!==b);
+   remapThemeConnections(state.groups,b,a);
    const mapped=id=>id===b?a:id;
    for(const s of state.steps??[])s.target=mapped(s.target);
    state.hidden=state.hidden.map(k=>pairKey(...k.split(':').map(mapped)));
@@ -794,12 +811,12 @@ function findInMap(m,q,limit){
    const snippet=fields.find(text=>typeof text==='string'&&text.toLowerCase().includes(q));
    if(snippet)hits.set(id,{id,snippet});
  };
- if(q)for(const s of m.steps??[])match(s.target,s.body);
- for(const n of [...m.groups,...m.notes,...m.events]){
+ for(const s of Array.isArray(m.steps)?m.steps:[])if(isRecordValue(s))match(s.target,s.body);
+ const entries=[...(Array.isArray(m.groups)?m.groups:[]),...(Array.isArray(m.notes)?m.notes:[]),...(Array.isArray(m.events)?m.events:[])];
+ for(const n of entries){
    if(hits.size>=limit)break;
-   const sections=Array.isArray(n.sections)?n.sections:[];
-   const extra=n.recap?[n.recap.goal,n.recap.statusText,n.recap.question,n.nextQuestion?.text,...sections.map(s=>s?.title)].filter(Boolean):[n.nextQuestion?.text];
-   match(n.id,searchTitle(n,label),n.pageTitle,n.reopenUrl,n.description,n.goal,extra.join(' '));
+   if(!isRecordValue(n)||typeof n.id!=='string')continue;
+   match(n.id,searchTitle(n,label),n.pageTitle,n.reopenUrl,n.description,n.goal,researchSearchFields(n).join(' '));
  }
  return [...hits.values()].slice(0,limit);
 }
@@ -874,7 +891,7 @@ async function act(op,id,targetId){
  case 'map':case 'list':case 'insights':case 'resume':
    view=op;focus=linkFrom='';draw(op==='map');main.scrollTop=0;break;
  case 'step':stepEditor(id);break;
- case 'questionStep':stepEditor(id,'',group(id)?.nextQuestion?.text||'');break;
+ case 'questionStep':stepEditor(id,'',group(id)?.nextQuestion?.text||group(id)?.recap?.question||'');break;
  case 'editStep':stepEditor(state.steps[id].target,id);break;
  case 'saveStep':{
    const field=$('#stepText'),body=field.value.trim(),index=field.dataset.index;
@@ -947,7 +964,7 @@ async function act(op,id,targetId){
    break;
  }
  case 'deletePage':{
-   if(state.events.length===1)return act('erase');
+   if(isLastUsablePage(state.events,id))return act('erase');
    focus='';
    change(()=>detach(id,true),'Page removed');break;
  }
@@ -989,7 +1006,7 @@ async function act(op,id,targetId){
    if(!r?.ok)throw Error('Could not read saved visits.');
    const rich=r.value.settings?.richCapture;
    if(typeof rich!=='boolean'||!Array.isArray(r.value.excludedHosts))throw Error('Could not check your privacy settings. Reload Thread and try again.');
-   preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true,false,false,'',rich);break;
+   preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true,true,false,'',rich);break;
  }
  case 'projects':location.href=chrome.runtime.getURL('apps/web/projects.html');break;
  case 'tour':case 'sample':
@@ -1019,7 +1036,7 @@ async function act(op,id,targetId){
  }
  case 'close':
    if(dialog.open)dialog.close();
-   else{const last=focus;focus='';panel.hidden=true;$('.selected')?.classList.remove('selected');$('[data-node="'+last+'"]')?.focus({preventScroll:true})}
+   else{const last=focus;focus='';panel.hidden=true;$('.selected')?.classList.remove('selected');const targetNode=$('[data-node="'+last+'"]');if(targetNode)targetNode.focus({preventScroll:true});else $('#views [data-op="'+view+'"]')?.focus({preventScroll:true})}
    break;
  case 'select':
    dialog.close();
@@ -1133,7 +1150,7 @@ $('#file').onchange=async e=>{
    if(!dialog.open||dialogToken!==token)return;
    const policy=await importSettings();
    if(!dialog.open||dialogToken!==token)return;
-   preview(data,policy.hosts,false,false,false,'',data.format==='thread-map'?true:policy.rich);
+   preview(data,policy.hosts,false,true,false,'',data.format==='thread-map'?true:policy.rich);
  }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err,{title:'Could not open this day',openFile:true})}
 };
 document.addEventListener('keydown',e=>{

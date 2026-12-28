@@ -2,7 +2,8 @@
 // Round-2 UI model and history-import regression checks. Node-only, no DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan } from '../apps/day/map-model.mjs';
+import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, researchSearchFields, remapThemeConnections, isLastUsablePage } from '../apps/day/map-model.mjs';
+import { MAP_LIMITS } from '../packages/core/limits.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
 import { validSavedMap } from '../apps/extension/store.mjs';
 import { mapFile, restoreMap } from '../packages/core/map-file.mjs';
@@ -376,6 +377,199 @@ check('mergeThemeRecords keeps sections, facts, recap, questions and options fro
   ]).events;
   const heavyFile = mapFile({ events: heavyEvents, groups: [heavy], notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Heavy', pasted: false });
   assert.equal(restoreMap(heavyFile, readDay(JSON.parse(JSON.stringify(heavyFile)), []).events).groups[0].sections.length, 100, 'merged heavy map restores from backup');
+});
+
+function roundTripMap(map) {
+  const full = { notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false, ...map };
+  const file = mapFile(full);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  return restoreMap(file, reread.events);
+}
+
+check('normalizeStoredMap clamps nested text, rejects unsafe ids, and restores', () => {
+  const data = readDay([
+    { id: 'v0', url: 'https://example.org/a', pageTitle: 'A', time: 1000 },
+    { id: 'v1', url: 'https://example.org/b', pageTitle: 'B', time: 2000 },
+  ]);
+  const long = 'x'.repeat(2500);
+  const raw = {
+    events: data.events,
+    groups: [{
+      id: 'g0', ids: ['v0'], title: long, titleOverride: long, kind: 'k'.repeat(60), reason: long, goal: long,
+      sources: ['v0'], days: ['2026-12-19'],
+      facts: [{ text: long, ids: ['v0', 'missing'] }, null, { text: 'No source' }],
+      sections: [{ id: long, title: long, detail: long, query: long, sourceIds: ['v0'] }, null],
+      options: [{ id: long, title: long, sourceIds: ['v0'] }, null, ['id2', 't'.repeat(500)]],
+      nextQuestion: { text: long, ids: ['v0'], from: long },
+      recap: {
+        goal: long, status: 's'.repeat(80), statusText: long, question: long, shift: long,
+        found: [{ text: long, sourceId: 'v0' }, { text: 'Gone', sourceId: 'missing' }],
+        connections: [long, { text: long, kind: long, other: 'g0', sourceIds: ['v0'] }, { text: 'To page', other: 'v0', sourceIds: ['v0'] }, null],
+        options: [long, 3],
+      },
+    }],
+    notes: [{ id: 'n0', title: long, titleOverride: long }],
+    links: [{ a: 'g0', b: 'v0', reason: long, ids: ['v0', 'missing'] }],
+    steps: [{ target: 'g0', body: long, done: false }],
+    hidden: ['g0:v0'], expanded: ['g0'], positions: { g0: { x: 1, y: 2 } }, name: long,
+  };
+  const fixed = normalizeStoredMap(raw);
+  const g = fixed.groups[0];
+  assert.equal(g.title.length, MAP_LIMITS.groupTitle);
+  assert.equal(g.titleOverride.length, MAP_LIMITS.groupTitleOverride);
+  assert.equal(g.kind, undefined);
+  assert.equal(g.reason.length, MAP_LIMITS.groupReason);
+  assert.equal(g.goal.length, MAP_LIMITS.groupGoal);
+  assert.deepEqual(g.days, ['2026-12-19']);
+  assert.deepEqual(g.sources, ['v0']);
+  assert.equal(g.facts.length, 2);
+  assert.equal(g.facts[0].text.length, MAP_LIMITS.factText);
+  assert.deepEqual(g.facts[0].ids, ['v0']);
+  assert.deepEqual(g.facts[1], { text: 'No source', ids: [] });
+  assert.equal(g.sections.length, 1);
+  assert.equal(g.sections[0].id.length, MAP_LIMITS.sectionId);
+  assert.equal(g.sections[0].title.length, MAP_LIMITS.sectionTitle);
+  assert.equal(g.sections[0].detail.length, MAP_LIMITS.sectionDetail);
+  assert.equal(g.sections[0].query.length, MAP_LIMITS.sectionQuery);
+  assert.deepEqual(g.sections[0].ids, ['v0']);
+  assert.equal(g.options.length, 2);
+  assert.equal(g.options[0].id.length, MAP_LIMITS.optionId);
+  assert.equal(g.options[0].title.length, MAP_LIMITS.optionTitle);
+  assert.equal(g.options[1].title.length, MAP_LIMITS.optionTitle);
+  assert.equal(g.nextQuestion.text.length, MAP_LIMITS.nextQuestion);
+  assert.equal(g.nextQuestion.from.length, MAP_LIMITS.nextQuestionFrom);
+  assert.equal(g.recap.goal.length, MAP_LIMITS.recapText);
+  assert.equal(g.recap.statusText.length, MAP_LIMITS.recapText);
+  assert.equal(g.recap.question.length, MAP_LIMITS.recapText);
+  assert.equal(g.recap.shift.length, MAP_LIMITS.recapText);
+  assert.equal(g.recap.status.length, MAP_LIMITS.recapStatus);
+  assert.equal(g.recap.found.length, 1);
+  assert.equal(g.recap.found[0].text.length, MAP_LIMITS.recapText);
+  assert.equal(g.recap.connections.length, 3);
+  assert.equal(g.recap.connections[0].length, MAP_LIMITS.connectionText);
+  assert.equal(g.recap.connections[1].text.length, MAP_LIMITS.connectionText);
+  assert.equal(g.recap.connections[1].kind.length, MAP_LIMITS.connectionKind);
+  assert.equal(g.recap.connections[1].other, 'g0');
+  assert.equal(g.recap.connections[2].other, undefined);
+  assert.equal(g.recap.options.length, 1);
+  assert.equal(g.recap.options[0].length, MAP_LIMITS.optionTitle);
+  assert.equal(fixed.notes[0].title.length, MAP_LIMITS.noteTitle);
+  assert.equal(fixed.notes[0].titleOverride.length, MAP_LIMITS.noteTitleOverride);
+  assert.equal(fixed.links[0].reason.length, MAP_LIMITS.linkReason);
+  assert.deepEqual(fixed.links[0].ids, ['v0']);
+  assert.equal(fixed.steps[0].body.length, MAP_LIMITS.stepBody);
+  assert.equal(fixed.name.length, MAP_LIMITS.name);
+  assert.equal(validSavedMap(fixed), true);
+  const restored = roundTripMap(fixed);
+  assert.equal(restored.groups.length, 2);
+  assert.equal(restored.groups[0].title.length, MAP_LIMITS.groupTitle);
+
+  const fieldCases = [
+    ['group kind', { groups: [{ id: 'g0', ids: ['v0'], kind: 'k'.repeat(60) }] }],
+    ['group goal', { groups: [{ id: 'g0', ids: ['v0'], goal: 'g'.repeat(2500) }] }],
+    ['group reason', { groups: [{ id: 'g0', ids: ['v0'], reason: 'r'.repeat(2000) }] }],
+    ['fact', { groups: [{ id: 'g0', ids: ['v0'], facts: [{ text: long, ids: ['v0'] }] }] }],
+    ['section', { groups: [{ id: 'g0', ids: ['v0'], sections: [{ title: long, detail: long, ids: ['v0'] }] }] }],
+    ['option', { groups: [{ id: 'g0', ids: ['v0'], options: [{ id: long, title: long, sourceIds: ['v0'] }] }] }],
+    ['question', { groups: [{ id: 'g0', ids: ['v0'], nextQuestion: { text: long, ids: ['v0'], from: long } }] }],
+    ['recap found', { groups: [{ id: 'g0', ids: ['v0'], recap: { found: [{ text: long, sourceId: 'v0' }] } }] }],
+    ['connection', { groups: [{ id: 'g0', ids: ['v0'], recap: { connections: [{ text: long, kind: long }] } }] }],
+    ['link', { links: [{ a: 'g0', b: 'v0', reason: long }] }],
+    ['step', { steps: [{ target: 'g0', body: long, done: false }] }],
+    ['name', { name: long }],
+    ['note', { notes: [{ id: 'n0', title: long, titleOverride: long }] }],
+  ];
+  for (const [label, patch] of fieldCases) {
+    const map = normalizeStoredMap({ events: data.events, groups: [{ id: 'g0', ids: ['v0'] }], ...patch });
+    assert.doesNotThrow(() => roundTripMap(map), label + ' map restores from backup');
+  }
+  assert.throws(() => normalizeStoredMap({ events: [{ id: 'bad id!', time: 1 }], groups: [{ id: 'g0', ids: ['bad id!'] }] }), /invalid visit data/);
+  assert.throws(() => normalizeStoredMap({ events: data.events, groups: [{ id: 'v0', ids: ['v0'] }] }), /repeats an item id/);
+});
+
+check('merging themes remaps other theme connections and restores', () => {
+  const left = { id: 'g1', title: 'Laptops', ids: ['v0'], recap: { goal: 'Pick laptop', connections: [{ text: 'To right theme', other: 'g2' }] } };
+  const right = { id: 'g2', title: 'Keyboards', ids: ['v1'] };
+  const third = { id: 'g3', title: 'Travel', ids: ['v2'], recap: { goal: 'Plan trip', connections: [{ text: 'To keyboards', other: 'g2' }, { text: 'To laptops', other: 'g1' }, 'Plain'], found: [] } };
+  const groups = [mergeThemeRecords(left, right, { titleOverride: 'Laptop and keyboard', goal: 'Choose both' }), third];
+  remapThemeConnections(groups, 'g2', 'g1');
+  assert.deepEqual(groups.find(g => g.id === 'g3').recap.connections.map(c => typeof c === 'string' ? c : c.other), ['g1', 'g1', 'Plain']);
+  const selfGroup = { id: 'g1', recap: { connections: [{ text: 'Self link', other: 'g2' }, { text: 'Other', other: 'g3' }] } };
+  remapThemeConnections([selfGroup], 'g2', 'g1');
+  assert.deepEqual(selfGroup.recap.connections.map(c => c.text), ['Other']);
+  const data = readDay([
+    { id: 'v0', url: 'https://example.org/a', pageTitle: 'A', time: 1000 },
+    { id: 'v1', url: 'https://example.org/b', pageTitle: 'B', time: 2000 },
+    { id: 'v2', url: 'https://example.org/c', pageTitle: 'C', time: 3000 },
+  ]);
+  const fixed = normalizeStoredMap({ events: data.events, groups });
+  const restored = roundTripMap(fixed);
+  assert.equal(restored.groups.length, 2, 'three-theme merge map restores from backup');
+  const restoredThird = restored.groups.find(g => g.title === 'Travel');
+  assert.deepEqual(restoredThird.recap.connections.map(c => typeof c === 'string' ? c : (c.other ?? c.text)), ['g0', 'g0', 'Plain'], 'restored connections point at the merged theme');
+});
+
+check('last usable page guard protects maps with failed rows', () => {
+  const usable = [
+    { id: 'v0', time: 1, reopenUrl: 'https://example.org/a' },
+    { id: 'v1', time: 2, reopenUrl: 'https://example.org/b' },
+  ];
+  const failed = { id: 'v2', time: 3, failed: true, reopenUrl: null };
+  assert.equal(isLastUsablePage(usable, 'v0'), false);
+  assert.equal(isLastUsablePage([usable[0], failed], 'v0'), true);
+  assert.equal(isLastUsablePage([usable[0], usable[1], failed], 'v0'), false);
+  assert.equal(isLastUsablePage([usable[0], failed], 'v2'), false, 'removing a failed row is safe');
+  assert.equal(isLastUsablePage(null, 'v0'), false);
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes("if(isLastUsablePage(state.events,id))return act('erase');"));
+  assert.equal(script.includes("if(state.events.length===1)return act('erase');"), false);
+});
+
+check('research options, facts, connections, search, rename, and previews are wired', () => {
+  const fields = researchSearchFields({
+    facts: [{ text: 'Battery lasts' }], sections: [{ title: 'Switch', detail: 'Quiet linears' }],
+    options: [{ title: 'Keychron K2' }], nextQuestion: { text: 'Which is quieter?' },
+    recap: { goal: 'Choose', statusText: 'Narrowed', question: 'Open question', shift: 'Shifted',
+      found: [{ text: 'Found clue' }], connections: [{ text: 'Connection clue' }, 'String clue'], options: ['Extra option'] },
+  });
+  for (const text of ['Battery lasts', 'Switch', 'Quiet linears', 'Keychron K2', 'Which is quieter?', 'Choose', 'Narrowed', 'Open question', 'Shifted', 'Found clue', 'Connection clue', 'String clue', 'Extra option']) {
+    assert.ok(fields.includes(text), 'search field includes ' + text);
+  }
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('<h3>Options compared</h3>'));
+  assert.ok(script.includes('<h3>Key facts</h3>'));
+  assert.ok(script.includes('>SOURCES</div>'));
+  assert.ok(script.includes('researchHTML+optionsHTML+recapHTML'));
+  assert.ok(script.includes("const other=isRecordValue(c)&&typeof c.other==='string'&&node(c.other)?c.other:'';"));
+  assert.ok(script.includes('researchSearchFields(n).join(\' \')'));
+  assert.ok(script.includes("case 'questionStep':stepEditor(id,'',group(id)?.nextQuestion?.text||group(id)?.recap?.question||'');break;"));
+  assert.ok(script.includes("btn('link','Link','link',id)+mini('rename','Edit','edit',id)"));
+  assert.equal(script.includes("(e?'':mini('rename','Edit','edit',id))" ), false);
+  assert.equal(searchTitle({ id: 'v0', title: 'old', titleOverride: 'New page' }, () => undefined), 'New page');
+  assert.ok(script.includes("preview({events:r.value.events.filter(e=>e.reopenUrl&&!e.failed)},r.value.excludedHosts,true,true,false,'',rich)"));
+  assert.ok(script.includes("preview(data,policy.hosts,false,true,false,'',data.format==='thread-map'?true:policy.rich)"));
+  assert.ok(script.includes('const first=all?dates[0]:dates.at(-1)'));
+});
+
+check('malformed library and home entries get a safe unavailable state', () => {
+  const good = {
+    events: [{ id: 'v0', time: 1000, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', ids: ['v0'] }],
+    steps: [{ target: 'g0', body: 'Next', done: false }, null, { done: true }],
+  };
+  assert.deepEqual(storedMapInfo(good), { readable: true, title: 'Reading list', visits: 1, firstTime: 1000, pendingSteps: 1 });
+  for (const bad of [null, [], { events: 'bad', groups: [{ id: 'g0', ids: ['v0'] }] },
+    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0' }] },
+    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: [] }] },
+    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }] }]) {
+    const info = storedMapInfo(bad);
+    assert.equal(info.readable, false);
+    assert.equal(info.title, 'Unavailable map');
+  }
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('Unavailable saved map. Remove it to tidy My maps.'));
+  assert.ok(script.includes('const openSteps=m=>Array.isArray(m?.steps)'));
+  assert.ok(script.includes("rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable)"));
 });
 
 function fakeChrome(permissions, visits = [{ url: 'https://example.org/a', title: 'A' }]) {

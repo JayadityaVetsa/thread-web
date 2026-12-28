@@ -1,11 +1,13 @@
 // Pure map helpers shared by the workspace and Node regression tests.
 // Keep this module free of DOM and extension globals.
-import { MAP_LIMITS } from '../../packages/core/limits.mjs';
+import { MAP_LIMITS, SAFE_MAP_ID } from '../../packages/core/limits.mjs';
 
 const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const isSafeId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
 const clone = value => typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 const unique = list => [...new Set(list)];
 const cleanText = value => typeof value === 'string' ? value.trim() : '';
+const cleanLimit = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
 
 export function mapDisplayName(map) {
   if (!isRecord(map)) return '';
@@ -28,6 +30,54 @@ export function searchTitle(entry, labelFn) {
   return '';
 }
 
+// Safe summary for stored library entries. Malformed records must not break
+// the map picker; they get a clear unavailable state instead.
+export function storedMapInfo(map) {
+  const rawEvents = isRecord(map) && Array.isArray(map.events) ? map.events : [];
+  const rawGroups = isRecord(map) && Array.isArray(map.groups) ? map.groups : [];
+  const validEvent = event => isRecord(event) && typeof event.id === 'string' && !!event.id && Number.isFinite(Number(event.time));
+  const validGroup = group => isRecord(group) && typeof group.id === 'string' && !!group.id && Array.isArray(group.ids) && group.ids.length > 0 && group.ids.every(id => typeof id === 'string');
+  const events = rawEvents.filter(validEvent);
+  const groups = rawGroups.filter(validGroup);
+  const steps = isRecord(map) && Array.isArray(map.steps)
+    ? map.steps.filter(s => isRecord(s) && !s.done) : [];
+  const readable = isRecord(map) && rawEvents.length > 0 && rawEvents.every(validEvent) &&
+    events.some(e => e.failed !== true && !!e.reopenUrl) &&
+    rawGroups.length > 0 && rawGroups.every(validGroup);
+  return {
+    readable,
+    title: readable ? (mapDisplayName(map) || 'Saved map') : 'Unavailable map',
+    visits: events.length,
+    firstTime: events.length ? Number(events[0].time) : null,
+    pendingSteps: steps.length,
+  };
+}
+
+// Text fields included in workspace search beyond titles and addresses.
+export function researchSearchFields(entry) {
+  const fields = [];
+  if (!isRecord(entry)) return fields;
+  const add = value => { if (typeof value === 'string' && value.trim()) fields.push(value); };
+  add(entry.goal);
+  if (Array.isArray(entry.facts)) for (const fact of entry.facts) if (isRecord(fact)) add(fact.text);
+  if (Array.isArray(entry.sections)) for (const section of entry.sections) {
+    if (!isRecord(section)) continue;
+    add(section.title);
+    add(section.detail);
+  }
+  if (Array.isArray(entry.options)) for (const option of entry.options) if (isRecord(option)) add(option.title);
+  if (isRecord(entry.nextQuestion)) add(entry.nextQuestion.text);
+  if (isRecord(entry.recap)) {
+    for (const key of ['goal', 'statusText', 'question', 'shift']) add(entry.recap[key]);
+    if (Array.isArray(entry.recap.found)) for (const found of entry.recap.found) if (isRecord(found)) add(found.text);
+    if (Array.isArray(entry.recap.connections)) for (const connection of entry.recap.connections) {
+      add(typeof connection === 'string' ? connection : connection?.text);
+    }
+    if (Array.isArray(entry.recap.options)) for (const option of entry.recap.options) add(option);
+  }
+  return unique(fields);
+}
+
 // Validate and normalize a saved map before it reaches rendering code. Missing
 // optional collections from older maps become empty collections. Old maps with
 // overlapping groups are repaired so each visit has one owner; structural
@@ -44,7 +94,7 @@ export function normalizeStoredMap(raw) {
   const events = raw.events.map(event => {
     const time = typeof event?.time === 'number' ? event.time :
       typeof event?.time === 'string' && event.time.trim() ? Number(event.time) : NaN;
-    if (!isRecord(event) || typeof event.id !== 'string' || !event.id || event.id.length > 100 || !Number.isFinite(time)) {
+    if (!isRecord(event) || !isSafeId(event.id) || !Number.isFinite(time)) {
       fail('This saved map has invalid visit data.');
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
@@ -56,10 +106,11 @@ export function normalizeStoredMap(raw) {
   const seenGroups = new Set(), rawGroupIds = new Set(), groupIds = new Set(), claimed = new Set();
   const groupAlias = new Map(), owner = new Map(), groups = [];
   for (const group of raw.groups) {
-    if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.length > 100 || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
+    if (!isRecord(group) || !isSafeId(group.id) || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
       fail('This saved map has invalid theme data.');
     }
     if (seenGroups.has(group.id)) fail('This saved map repeats a theme id.');
+    if (eventIds.has(group.id)) fail('This saved map repeats an item id.');
     seenGroups.add(group.id);
     rawGroupIds.add(group.id);
     for (const id of group.ids) {
@@ -82,7 +133,7 @@ export function normalizeStoredMap(raw) {
     for (const id of ids) owner.set(id, group.id);
     groups.push({
       ...group,
-      title: typeof group.title === 'string' ? group.title.slice(0, 600) : 'Untitled',
+      title: typeof group.title === 'string' ? group.title.slice(0, MAP_LIMITS.groupTitle) : 'Untitled',
       ids,
     });
   }
@@ -91,15 +142,15 @@ export function normalizeStoredMap(raw) {
   if (!Array.isArray(rawNotes) || rawNotes.length > 2000) fail('This saved map has invalid notes.');
   const noteIds = new Set(), notes = [];
   for (const note of rawNotes) {
-    if (!isRecord(note) || typeof note.id !== 'string' || !note.id || note.id.length > 100) fail('This saved map has invalid notes.');
+    if (!isRecord(note) || !isSafeId(note.id)) fail('This saved map has invalid notes.');
     if (eventIds.has(note.id) || groupIds.has(note.id) || noteIds.has(note.id)) fail('This saved map repeats an item id.');
     noteIds.add(note.id);
     const clean = {
       ...note,
-      title: typeof note.title === 'string' ? note.title.slice(0, 600) : '',
+      title: typeof note.title === 'string' ? note.title.slice(0, MAP_LIMITS.noteTitle) : '',
       kind: note.kind === 'word' ? 'word' : 'note',
     };
-    if (typeof note.titleOverride === 'string') clean.titleOverride = note.titleOverride.slice(0, 600);
+    if (typeof note.titleOverride === 'string') clean.titleOverride = note.titleOverride.slice(0, MAP_LIMITS.noteTitleOverride);
     else delete clean.titleOverride;
     notes.push(clean);
   }
@@ -132,24 +183,34 @@ export function normalizeStoredMap(raw) {
     if (rawGroupIds.has(id) && !groupIds.has(id)) return null;
     return known(id) ? id : undefined;
   };
+  const resolveGroupRef = id => {
+    if (typeof id !== 'string') return null;
+    if (groupAlias.has(id)) return groupAlias.get(id);
+    if (rawGroupIds.has(id) && !groupIds.has(id)) return null;
+    return groupIds.has(id) ? id : null;
+  };
   const cleanRefs = (value, valid) => unique((Array.isArray(value) ? value : []).filter(id => typeof id === 'string' && valid(id)));
   const cleanMetadata = group => {
     const next = { ...group };
     if (Array.isArray(group.sources)) next.sources = cleanRefs(group.sources, id => eventIds.has(id));
     else delete next.sources;
-    for (const key of ['goal', 'reason', 'titleOverride']) {
-      if (key in next && typeof next[key] !== 'string') delete next[key];
+    for (const [key, limit] of [['goal', MAP_LIMITS.groupGoal], ['reason', MAP_LIMITS.groupReason], ['titleOverride', MAP_LIMITS.groupTitleOverride]]) {
+      if (key in next) {
+        if (typeof next[key] === 'string') next[key] = next[key].slice(0, limit);
+        else delete next[key];
+      }
     }
-    if (typeof next.titleOverride === 'string') next.titleOverride = next.titleOverride.slice(0, 600);
-    if (typeof next.kind === 'string' && !/^[a-z][a-z0-9-]*$/.test(next.kind)) delete next.kind;
-    if (Array.isArray(group.days)) next.days = group.days.filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day));
+    if (typeof next.kind === 'string') {
+      if (!/^[a-z][a-z0-9-]*$/.test(next.kind) || next.kind.length > MAP_LIMITS.groupKind) delete next.kind;
+    } else delete next.kind;
+    if (Array.isArray(group.days)) next.days = group.days.filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)).slice(0, MAP_LIMITS.days);
     else delete next.days;
 
     if ('facts' in group) {
       const facts = [];
       for (const f of Array.isArray(group.facts) ? group.facts : []) {
         if (!isRecord(f) || typeof f.text !== 'string') continue;
-        const item = { ...f, text: f.text };
+        const item = { ...f, text: f.text.slice(0, MAP_LIMITS.factText) };
         let had = false, empty = true;
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(f[key])) {
@@ -160,6 +221,7 @@ export function normalizeStoredMap(raw) {
         }
         if (had && empty) continue;
         if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
+        if (!Array.isArray(item.ids)) item.ids = [];
         facts.push(item);
       }
       next.facts = facts.slice(0, MAP_LIMITS.facts);
@@ -169,7 +231,9 @@ export function normalizeStoredMap(raw) {
       const sections = [];
       for (const s of Array.isArray(group.sections) ? group.sections : []) {
         if (!isRecord(s) || typeof s.title !== 'string') continue;
-        const item = { ...s, title: s.title };
+        const item = { ...s, title: s.title.slice(0, MAP_LIMITS.sectionTitle) };
+        if (typeof item.id === 'string') item.id = item.id.slice(0, MAP_LIMITS.sectionId);
+        else delete item.id;
         let had = false, empty = true;
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(s[key])) {
@@ -179,8 +243,14 @@ export function normalizeStoredMap(raw) {
           } else delete item[key];
         }
         if (had && empty) continue;
-        if ('detail' in item && typeof item.detail !== 'string') delete item.detail;
-        if ('query' in item && typeof item.query !== 'string' && typeof item.query !== 'boolean') delete item.query;
+        if ('detail' in item) {
+          if (typeof item.detail === 'string') item.detail = item.detail.slice(0, MAP_LIMITS.sectionDetail);
+          else delete item.detail;
+        }
+        if (item.query !== undefined) {
+          if (typeof item.query === 'string') item.query = item.query.slice(0, MAP_LIMITS.sectionQuery);
+          else if (typeof item.query !== 'boolean') delete item.query;
+        }
         if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
         sections.push(item);
       }
@@ -192,9 +262,9 @@ export function normalizeStoredMap(raw) {
       for (const o of Array.isArray(group.options) ? group.options : []) {
         let item;
         if (Array.isArray(o) && o.length >= 2 && typeof o[0] === 'string' && typeof o[1] === 'string') {
-          item = { id: o[0], title: o[1] };
+          item = { id: o[0].slice(0, MAP_LIMITS.optionId), title: o[1].slice(0, MAP_LIMITS.optionTitle) };
         } else if (isRecord(o) && typeof o.id === 'string' && typeof o.title === 'string') {
-          item = { ...o };
+          item = { ...o, id: o.id.slice(0, MAP_LIMITS.optionId), title: o.title.slice(0, MAP_LIMITS.optionTitle) };
         } else continue;
         let had = false, empty = true;
         for (const key of ['sourceIds', 'ids']) {
@@ -212,11 +282,12 @@ export function normalizeStoredMap(raw) {
 
     if ('nextQuestion' in group) {
       if (isRecord(group.nextQuestion) && typeof group.nextQuestion.text === 'string') {
-        const q = { ...group.nextQuestion };
+        const q = { ...group.nextQuestion, text: group.nextQuestion.text.slice(0, MAP_LIMITS.nextQuestion) };
         q.ids = cleanRefs(q.ids, id => eventIds.has(id));
         if (Array.isArray(q.sourceIds)) q.sourceIds = cleanRefs(q.sourceIds, id => eventIds.has(id));
         else delete q.sourceIds;
-        if ('from' in q && typeof q.from !== 'string') delete q.from;
+        if (typeof q.from === 'string') q.from = q.from.slice(0, MAP_LIMITS.nextQuestionFrom);
+        else delete q.from;
         next.nextQuestion = q;
       } else delete next.nextQuestion;
     }
@@ -225,12 +296,15 @@ export function normalizeStoredMap(raw) {
       if (isRecord(group.recap)) {
         const r = { ...group.recap };
         for (const key of ['goal', 'status', 'statusText', 'question', 'shift']) {
-          if (key in r && typeof r[key] !== 'string') delete r[key];
+          if (key in r) {
+            if (typeof r[key] === 'string') r[key] = r[key].slice(0, key === 'status' ? MAP_LIMITS.recapStatus : MAP_LIMITS.recapText);
+            else delete r[key];
+          }
         }
         if ('found' in r) {
           r.found = (Array.isArray(r.found) ? r.found : []).flatMap(f => {
             if (!isRecord(f) || typeof f.text !== 'string' || typeof f.sourceId !== 'string' || !eventIds.has(f.sourceId)) return [];
-            const item = { ...f, text: f.text, sourceId: f.sourceId };
+            const item = { ...f, text: f.text.slice(0, MAP_LIMITS.recapText), sourceId: f.sourceId };
             for (const key of ['ids', 'sourceIds']) {
               if (Array.isArray(f[key])) item[key] = cleanRefs(f[key], id => eventIds.has(id));
               else if (key in item) delete item[key];
@@ -240,11 +314,13 @@ export function normalizeStoredMap(raw) {
         }
         if ('connections' in r) {
           r.connections = (Array.isArray(r.connections) ? r.connections : []).flatMap(c => {
-            if (typeof c === 'string') return [c];
+            if (typeof c === 'string') return [c.slice(0, MAP_LIMITS.connectionText)];
             if (!isRecord(c) || typeof c.text !== 'string') return [];
-            const item = { ...c, text: c.text };
+            const item = { ...c, text: c.text.slice(0, MAP_LIMITS.connectionText) };
+            if (typeof item.kind === 'string') item.kind = item.kind.slice(0, MAP_LIMITS.connectionKind);
+            else if ('kind' in item) delete item.kind;
             if (typeof item.other === 'string') {
-              const ref = resolveRef(item.other);
+              const ref = resolveGroupRef(item.other);
               if (ref) item.other = ref;
               else delete item.other;
             }
@@ -255,7 +331,7 @@ export function normalizeStoredMap(raw) {
             return [item];
           }).slice(0, MAP_LIMITS.recapConnections);
         }
-        if ('options' in r) r.options = (Array.isArray(r.options) ? r.options : []).filter(x => typeof x === 'string');
+        if ('options' in r) r.options = (Array.isArray(r.options) ? r.options : []).filter(x => typeof x === 'string').slice(0, MAP_LIMITS.options).map(x => x.slice(0, MAP_LIMITS.optionTitle));
         next.recap = r;
       } else delete next.recap;
     }
@@ -274,8 +350,8 @@ export function normalizeStoredMap(raw) {
     if (a === b) return [];
     if (link.ids !== undefined && !Array.isArray(link.ids)) fail('This saved map has invalid links.');
     const clean = { ...link, a, b };
-    if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => eventIds.has(id));
-    clean.reason = typeof link.reason === 'string' ? link.reason : '';
+    if (Array.isArray(link.ids)) clean.ids = cleanRefs(link.ids, id => eventIds.has(id)).slice(0, MAP_LIMITS.linkIds);
+    clean.reason = typeof link.reason === 'string' ? link.reason.slice(0, MAP_LIMITS.linkReason) : '';
     if (typeof link.score !== 'number' || !Number.isFinite(link.score)) delete clean.score;
     return [clean];
   });
@@ -306,7 +382,7 @@ export function normalizeStoredMap(raw) {
     if (!isRecord(step) || typeof step.target !== 'string' || typeof step.body !== 'string' || typeof step.done !== 'boolean') {
       fail('This saved map has invalid next steps.');
     }
-    const body = step.body.trim().slice(0, 280);
+    const body = step.body.trim().slice(0, MAP_LIMITS.stepBody);
     const target = resolveRef(step.target);
     if (body && target) steps.push({ target, body, done: step.done });
   }
@@ -327,7 +403,7 @@ export function normalizeStoredMap(raw) {
     hidden: unique(cleanHidden),
     expanded,
     steps, positions: cleanPositions,
-    name: typeof raw.name === 'string' ? raw.name.slice(0, 100) : '',
+    name: typeof raw.name === 'string' ? raw.name.slice(0, MAP_LIMITS.name) : '',
     pasted: raw.pasted === true,
     sources: Array.isArray(raw.sources) ? raw.sources : [],
   };
@@ -406,6 +482,30 @@ export function removeItemReferences(groups, id) {
     }
   }
   return groups;
+}
+
+// Point every remaining theme's recap connections at a merged theme target.
+// Connections that would point at the theme itself are removed.
+export function remapThemeConnections(groups, fromId, toId) {
+  if (!Array.isArray(groups) || typeof fromId !== 'string' || typeof toId !== 'string' || fromId === toId) return groups;
+  for (const group of groups) {
+    if (!isRecord(group) || !isRecord(group.recap) || !Array.isArray(group.recap.connections)) continue;
+    group.recap.connections = group.recap.connections.flatMap(connection => {
+      if (typeof connection === 'string' || !isRecord(connection) || connection.other !== fromId) return [connection];
+      if (toId === group.id) return [];
+      return [{ ...connection, other: toId }];
+    });
+    if (!group.recap.connections.length) delete group.recap.connections;
+  }
+  return groups;
+}
+
+// Removing a failed or blocked row never removes the last usable page.
+export function isLastUsablePage(events, id) {
+  if (!Array.isArray(events)) return false;
+  const target = events.find(event => isRecord(event) && event.id === id);
+  if (!target || target.failed === true || !target.reopenUrl) return false;
+  return events.filter(event => isRecord(event) && event.failed !== true && !!event.reopenUrl).length <= 1;
 }
 
 // Pure review-step plan shared with the DOM code. Blocked rows are never
