@@ -69,7 +69,7 @@ export function readDay(data,hosts=[],native=false,rich=true){
    const parent=ids.get(e[key]);
    if(parent&&parent!==e.id)e[key]=parent;else delete e[key];
  }
- if(!events.length)throw Error('No eligible pages. Check for HTTPS addresses and visit times. Private or unrecognized links are skipped.');
+ if(!events.length)throw Error('No eligible pages. Check for HTTPS addresses and visit times. Private or unrecognized links are skipped.'+(!rich?' Turn on rich capture to keep searches and pages with extra URL details.':''));
  return {events:events.sort((a,b)=>a.time-b.time),skipped:raw.length-events.length};
 }
 const rows=(g,byId)=>g.ids.map(id=>byId.get(id)).filter(Boolean);

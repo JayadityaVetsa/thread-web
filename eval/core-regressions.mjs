@@ -463,6 +463,7 @@ check('rich-off imports drop queries and failed search rows stay clean', () => {
   assert.equal(basicBlocked.events[0].failed, true);
   assert.equal(basicBlocked.events[0].query, undefined);
   assert.equal(JSON.stringify(basicBlocked.events[0]).includes('private'), false);
+  assert.throws(() => readDay([rows[0]], [], false, false), /rich capture/i, 'rich-off empty import explains the setting');
 });
 
 check('relatedPages skips failed rows', () => {
