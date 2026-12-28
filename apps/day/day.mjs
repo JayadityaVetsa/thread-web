@@ -29,6 +29,10 @@ const name=id=>node(id)?.titleOverride|| (byId.has(id)?label(node(id)):node(id)?
 const countText=(n,s)=>n+' '+s+(n===1?'':s==='search'?'es':'s');
 const title=g=>g.titleOverride||g.title;
 const pairKey=(a,b)=>[a,b].sort().join(':');
+const eventUrl=e=>e?.reopenUrl||e?.url||'';
+const safeHost=e=>{try{return new URL(eventUrl(e)).host}catch{return''}};
+const eventUsable=e=>!!e&&!e.failed&&!!e.reopenUrl;
+const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
 function modal(heading,body){
  dialog.innerHTML=frame(heading,body);
@@ -42,17 +46,19 @@ function toast(text,undo=false){
 }
 // The active map is shared across tabs. Keep draft text available for copying
 // when a second tab saves, but never let this tab replace a newer snapshot.
-let stored=null,revision=null,stale=false;
+let stored=null,revision=null,stale=false,clearing=false;
 const writer=crypto.randomUUID();
 function outdated(){
  if(stale)return;
  stale=true;
  if(!dialog.open||!dialog.querySelector('textarea,input[type=text],input:not([type])')){
-   location.reload();return;
+   dialog.innerHTML='<div class="heading"><h2 id="dialogTitle">Thread changed in another tab</h2></div><p role="alert">Reloading now would discard edits in this tab. Download your map first if you want to keep them.</p><div class="row">'+btn('backup','Download my map','download')+btn('refresh','Reload latest map','back','','primary')+'</div>';
+   if(!dialog.open)dialog.showModal();
+   return;
  }
  for(const field of dialog.querySelectorAll('textarea,input'))field.readOnly=true;
  for(const b of dialog.querySelectorAll('button'))b.disabled=true;
- dialog.insertAdjacentHTML('afterbegin','<p role="alert">Thread changed in another tab. Copy any draft you want to keep before reloading.</p>'+btn('refresh','Reload latest map','back','','primary'));
+ dialog.insertAdjacentHTML('afterbegin','<p role="alert">Thread changed in another tab. Copy any draft you want to keep before reloading.</p><div class="row">'+btn('backup','Download my map','download')+btn('refresh','Reload latest map','back','','primary')+'</div>');
  dialog.scrollTop=0;
 }
 function current(){
@@ -60,17 +66,30 @@ function current(){
  if(!ext&&localStorage.getItem(key)!==stored){outdated();return false}
  return true;
 }
+// Extension saves run one at a time. The revision changes only after the
+// background confirms a write, so a failed save cannot desync later writes.
+let saveChain=Promise.resolve(true);
 function save(){
  state.uid??=crypto.randomUUID();
  state.updated??=Date.now();
  try{
    if(ext&&!state.demo){
      localStorage.removeItem(key);
-     const expected=revision;
-     revision=crypto.randomUUID();
-     chrome.runtime.sendMessage({type:'day:save',map:{...state,writer,revision},expected}).then(r=>{
-       if(!r?.ok){toast('Your source data changed. Reloading the saved map.');location.reload()}
-     }).catch(()=>toast('Storage unavailable. Download visits before leaving.'));
+     if(stale)return false;
+     const snapshot=structuredClone(state);
+     const task=async()=>{
+       if(stale)return false;
+       const expected=revision,nextRevision=crypto.randomUUID();
+       let response;
+       try{response=await chrome.runtime.sendMessage({type:'day:save',map:{...snapshot,writer,revision:nextRevision},expected});}
+       catch{toast('Storage unavailable. Download a copy before leaving.');return false}
+       if(response?.ok){revision=nextRevision;return true;}
+       const error=response?.error||'Could not save your map.';
+       if(/changed in another tab/i.test(error)){outdated();return false}
+       if(/invalid map/i.test(error)){toast('Could not save this map: '+error+' Download a copy before leaving.');return false}
+       toast('Could not save to browser storage. Download a copy before leaving.');return false;
+     };
+     saveChain=saveChain.then(task,task).catch(()=>false);
    }else{
      if(!current())return false;
      const data=JSON.stringify(state);
@@ -125,7 +144,7 @@ function illustration(){
    }
    paths+='<path d="'+d+'Z" opacity="'+(.52-i*.017)+'"/>';
  }
- return '<svg aria-hidden="true" viewBox="0 0 680 630" fill="none"><g stroke="#849dea">'+paths+'</g><path d="M110 380C275 411 201 145 345 213S360 481 498 420S439 222 563 149" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>'+[[110,380],[345,213],[498,420],[563,149]].map(([a,b])=>'<circle cx="'+a+'" cy="'+b+'" r="10" fill="white" stroke="currentColor" stroke-width="5"/>').join('')+'</svg>'+['Milky Way photography','Joshua Tree camping','Desert hiking trails'].map((t,i)=>'<button data-op="tour" data-id="'+t+'" class="pin p'+i+'" aria-label="Explore '+t+' in the sample">'+icon(motif(t))+t+'</button>').join('');
+ return '<svg aria-hidden="true" viewBox="0 0 680 630" fill="none"><g stroke="#849dea">'+paths+'</g><path d="M110 380C275 411 201 145 345 213S360 481 498 420S439 222 563 149" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>'+[[110,380],[345,213],[498,420],[563,149]].map(([a,b])=>'<circle cx="'+a+'" cy="'+b+'" r="10" fill="white" stroke="currentColor" stroke-width="5"/>').join('')+'</svg>'+['Milky Way photography','Joshua Tree camping','Desert hiking trails'].map((t,i)=>'<button type="button" data-op="tour" data-id="'+t+'" class="pin p'+i+'" aria-label="Explore '+t+' in the sample">'+icon(motif(t))+t+'</button>').join('');
 }
 function openFile(){
  modal('Open a day','<p>Choose a Thread map or Chrome’s Browser History.json from a Google Takeout export. Your file stays in this browser.</p><p>Review visits before saving. '+(ext?'Saving replaces the current extension map.':'Your previous map stays in My maps.')+'</p>'+btn('file','Choose JSON file','upload','','primary'));
@@ -133,24 +152,27 @@ function openFile(){
 function preview(data,hosts=[],native=false,all=false,pasted=false,target=''){
  const checked=readDay(data,hosts,native),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
  const backup=data.format==='thread-map'&&!skipped;
- pending={events,skipped,excluded:new Set(),native,pasted,target,backup:backup?data:null};
+ const failed=new Set(events.filter(e=>!eventUsable(e)).map(e=>e.id));
+ pending={events,skipped,excluded:new Set(backup?[]:failed),failed,native,pasted,target,backup:backup?data:null};
  if(backup)all=true;
  const dates=events.map(e=>dayKey(e.time));
  const first=all?dates[0]:dates.at(-1);
  const duplicates=new Set();
  if(pasted){
-   const seen=new Set(target?state.events.map(e=>e.reopenUrl):[]);
+   const seen=new Set(target&&state?state.events.map(e=>e.reopenUrl):[]);
    for(const e of events){
+     if(!eventUsable(e))continue;
      if(seen.has(e.reopenUrl))duplicates.add(e.id);
      seen.add(e.reopenUrl);
    }
-   pending.excluded=new Set(duplicates);
+   for(const id of duplicates)pending.excluded.add(id);
  }
  pending.duplicates=duplicates;
  const datesUI=pasted?'':'<div class="dates"><label>From<input id="start" type="date" value="'+first+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label><label>Through<input id="end" type="date" value="'+dates.at(-1)+'" min="'+dates[0]+'" max="'+dates.at(-1)+'"></label></div>';
  const controls=events.length<6?'':'<label>Find a site or title<input id="visitFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter the list without changing selection"></label>'+
    '<div class="row reviewTools"><small id="shown" role="status"></small>'+btn('includeShown','Check shown')+btn('excludeShown','Uncheck shown')+'</div>';
  modal(pasted?'Review links':'Review visits','<p>'+(skipped?skipped+' skipped by the privacy filter. ':'')+
+   (failed.size?countText(failed.size,'blocked page')+(backup?' kept in backup. ':' unchecked. '):'')+
    (duplicates.size?countText(duplicates.size,'duplicate')+' unchecked. ':'')+'Only checked pages will be saved. '+
    (backup?'Select every visit to restore notes, next steps and layout. ':data.format==='thread-map'?'Filtered backups restore visits only. ':'')+
    (ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p>'+
@@ -167,19 +189,26 @@ function filterVisits(){
 function renderVisits(){
  const {range,excluded,pasted,duplicates}=pending;
  const q=$('#visitFilter')?.value.trim().toLowerCase();
- const shown=range.length>2000?[]:q?range.filter(e=>(label(e)+' '+new URL(e.reopenUrl).host).toLowerCase().includes(q)):range;
+ const titleOf=e=>label(e)||e.title||'Untitled';
+ const shown=range.length>2000?[]:q?range.filter(e=>(titleOf(e)+' '+safeHost(e)).toLowerCase().includes(q)):range;
  pending.shown=shown;
  if($('#shown')){
    $('#shown').textContent=shown.length+' shown';
    for(const b of document.querySelectorAll('.reviewTools button'))b.disabled=!shown.length;
  }
  $('#visits').innerHTML=range.length>2000?'<p>Choose a smaller date range (2,000 visits maximum).</p>':!shown.length?'<p>No matches in this selection.</p>':
-   shown.map(e=>'<label class="visit"><input type="checkbox" data-visit="'+e.id+'" '+(excluded.has(e.id)?'':'checked')+'><span>'+esc(label(e))+
-   '<small>'+esc(new URL(e.reopenUrl).host)+(pasted?(duplicates.has(e.id)?' · Duplicate':''):' · '+fmt(e.time)+' · '+clock(e.time))+'</small></span></label>').join('');
+   shown.map(e=>{
+     const bad=pending.failed.has(e.id)||!eventUsable(e),host=safeHost(e);
+     const detail=bad?(pending.backup?' · Blocked page kept in backup':' · Blocked or interstitial page'):pasted?(duplicates.has(e.id)?' · Duplicate':''):' · '+fmt(e.time)+' · '+clock(e.time);
+     return '<label class="visit"><input type="checkbox" data-visit="'+e.id+'" '+(excluded.has(e.id)||(bad&&!pending.backup)?'':'checked')+(bad?' disabled':'')+'><span>'+esc(titleOf(e))+
+       '<small>'+esc(host||'Skipped page')+detail+'</small></span></label>';
+   }).join('');
  updateCount();
 }
 function updateCount(){
- const count=pending.range.filter(e=>!pending.excluded.has(e.id)).length;
+ const full=pending.backup&&pending.range.length===pending.events.length;
+ const usable=full?pending.range:pending.range.filter(eventUsable);
+ const count=usable.filter(e=>!pending.excluded.has(e.id)).length;
  $('#go').innerHTML=count&&pending.range.length<=2000?btn('analyze',pending.target?'Add '+countText(count,'page'):pending.backup&&count===pending.events.length?'Restore map':'Map '+countText(count,pending.pasted?'link':'visit'),'map','','primary'):'Select at least one page and up to 2,000.';
 }
 const mapName=m=>m.name||(m.demo?'Sample day':m.groups.find(g=>g.id!=='loose')?.title||'Reading list');
@@ -225,8 +254,9 @@ async function showLibrary(){
 }
 async function start(events,demo=false){
  modal('Mapping your day','<p role="status">Connecting '+events.length+' visits on this device…</p>');
- const restore=pending?.backup&&events.length===pending.events.length;
- const result=restore?restoreMap(pending.backup,events):await run(events,{pasted:!!pending?.pasted});
+ const restore=!demo&&pending?.backup&&events.length===pending.events.length;
+ const eligible=events.filter(eventUsable);
+ const result=restore?restoreMap(pending.backup,events):await run(eligible,{pasted:!!pending?.pasted});
  // Choose the initial layout once. Adding a note, accepting or dismissing
  // a link must not reshuffle the reader's mental map.
  if(!restore){
@@ -241,12 +271,13 @@ async function start(events,demo=false){
    result.groups=[hub,...ranked.slice(1).sort((a,b)=>Number(direct.has(b.id))-Number(direct.has(a.id)))];
  }
  if(!restore&&result.groups.length===1&&result.groups[0].id==='loose'){
-   result.groups[0].title='Reading list';result.expanded=['loose'];
+   result.groups[0].title='Reading list';
+   result.expanded=result.groups[0].ids.length<=AUTO_EXPAND_LIMIT?['loose']:[];
  }
  if(!dialog.open)return;
  captured=!!pending?.native&&!demo;
- if(ext&&demo){state=null;await chrome.storage.local.remove(captureKey)}
- await switchMap({events,notes:[],positions:{},hidden:[],expanded:[],name:pending?.name||'',pasted:!!pending?.pasted,...result,sources:captured?events.map(e=>[e.captureId,e.reopenUrl]):[],demo});
+ // A demo is saved in localStorage. Leave any saved extension map in place.
+ await switchMap({events:restore?events:eligible,notes:[],positions:{},hidden:[],expanded:[],name:pending?.name||'',pasted:!!pending?.pasted,...result,sources:captured?eligible.map(e=>[e.captureId,e.reopenUrl]):[],demo});
 }
 const openSteps=m=>(m?.steps??[]).filter(s=>!s.done);
 const initialView=()=>openSteps(state).length?'resume':'map';
@@ -265,13 +296,14 @@ function views(){
 }
 function draw(fit=false){
  if(!state)return home();
+ const active=document.activeElement,before=active?.dataset?.op&&(active.closest('#views')||active.closest('#actions'))?{where:active.closest('#views')?'#views':'#actions',op:active.dataset.op}:null;
  byId=new Map(state.events.map(e=>[e.id,e]));
  views();
  const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);
  const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
  main.className=view;
  if(view==='map'){
-   main.innerHTML=heading+'<div class="canvas" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
+   main.innerHTML=heading+'<div class="canvas" role="region" aria-label="Research map"><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output aria-label="Zoom level"></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
    if(state.demo){
      $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
        (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
@@ -280,6 +312,7 @@ function draw(fit=false){
    renderMap();if(fit)fitMap();transform();
  }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
+ if(before){const target=$(before.where+' [data-op="'+before.op+'"]');if(target)target.focus({preventScroll:true});}
 }
 const visibleLinks=()=>state.links.filter(l=>!state.hidden.includes(pairKey(l.a,l.b)));
 const related=id=>visibleLinks().filter(l=>l.a===id||l.b===id);
@@ -366,7 +399,7 @@ function place(){
  forcePlace(nodes,springs);
  for(const g of state.groups){
    if(!state.expanded.includes(g.id))continue;
-   const gp=nodeById.get(g.id),count=g.ids.length,cols=count>7?2:1,rows=Math.ceil(count/cols);
+   const gp=nodeById.get(g.id),visible=g.ids.slice(0,MAX_EXPANDED_CHILDREN),extra=g.ids.length-visible.length,cols=visible.length>7?2:1,rows=Math.ceil(visible.length/cols)+(extra>0?1:0);
    const box={x:gp.x,y:gp.y+52+rows*46,w:cols*272,h:rows*92+64};
    for(let pass=0;pass<24;pass++){
      let moved=false;
@@ -385,25 +418,32 @@ function place(){
  layout=nodes;
  for(const g of state.groups){
    if(!state.expanded.includes(g.id))continue;
-   const gp=nodeById.get(g.id),count=g.ids.length,cols=count>7?2:1;
+   const gp=nodeById.get(g.id),visible=g.ids.slice(0,MAX_EXPANDED_CHILDREN),extra=g.ids.length-visible.length,cols=visible.length>7?2:1;
    let parent=g.id;
-   g.ids.forEach((id,j)=>{
-     const e=byId.get(id),pinned=state.positions[id],col=j%cols,row=Math.floor(j/cols);
+   visible.forEach((id,j)=>{
+     const e=byId.get(id);if(!e)return;
+     const pinned=state.positions[id],col=j%cols,row=Math.floor(j/cols);
      const x=pinned?pinned.x:gp.x+(col-(cols-1)/2)*268;
      const y=pinned?pinned.y:gp.y+120+row*92;
      const item={id,x,y,kind:e.query?'question':'page',parent:0};
      if(e.query){item.parent=g.id;parent=id}else item.parent=parent;
      layout.push(item);
    });
+   if(extra>0){
+     const row=Math.ceil(visible.length/cols);
+     layout.push({id:'more:'+g.id,kind:'more',x:gp.x,y:gp.y+120+row*92,more:'+'+extra+' more '+(extra===1?'page':'pages'),label:'Open List to see all',parent:null});
+   }
  }
 }
 function renderMap(){
  place();
- $('#nodes').innerHTML=layout.map(({id,x,y,kind})=>{
+ $('#nodes').innerHTML=layout.map(entry=>{
+   const {id,x,y,kind}=entry;
+   if(kind==='more')return '<div class="node more" style="left:'+x+'px;top:'+y+'px" role="note"><span><strong>'+esc(entry.more)+'</strong><small>'+esc(entry.label)+'</small></span></div>';
    const g=group(id),mark=g?motif(name(id)):kind==='question'?'search':kind==='page'?'page':'note';
    const hub=g&&id===layout[0].id&&related(id).length>1;
-   const sub=g?countText(g.ids.length,'visit')+' · '+countText(g.ids.filter(v=>byId.get(v).query).length,'search'):byId.has(id)?new URL(byId.get(id).reopenUrl).hostname:kind;
-   return '<button class="node '+kind+(hub?' hub':'')+(id===focus?' selected':'')+'" style="left:'+x+'px;top:'+y+'px" data-node="'+id+'" data-op="select" data-id="'+id+'" title="'+esc(name(id))+'">'+icon(mark)+'<span><strong>'+esc(name(id))+'</strong><small>'+esc(sub)+'</small></span></button>';
+   const sub=g?countText(g.ids.length,'visit')+' · '+countText(g.ids.filter(v=>byId.get(v).query).length,'search'):byId.has(id)?safeHost(byId.get(id)):kind;
+   return '<button type="button" class="node '+kind+(hub?' hub':'')+(id===focus?' selected':'')+'" style="left:'+x+'px;top:'+y+'px" data-node="'+id+'" data-op="select" data-id="'+id+'" title="'+esc(name(id))+'">'+icon(mark)+'<span><strong>'+esc(name(id))+'</strong><small>'+esc(sub)+'</small></span></button>';
  }).join('');
  edges();
 }
@@ -469,9 +509,9 @@ function scale(factor,cx=main.clientWidth/2,cy=main.clientHeight/2){
  const next=limit(zoom*factor,.18,2);
  x=cx-(cx-x)*next/zoom;y=cy-(cy-y)*next/zoom;zoom=next;transform();
 }
-function item(id){
+function item(id,snippet=''){
  const e=byId.get(id);
- return '<button class="item" data-op="select" data-id="'+id+'">'+icon(e?(e.query?'search':'page'):group(id)?'layers':'note')+'<span>'+esc(name(id))+(e?'<small>'+esc(new URL(e.reopenUrl).host)+' · '+clock(e.time)+'</small>':'')+'</span></button>';
+ return '<button type="button" class="item" data-op="select" data-id="'+id+'">'+icon(e?(e.query?'search':'page'):group(id)?'layers':'note')+'<span>'+esc(name(id))+(e?'<small>'+esc(safeHost(e)||'Skipped page')+' · '+clock(e.time)+'</small>':'')+(snippet?'<span class="snippet">'+esc(snippet)+'</span>':'')+'</span></button>';
 }
 function listView(){
  return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(item).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('');
@@ -492,8 +532,12 @@ function resumeView(){
  const tasks=done=>steps.map((s,i)=>{
    if(s.done!==done)return '';
    const target=node(s.target);
+   if(!target)return '<article class="task">'+
+     '<div class="heading"><strong>'+esc(s.body)+'</strong>'+mini('editStep','Edit step','edit',i)+'</div>'+
+     '<p class="muted">This step points to a page that is no longer in this map.</p>'+
+     '<div class="row">'+btn('toggleStep',done?'Reopen':'Mark done',done?'back':'check',i,done?'':'primary')+mini('dropStep','Delete step','trash',i)+'</div></article>';
    const ids=target.ids??(byId.has(s.target)?[s.target]:[]);
-   const recent=ids.filter(id=>!byId.get(id).query).slice(-2).reverse();
+   const recent=ids.filter(id=>byId.get(id)&&!byId.get(id).query).slice(-2).reverse();
    return '<article class="task">'+
      '<div class="heading"><strong>'+esc(s.body)+'</strong>'+mini('editStep','Edit step','edit',i)+'</div>'+
      item(s.target)+(done?'':citations(recent))+
@@ -503,7 +547,7 @@ function resumeView(){
  const summary=insights(state.events,state.groups,visibleLinks());
  const seen=new Set(steps.map(s=>s.target)),ideas=[];
  function suggest(id,why){
-   if(seen.has(id)||ideas.length>=3)return;
+   if(seen.has(id)||ideas.length>=3||!node(id))return;
    seen.add(id);
    ideas.push('<article class="idea"><div><small>'+why+'</small>'+item(id)+'</div>'+btn('step','Next step','plus',id)+'</article>');
  }
@@ -514,7 +558,7 @@ function resumeView(){
    const target=g.nextQuestion?.ids?.[0]??g.ids.find(id=>byId.has(id)&&!byId.get(id).query);
    if(question&&target)suggest(target,'Open question · '+title(g));
  }
- for(const e of [...state.events].reverse())if(!e.query)suggest(e.id,'Recent source · '+fmt(e.time));
+ for(const e of [...state.events].reverse())if(!e.query&&eventUsable(e))suggest(e.id,'Recent source · '+fmt(e.time));
  return '<div class="eyebrow">'+esc(mapName(state))+'</div><h1>Pick up where you left off</h1>'+
    (remaining?tasks(false):'<p>'+(steps.length?'All caught up. ':'')+'Choose a suggestion below or open any map item to save your next step. Thread will bring you back here when you return.</p>')+
    (ideas.length?'<section><h2>Worth revisiting</h2>'+ideas.join('')+'</section>':'')+
@@ -528,7 +572,10 @@ function stepEditor(target,index='',draft=''){
  $('#stepText').dataset.index=index;
 }
 function citations(ids){
- return [...new Set(ids)].filter(id=>byId.has(id)).map(id=>new URL(byId.get(id).reopenUrl).hostname.endsWith('.example.org')&&/^field\d+\./.test(new URL(byId.get(id).reopenUrl).hostname)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(byId.get(id).reopenUrl)+'">'+esc(name(id))+' ↗</a>').join('');
+ return [...new Set(ids)].filter(id=>byId.has(id)&&eventUsable(byId.get(id))).map(id=>{
+   const e=byId.get(id),host=safeHost(e);
+   return host.endsWith('.example.org')&&/^field\d+\./.test(host)?'<span class="cite sampleSource">'+esc(name(id))+' · Sample source</span>':'<a class="cite" rel="noreferrer noopener" target="_blank" href="'+esc(e.reopenUrl)+'">'+esc(name(id))+' ↗</a>';
+ }).join('');
 }
 function details(id,move=true){
  const g=group(id),e=byId.get(id);
@@ -550,9 +597,9 @@ function details(id,move=true){
  const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
    g.sections.filter(s=>s.ids.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
- '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g&&!ext?btn('append','Add pages','plus',id):'')+'</div>'+
+ '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
- (e&&!ext?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
+ (e?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
  (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+
  recapHTML+questionHTML+sectionsHTML+
@@ -614,7 +661,7 @@ function saveText(id){
 }
 async function merge(a,b){
  if(!group(a)||!group(b)||a===b)return;
- modal('Comparing themes','<p>Checking sources on this device…</p>');
+ modal('Comparing themes','<p role="status">Checking sources on this device…</p>');
  const m=await run(state.events,{pair:[group(a),group(b)].map(g=>({...g,title:title(g)}))});
  if(!dialog.open)return;
  review={a,b,m};
@@ -661,7 +708,7 @@ function matches(){
  const q=$('#find').value.trim().toLowerCase();
  $('#similar').replaceChildren();
  $('[data-op=meaning]').disabled=!q;
- $('#matches').innerHTML=findInMap(state,q,70).map(n=>item(n.id)).join('')||'<p>No exact matches. Try searching by meaning.</p>';
+ $('#matches').innerHTML=findInMap(state,q,70).map(n=>item(n.id,n.snippet)).join('')||'<p>No exact matches. Try searching by meaning.</p>';
 }
 async function meaning(){
  const input=$('#find'),phrase=input.value.trim(),results=$('#similar');
@@ -683,9 +730,16 @@ function menu(){
    btn('download','Download visits as JSON','download')+btn('erase','Erase this map','trash')+
    '</div><p>Open a complete map in the web app or extension to continue there. Downloads may contain searches, next steps, notes and addresses. Keep them private. Erasing a map won’t erase downloaded copies.</p>');
 }
+function downloadBackup(kind='backup'){
+ const a=document.createElement('a');
+ const backup=mapFile(state);
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(kind==='backup'?backup:{events:backup.events})],{type:'application/json'}));
+ a.download=kind==='backup'?'thread-map.json':'thread-visits.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);if(!stale)dialog.close();
+}
 async function act(op,id,targetId){
  if(op==='refresh'){location.reload();return}
- if(stale)return;
+ if(op==='retryBoot'){location.reload();return}
+ if(stale){if(op==='backup'&&state)downloadBackup('backup');return}
  if(loading){if(op==='close')dialog.close();return}
  switch(op){
  case 'map':case 'list':case 'insights':case 'resume':
@@ -734,7 +788,10 @@ async function act(op,id,targetId){
    break;
  }
  case 'includeShown':case 'excludeShown':
-   for(const e of pending.shown)pending.excluded[op==='includeShown'?'delete':'add'](e.id);
+   for(const e of pending.shown){
+     if(pending.failed?.has(e.id))continue;
+     pending.excluded[op==='includeShown'?'delete':'add'](e.id);
+   }
    renderVisits();break;
  case 'move':{
    const options=state.groups.filter(g=>!g.ids.includes(id));
@@ -786,7 +843,7 @@ async function act(op,id,targetId){
    const start=new Date($('#histFrom').value+'T00:00:00'),end=new Date($('#histTo').value+'T00:00:00');
    end.setDate(end.getDate()+1);
    const request=chromeVisits(chrome,start.getTime(),end.getTime());
-   modal('Reading visits','<p>Waiting for Chrome. Nothing has been saved.</p>');
+   modal('Reading visits','<p role="status">Waiting for Chrome. Nothing has been saved.</p>');
    const rows=await request;if(dialog.open)preview(rows,await exclusions(),false,true);break;
  }
  case 'captured':{
@@ -804,9 +861,10 @@ async function act(op,id,targetId){
    break;
  case 'analyze':{
    pending.name=$('#newMapName')?.value.trim();
-   const visits=pending.range.filter(e=>!pending.excluded.has(e.id));
+   const chosen=pending.range.filter(e=>!pending.excluded.has(e.id));
+   const visits=chosen.filter(eventUsable);
    const target=pending.target;
-   if(!target){await start(visits);break}
+   if(!target){await start(pending.backup?chosen:visits);break}
    if(visits.length+state.events.length>2000)throw Error('This map would exceed 2,000 visits.');
    dialog.close();
    change(()=>{
@@ -829,7 +887,9 @@ async function act(op,id,targetId){
    details(id);break;
  case 'expand':
    state.expanded=state.expanded.includes(id)?state.expanded.filter(i=>i!==id):[id];
-   view='map';focus='';save();draw(true);break;
+   view='map';focus='';save();draw(true);
+   if(state.expanded.includes(id)&&(group(id)?.ids.length??0)>MAX_EXPANDED_CHILDREN)toast('Showing the first '+MAX_EXPANDED_CHILDREN+' pages on the map. Open List to see all.');
+   break;
  case 'fit':fitMap();transform();break;
  case 'arrange':change(()=>{state.positions={}},'Map arranged');fitMap();transform();break;
  case 'minus':scale(.85);break;
@@ -852,22 +912,29 @@ async function act(op,id,targetId){
  case 'undo':if(previous){state=previous;previous=null;focus='';linkFrom='';save();draw();toast('Change undone')}break;
  case 'search':search();break;
  case 'meaning':await meaning();break;
- case 'backup':case 'download':{
-   const a=document.createElement('a');
-   const backup=mapFile(state);
-   a.href=URL.createObjectURL(new Blob([JSON.stringify(op==='backup'?backup:{events:backup.events})],{type:'application/json'}));
-   a.download=op==='backup'?'thread-map.json':'thread-visits.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);dialog.close();break;
- }
+ case 'backup':case 'download':downloadBackup(op);break;
  case 'erase':modal('Erase this map?','<p>This removes the saved map, notes, links and local undo history. Original files and extension captures stay separate.</p>'+btn('clear','Erase map','trash','','primary'));break;
- case 'clear':
+ case 'clear':{
    if(!current())return;
-   if(!ext&&state.uid)await discard(state.uid);
+   const wasDemo=!!state?.demo,uid=state?.uid;
+   if(!ext&&uid)await discard(uid);
    if(!current())return;
-   stored=revision=null;
-   captured=false;state=null;if(ext)await chrome.storage.local.remove(captureKey);localStorage.removeItem(key);dialog.close();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
+   if(ext&&!wasDemo){
+     clearing=true;state=null;
+     await saveChain.catch(()=>{});
+     try{await chrome.storage.local.remove(captureKey)}finally{clearing=false}
+     revision=null;
+   }else if(!ext)revision=null;
+   stored=null;
+   captured=false;state=null;localStorage.removeItem(key);dialog.close();state=previous=review=pending=null;byId.clear();redrawEdges.clear();layout=[];focus=linkFrom='';panel.innerHTML='';dialog.innerHTML='';worker?.terminate();worker=null;main.className='';home();break;
+ }
  }
 }
-function fail(err){loading=false;modal('Could not open this day','<p>'+esc(err.message)+'</p>'+btn('open','Try another file','upload'))}
+function fail(err,{title='Something went wrong',openFile=false}={}){
+ loading=false;
+ modal(title,'<p>'+esc(err?.message||'Please try again.')+'</p><div class="row">'+(openFile?btn('open','Try another file','upload','','primary'):'')+btn('close','Close','','',openFile?'':'primary')+'</div>');
+}
+dialog.addEventListener('cancel',e=>{if(stale)e.preventDefault()});
 dialog.addEventListener('close',()=>{
  if(stale){location.reload();return}
  if(!dialog.open){pending=null;review=null;dialog.replaceChildren()}
@@ -881,7 +948,13 @@ window.addEventListener('storage',e=>{
 document.addEventListener('click',e=>{
  if(e.target.closest('.canvas')&&!e.target.closest('[data-node]')&&!panel.hidden)act('close');
  const b=e.target.closest('[data-op]');
- if(b)act(e.shiftKey&&b.dataset.node?'link':b.dataset.op,b.dataset.id,b.dataset.target).catch(fail);
+ if(!b)return;
+ const useLink=e.shiftKey&&!linkFrom&&!!b.dataset.node;
+ const op=useLink?'link':b.dataset.op;
+ act(op,b.dataset.id,b.dataset.target).catch(err=>{
+   const restore=!!pending?.backup,importing=op==='readHistory'||op==='captured';
+   fail(err,{title:op==='analyze'&&restore?'Could not restore this map':importing?'Could not import visits':'Something went wrong',openFile:op==='open'||(op==='analyze'&&restore)});
+ });
 });
 document.addEventListener('input',e=>{
  const el=e.target;
@@ -889,7 +962,10 @@ document.addEventListener('input',e=>{
  if(el.id==='paste')el.setCustomValidity('');
  if(el.id==='visitFilter')renderVisits();
  if(el.id==='start'||el.id==='end')filterVisits();
- if(el.dataset.visit){pending.excluded[el.checked?'delete':'add'](el.dataset.visit);updateCount()}
+ if(el.dataset.visit){
+   if(pending?.failed?.has(el.dataset.visit)){el.checked=false;return}
+   pending.excluded[el.checked?'delete':'add'](el.dataset.visit);updateCount();
+ }
 });
 $('#file').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';
@@ -897,7 +973,7 @@ $('#file').onchange=async e=>{
  try{
    if(file.size>64*1024*1024)throw Error('Choose a JSON file under 64 MB.');
    const data=JSON.parse(await file.text());if(dialog.open)preview(data,await exclusions());
- }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err)}
+ }catch(err){fail(err instanceof SyntaxError?Error('Invalid JSON file.'):err,{title:'Could not open this day',openFile:true})}
 };
 document.addEventListener('keydown',e=>{
  if(e.key==='Enter'&&e.target.id==='find'&&!e.isComposing){e.preventDefault();act('meaning');return}
@@ -955,17 +1031,29 @@ main.addEventListener('focusin',e=>{
  }
 });
 window.addEventListener('resize',()=>{if(state&&view==='map')draw(true)});
-if(ext){
- await exclusions();
- const data=await chrome.storage.local.get(captureKey);
- state=data[captureKey];captured=!!state?.sources?.length;revision=state?.revision??null;
- chrome.storage.onChanged.addListener((changes,area)=>{
-   if(area!=='local'||!changes[captureKey])return;
-   const map=changes[captureKey].newValue;
-   if(!map){if(state&&!state.demo)location.reload()}
-   else if(map.writer!==writer)outdated();
- });
+function bootError(err){
+ const message=err?.message||'Reload Thread and try again.';
+ $('#views').innerHTML='';$('#actions').innerHTML='';panel.hidden=true;main.className='';
+ main.innerHTML='<section class="welcome bootError"><div class="intro"><div class="eyebrow">THREAD COULD NOT START</div><h1>Something went wrong.</h1><p>'+esc(message)+'</p><div class="row">'+btn('retryBoot','Try again','back','','primary')+(ext?btn('projects','Projects and privacy','layers'):'')+'</div></div></section>';
 }
-try{stored=localStorage.getItem(key);state??=JSON.parse(stored);view=initialView();draw(true)}catch{home()}
-if(ext&&location.hash==='#captured')act('captured').catch(fail);
-else if(location.hash==='#sample')act('sample').catch(fail);
+async function boot(){
+ try{
+   if(ext){
+     try{await exclusions()}catch{/* Import checks retry later; the saved map can still open. */}
+     const data=await chrome.storage.local.get(captureKey);
+     state=data[captureKey];captured=!!state?.sources?.length;revision=state?.revision??null;
+     chrome.storage.onChanged.addListener((changes,area)=>{
+       if(area!=='local'||!changes[captureKey])return;
+       const map=changes[captureKey].newValue;
+       if(!map){if(!clearing&&state&&!state.demo)location.reload()}
+       else if(map.writer!==writer)outdated();
+     });
+   }
+   try{stored=localStorage.getItem(key)}catch{stored=null}
+   if(!state&&stored){try{state=JSON.parse(stored)}catch{state=null}}
+   if(state){view=initialView();draw(true)}else home();
+   if(ext&&location.hash==='#captured')await act('captured').catch(err=>fail(err,{title:'Could not import visits'}));
+   else if(location.hash==='#sample')await act('sample').catch(err=>fail(err));
+ }catch(err){bootError(err)}
+}
+boot();
