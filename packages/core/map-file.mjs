@@ -35,6 +35,7 @@ function cleanPastedTitle(value){
    for(const [open,close] of [['(',')'],['[',']'],['{','}']]){
      if(title.startsWith(open)&&!title.includes(close)){title=title.slice(1).trim();changed=true;}
      if(title.endsWith(close)&&!title.includes(open)){title=title.slice(0,-1).trim();changed=true;}
+     if(title.endsWith(open)&&title.split(open).length>title.split(close).length){title=title.slice(0,-1).trim();changed=true;}
    }
  }
  title=title.replace(/^[\s|:–—-]+|[\s|:–—-]+$/gu,'');

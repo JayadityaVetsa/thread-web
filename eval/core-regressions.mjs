@@ -744,6 +744,9 @@ check('linksFromText cleans pasted punctuation and keeps balanced parentheses', 
     'https://example.org/e.',
     '<https://example.org/f>',
     '(see https://example.org/g)',
+    'see (https://example.org/i)',
+    'notes [https://example.org/j]',
+    'refs {https://example.org/k}',
     'https://example.org/h;i',
     'How to vote? https://example.org/how-to-vote',
     'https://en.wikipedia.org/wiki/Python_(programming_language)',
@@ -759,6 +762,9 @@ check('linksFromText cleans pasted punctuation and keeps balanced parentheses', 
     'https://example.org/e',
     'https://example.org/f',
     'https://example.org/g',
+    'https://example.org/i',
+    'https://example.org/j',
+    'https://example.org/k',
     'https://example.org/h;i',
     'https://example.org/how-to-vote',
     'https://en.wikipedia.org/wiki/Python_(programming_language)',
@@ -767,8 +773,11 @@ check('linksFromText cleans pasted punctuation and keeps balanced parentheses', 
   assert.equal(events[3].title, 'd', 'quoted link falls back to a clean slug');
   assert.equal(events[5].title, 'f', 'angle-wrapped link falls back to a clean slug');
   assert.equal(events[6].title, 'see', 'decorative leading parenthesis is removed');
-  assert.equal(events[7].title, 'h;i', 'semicolon path stays part of the URL and title');
-  assert.equal(events[8].title, 'How to vote?', 'normal title punctuation stays');
+  assert.equal(events[7].title, 'see', 'dangling opening parenthesis is removed from prose');
+  assert.equal(events[8].title, 'notes', 'dangling opening bracket is removed from prose');
+  assert.equal(events[9].title, 'refs', 'dangling opening brace is removed from prose');
+  assert.equal(events[10].title, 'h;i', 'semicolon path stays part of the URL and title');
+  assert.equal(events[11].title, 'How to vote?', 'normal title punctuation stays');
   for (const event of events) assert.ok(/[\p{L}\p{N}]/u.test(event.title), 'title is not punctuation-only: ' + event.title);
 });
 
