@@ -17,7 +17,7 @@ Requires Node.js 20 or newer. There are no npm dependencies to install.
 npm run serve
 ```
 
-Open <http://localhost:3000>. The server binds to `127.0.0.1` by default. Set `PORT` to use another port, for example `PORT=3100 npm run serve`. In a container or cloud preview, set `HOST=0.0.0.0` so the preview can reach the server.
+Open <http://localhost:3000>. The server binds to `127.0.0.1` by default. Set `PORT` to use another port, for example `PORT=3100 npm run serve`. In a container or cloud preview, set `HOST=0.0.0.0` so the preview can reach the server. The default server accepts only loopback `Host` headers (`localhost`, `127.0.0.1`, `[::1]`). A wildcard bind (`HOST=0.0.0.0`) accepts any host unless `ALLOWED_HOSTS` sets a comma-separated list; loopback names stay allowed.
 
 From the home page you can:
 
@@ -47,7 +47,7 @@ npm run package:extension
 
 Then load `dist/thread-extension` as an unpacked extension. The package contains only `manifest.json`, `index.html`, `LICENSE`, `apps/`, `packages/`, and `models/potion/`. It excludes `eval/`, `audit/`, `scripts/`, development notes, and `.git`. The `dist/` folder is ignored by git.
 
-The extension toolbar popup shows capture status, saved pages, your current map, and pending next steps. The options page (**Privacy & sites**) lists saved visits, themes, next steps, excluded hosts, and delete controls.
+The extension toolbar popup shows capture status, saved pages, your current map, and pending next steps. The options page (**Privacy & sites**) shows captured site counts, saved map summaries, excluded hosts, privacy controls, and delete controls.
 
 ### Permissions
 
@@ -104,11 +104,12 @@ Grouping uses a bundled static word-embedding model in `models/potion/` (`vocab.
 Run from the repository root:
 
 ```sh
-npm run check                 # syntax, JSON, manifest assets, bundled model files
-npm test                      # green gate: check, extension, held-out, regression scripts
+npm run check                 # syntax, local imports, HTML assets, JSON, manifest, model
+npm test                      # green gate: check, extension, held-out, regression, release
 npm run test:extension        # extension store, capture, privacy, and message tests
 npm run test:heldout          # held-out research scenarios
 npm run test:regression       # 15 focused regression scripts
+npm run test:release          # package build, package contents, and preview server checks
 npm run test:dev              # development benchmark (known failures; see below)
 npm run eval:dev              # alias for the development benchmark
 npm run test:all              # green gate, then the development benchmark
@@ -118,15 +119,16 @@ npm run package:extension     # build dist/thread-extension from runtime files o
 
 Test notes:
 
-- `npm run check` checks syntax of every `.js`/`.mjs` file, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
-- `npm test` is the default gate. It runs `check`, extension tests, held-out tests, and all regression scripts. It does not run the development benchmark.
-- `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions, and ui-regressions.
+- `npm run check` checks syntax of every `.js`/`.mjs` file, resolves relative imports and local HTML asset references, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
+- `npm test` is the default gate. It runs `check`, extension tests, held-out tests, all regression scripts, and release checks. It does not run the development benchmark.
+- `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions, and ui-regressions. The adversarial check runs broken outputs through the same scoring function as the development benchmark.
+- `npm run test:release` builds `dist/thread-extension`, checks the packaged manifest version, `LICENSE`, local imports, and HTML assets, then starts the preview server to test its path allowlist, methods, null bytes, traversal, and `Host` policy. The packager also rejects hidden files, development files, and unknown file types.
 - `npm run test:extension` runs Node tests of pure extension logic. It does not cover the real Chrome service worker, popup, welcome page, options page, IndexedDB UI, or `chrome.*` runtime behavior.
 - `npm run test:heldout` runs 25 held-out scenarios.
-- `npm run eval:dev` is the development benchmark. It still fails 21 of 121 scenarios (100 pass), the same baseline as before the fixes; some failures are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Its scenarios and thresholds are unchanged, and it is not part of `npm test`. Run it for current numbers and read [audit/core.md](audit/core.md) for the evidence.
-- `.github/workflows/ci.yml` runs `npm test` on Node.js 20. It also runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
+- `npm run eval:dev` is the development benchmark. It still fails 21 of 121 scenarios (100 pass), the same baseline as before the fixes; some failures are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Its scenarios and thresholds are unchanged, and it is not part of `npm test`. Run it for current numbers and read [audit/core.md](audit/core.md) for the evidence. The runner now also reports `fragmented`, non-loose `groupCount`, `groupCountOk`, and `strictPass` as quality metrics. The legacy `pass` rule keeps the 121/21 baseline; split themes and group-count drift remain documented known gaps rather than newly failing scenarios.
+- `.github/workflows/ci.yml` runs `npm test` on Node.js 20, builds the runtime-only extension package, and runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
 
-Independent audits and verification are in [audit/](audit/): round 1 reports ([extension](audit/extension.md), [core](audit/core.md), [ui](audit/ui.md), [reliability](audit/reliability.md)), the [fix log](audit/fixes.md), the [verification report](audit/verification.md), round 2 reports ([extension](audit/round2-extension.md), [core](audit/round2-core.md), [ui](audit/round2-ui.md), [reliability](audit/round2-reliability.md)), the [round 2 fix log](audit/round2-fixes.md), and the [round 2 verification report](audit/round2-verification.md).
+Independent audits and verification are in [audit/](audit/): round 1 reports ([extension](audit/extension.md), [core](audit/core.md), [ui](audit/ui.md), [reliability](audit/reliability.md)), the [fix log](audit/fixes.md), the [verification report](audit/verification.md), round 2 reports ([extension](audit/round2-extension.md), [core](audit/round2-core.md), [ui](audit/round2-ui.md), [reliability](audit/round2-reliability.md)), the [round 2 fix log](audit/round2-fixes.md), the [round 2 verification report](audit/round2-verification.md), and round 3 reports ([extension](audit/round3-extension.md), [core](audit/round3-core.md), [ui](audit/round3-ui.md), [reliability](audit/round3-reliability.md)).
 
 ## Repository layout
 

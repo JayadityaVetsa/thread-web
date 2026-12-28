@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { relativeImports, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const skip = new Set(['node_modules', '.git', 'models', 'dist', 'audit']);
@@ -91,10 +92,31 @@ function checkModel() {
 
 walk(root);
 const modules = files.filter(f => ['.js', '.mjs'].includes(extname(f)));
+const html = files.filter(f => extname(f) === '.html');
 const json = files.filter(f => extname(f) === '.json' && !resolve(f).slice(root.length + 1).split(sep).includes('eval'));
 for (const file of modules) {
   try { execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }); }
   catch (error) { fail('SYNTAX', file, error.stderr || error); }
+}
+let importsChecked = 0;
+for (const file of modules) {
+  let source;
+  try { source = readFileSync(file, 'utf8'); } catch (error) { fail('IMPORT', file, error.message); continue; }
+  for (const specifier of relativeImports(source)) {
+    importsChecked++;
+    const target = resolveImport(file, specifier);
+    if (!isFile(target)) fail('IMPORT', file, `cannot resolve ${specifier}`);
+  }
+}
+let htmlChecked = 0;
+for (const file of html) {
+  let source;
+  try { source = readFileSync(file, 'utf8'); } catch (error) { fail('HTML', file, error.message); continue; }
+  for (const asset of htmlAssets(source)) {
+    htmlChecked++;
+    const target = resolveHtmlAsset(file, asset, root);
+    if (!isFile(target)) fail('HTML', file, `missing local asset ${asset}`);
+  }
 }
 for (const file of json) {
   try { JSON.parse(readFileSync(file, 'utf8')); }
@@ -104,5 +126,5 @@ const assets = checkManifest();
 checkModel();
 console.log(failed
   ? `check failed: ${failed}`
-  : `check passed: ${modules.length} modules, ${json.length} JSON files, ${assets} manifest assets, model assets OK`);
+  : `check passed: ${modules.length} modules, ${importsChecked} local imports, ${htmlChecked} HTML assets, ${json.length} JSON files, ${assets} manifest assets, model assets OK`);
 if (failed) process.exit(1);

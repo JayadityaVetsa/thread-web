@@ -22,8 +22,31 @@ function inside(file) {
   return file === root || file.startsWith(root + sep);
 }
 
+function hostKey(value) {
+  let text = String(value ?? '').trim().toLowerCase();
+  if (!text) return '';
+  if (text.startsWith('[')) {
+    const end = text.indexOf(']');
+    if (end >= 0) return text.slice(0, end + 1);
+  }
+  return text.replace(/:\d+$/, '');
+}
+
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+if (host !== '0.0.0.0' && host !== '::' && host !== '[::]') {
+  loopbackHosts.add(hostKey(host));
+  if (host.includes(':') && !host.startsWith('[')) loopbackHosts.add('[' + host + ']');
+}
+const configuredHosts = (process.env.ALLOWED_HOSTS || '').split(',').map(hostKey).filter(Boolean);
+const allowAnyHost = (host === '0.0.0.0' || host === '::' || host === '[::]') && configuredHosts.length === 0;
+const allowedHosts = new Set([...loopbackHosts, ...configuredHosts]);
+function hostAllowed(req) {
+  return allowAnyHost || allowedHosts.has(hostKey(req.headers.host));
+}
+
 const server = createServer(async (req, res) => {
   try {
+    if (!hostAllowed(req)) { res.writeHead(403, { 'content-type': 'text/plain' }).end('Host not allowed'); return; }
     if (!['GET', 'HEAD'].includes(req.method || 'GET')) {
       res.writeHead(405, { allow: 'GET, HEAD' }).end();
       return;

@@ -5,6 +5,7 @@
 import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { relativeImports, htmlAssets, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(root, 'dist');
@@ -64,7 +65,6 @@ async function main() {
 
   for (const file of ['manifest.json', 'index.html', 'LICENSE']) {
     const source = join(root, file);
-    if (file === 'LICENSE' && !await exists(source)) continue;
     if (!await exists(source)) fail(`Missing runtime file: ${file}`);
     await cp(source, join(out, file));
   }
@@ -80,6 +80,10 @@ async function main() {
 
   const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
   if (manifest.manifest_version !== 3) fail('manifest.json must use Manifest V3.');
+  const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  if (manifest.version !== packageJson.version) {
+    fail(`Manifest version ${manifest.version} does not match package.json version ${packageJson.version}.`);
+  }
   const refs = new Map();
   const add = (value, label, size) => {
     if (typeof value !== 'string' || !value) fail(`Manifest is missing ${label}.`);
@@ -124,15 +128,48 @@ async function main() {
   }
 
   const files = await collectFiles(out);
+  const allowedExtensions = new Set(['.js', '.mjs', '.html', '.css', '.json', '.svg', '.png', '.i8']);
   for (const file of files) {
     if (file.split('/').some(part => part.startsWith('.'))) fail(`Hidden file in package: ${file}`);
     if (/^(eval|audit|scripts)\//.test(file)) fail(`Development file in package: ${file}`);
+    if (file.endsWith('/LICENSE') || file === 'LICENSE') continue;
+    if (!allowedExtensions.has(extname(file).toLowerCase())) fail(`Development file in package: ${file}`);
   }
+
+  let importsChecked = 0, htmlChecked = 0;
+  const packaged = new Set(files);
+  for (const file of files) {
+    const path = join(out, file);
+    const ext = extname(file).toLowerCase();
+    if (ext === '.js' || ext === '.mjs') {
+      const source = await readFile(path, 'utf8');
+      for (const specifier of relativeImports(source)) {
+        importsChecked++;
+        const target = resolveImport(path, specifier);
+        const rel = relative(out, target).split(sep).join('/');
+        if (!inside(out, target) || !packaged.has(rel)) {
+          fail(`Unresolved relative import in package: ${file} -> ${specifier}`);
+        }
+      }
+    } else if (ext === '.html') {
+      const source = await readFile(path, 'utf8');
+      for (const asset of htmlAssets(source)) {
+        htmlChecked++;
+        const target = resolveHtmlAsset(path, asset, out);
+        const rel = relative(out, target).split(sep).join('/');
+        if (!inside(out, target) || !packaged.has(rel)) {
+          fail(`Missing local asset in package: ${file} -> ${asset}`);
+        }
+      }
+    }
+  }
+
   let bytes = 0;
   for (const file of files) bytes += (await stat(join(out, file))).size;
   const mb = (bytes / 1024 / 1024).toFixed(2);
   console.log(`Packaged extension: ${relative(root, out).split(sep).join('/')}`);
   console.log(`Files: ${files.length} (${mb} MB). Manifest assets: ${refs.size}. Model tokens: ${vocabCount}.`);
+  console.log(`Local imports: ${importsChecked}; HTML assets: ${htmlChecked}; LICENSE included.`);
   console.log('Included top-level items: ' + top.sort().join(', '));
 }
 

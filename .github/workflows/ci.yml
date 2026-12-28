@@ -18,8 +18,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Run green check gate
+      - name: Run green check gate (includes package and server checks)
         run: npm test
+      - name: Build runtime-only extension package
+        run: npm run package:extension
       - name: Development benchmark (known failures, non-blocking)
         continue-on-error: true
         run: npm run eval:dev

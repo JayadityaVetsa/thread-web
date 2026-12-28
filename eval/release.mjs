@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// Release gate: package the extension, inspect the package, and exercise the
+// preview server allowlist, methods, and Host policy from a fresh process.
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { extname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { relativeImports, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
+
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const out = join(root, 'dist', 'thread-extension');
+
+function freePort() {
+  return new Promise((resolvePromise, reject) => {
+    const socket = createServer();
+    socket.on('error', reject);
+    socket.listen(0, '127.0.0.1', () => {
+      const port = socket.address().port;
+      socket.close(() => resolvePromise(port));
+    });
+  });
+}
+
+function request(port, path, { method = 'GET', host } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers: host ? { host } : {} }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => resolvePromise({ status: res.statusCode, body, headers: res.headers }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function withServer(env, callback) {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['scripts/serve.mjs'], {
+    cwd: root,
+    env: { ...process.env, ...env, PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  let error = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { error += chunk; });
+  try {
+    await new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Server did not start. ${output}${error}`)), 5000);
+      const check = () => {
+        if (output.includes('Thread preview:')) { clearTimeout(timer); resolvePromise(); }
+      };
+      child.stdout.on('data', check);
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`Server exited with ${code}. ${output}${error}`)); });
+      check();
+    });
+    await callback(port, () => output);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise(resolvePromise => {
+        const timer = setTimeout(() => { child.kill('SIGKILL'); resolvePromise(); }, 1000);
+        child.once('exit', () => { clearTimeout(timer); resolvePromise(); });
+      });
+    }
+  }
+}
+
+async function collectFiles(dir, base = dir) {
+  const result = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) result.push(...await collectFiles(path, base));
+    else if (entry.isFile()) result.push(relative(base, path).split(sep).join('/'));
+  }
+  return result;
+}
+
+async function checkPackage() {
+  const output = execFileSync(process.execPath, ['scripts/package-extension.mjs'], { cwd: root, encoding: 'utf8' });
+  assert.match(output, /Packaged extension: dist\/thread-extension/);
+  assert.match(output, /LICENSE included/);
+  assert.equal(isFile(join(out, 'LICENSE')), true, 'LICENSE must be packaged');
+  assert.equal(isFile(join(out, 'manifest.json')), true, 'manifest must be packaged');
+  assert.equal(isFile(join(out, 'index.html')), true, 'index must be packaged');
+  const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  assert.equal(manifest.version, pkg.version, 'manifest and package versions must match');
+  const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
+  for (const name of top) {
+    assert.ok(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models'].includes(name), `unexpected top-level package item: ${name}`);
+  }
+  const files = await collectFiles(out);
+  const packaged = new Set(files);
+  for (const file of files) {
+    assert.equal(file.split('/').some(part => part.startsWith('.')), false, `hidden file in package: ${file}`);
+    assert.equal(/^(eval|audit|scripts)\//.test(file), false, `development file in package: ${file}`);
+  }
+  for (const file of files) {
+    const path = join(out, file);
+    const ext = extname(file).toLowerCase();
+    if (ext === '.js' || ext === '.mjs') {
+      const source = await readFile(path, 'utf8');
+      for (const specifier of relativeImports(source)) {
+        const target = resolveImport(path, specifier);
+        assert.ok(target.startsWith(out + sep) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
+      }
+    } else if (ext === '.html') {
+      const source = await readFile(path, 'utf8');
+      for (const asset of htmlAssets(source)) {
+        const target = resolveHtmlAsset(path, asset, out);
+        assert.ok(target.startsWith(out + sep) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
+      }
+    }
+  }
+  return { files: files.length, bytes: (await stat(join(out, 'manifest.json'))).size };
+}
+
+async function checkServer() {
+  const runtimePaths = ['/', '/index.html', '/apps/day/map-model.mjs', '/packages/core/day.mjs', '/models/potion/vocab.json'];
+  const blockedPaths = ['/README.md', '/audit/round2-core.md', '/eval/runner.mjs', '/.gitignore', '/apps/../README.md', '/%2e%2e/README.md'];
+
+  await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '' }, async (port, log) => {
+    assert.match(log(), /bound to 127\.0\.0\.1/);
+    for (const path of runtimePaths) assert.equal((await request(port, path)).status, 200, `runtime path ${path}`);
+    for (const path of blockedPaths) assert.equal((await request(port, path)).status, 404, `blocked path ${path}`);
+    assert.equal((await request(port, '/%00')).status, 400, 'null byte');
+    assert.equal((await request(port, '/', { method: 'POST' })).status, 405, 'POST rejected');
+    const head = await request(port, '/', { method: 'HEAD' });
+    assert.equal(head.status, 200, 'HEAD allowed');
+    assert.equal(head.body, '', 'HEAD has no body');
+    assert.equal((await request(port, '/', { host: 'rebind.example' })).status, 403, 'foreign Host rejected on loopback');
+    assert.equal((await request(port, '/', { host: `localhost:${port}` })).status, 200, 'localhost Host allowed');
+    assert.equal((await request(port, '/', { host: `127.0.0.1:${port}` })).status, 200, 'loopback IP Host allowed');
+  });
+
+  await withServer({ HOST: '0.0.0.0', ALLOWED_HOSTS: '' }, async port => {
+    assert.equal((await request(port, '/', { host: 'preview.example' })).status, 200, 'wildcard bind allows preview host');
+  });
+
+  await withServer({ HOST: '0.0.0.0', ALLOWED_HOSTS: 'preview.example' }, async port => {
+    assert.equal((await request(port, '/', { host: 'preview.example' })).status, 200, 'explicit allowed host');
+    assert.equal((await request(port, '/', { host: 'rebind.example' })).status, 403, 'explicit host list rejects others');
+    assert.equal((await request(port, '/', { host: `localhost:${port}` })).status, 200, 'loopback stays allowed');
+  });
+
+  await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: 'preview.example' }, async port => {
+    assert.equal((await request(port, '/', { host: 'preview.example' })).status, 200, 'configured preview host on loopback');
+    assert.equal((await request(port, '/', { host: 'rebind.example' })).status, 403, 'unknown host on loopback');
+  });
+}
+
+try {
+  const pkg = await checkPackage();
+  await checkServer();
+  console.log(`release checks passed: package ${pkg.files} files, server allowlist, methods, and Host policy OK`);
+} catch (error) {
+  console.error('release check failed:', error?.message || error);
+  process.exit(1);
+}
