@@ -62,7 +62,7 @@ There are no host permissions. In rich mode, Thread reads search wording only on
 
 ### What capture saves
 
-Basic capture is the default. It saves only clean public `https` addresses and safe titles. Tracking parameters, fragments, and unknown URL parameters are removed.
+Basic capture is the default. It saves only clean public `https` addresses and safe titles. Tracking parameters and fragments are removed. Pages that need an unknown URL parameter are skipped or reduced to a clean address.
 
 Rich capture is an explicit option. When enabled, it can also keep clean Google search terms (so searches connect to the pages they led to), safe reference sections on documentation pages, and simple product variants on product pages. Other unknown parameters, arbitrary fragments, and variants on other paths stay removed.
 
@@ -108,7 +108,7 @@ npm run check                 # syntax, local imports, HTML assets, JSON, manife
 npm test                      # green gate: check, extension, held-out, regression, release
 npm run test:extension        # extension store, capture, privacy, and message tests
 npm run test:heldout          # held-out research scenarios
-npm run test:regression       # 15 focused regression scripts
+npm run test:regression       # 16 focused regression scripts
 npm run test:release          # package build, package contents, and preview server checks
 npm run test:dev              # development benchmark (known failures; see below)
 npm run eval:dev              # alias for the development benchmark
@@ -119,14 +119,14 @@ npm run package:extension     # build dist/thread-extension from runtime files o
 
 Test notes:
 
-- `npm run check` checks syntax of every `.js`/`.mjs` file, resolves relative imports and local HTML asset references, parses JSON, verifies `manifest.json` references and PNG icon sizes, and checks the bundled model files and weight size.
+- `npm run check` checks syntax of every `.js`/`.mjs` file, resolves relative imports and local HTML asset references, enforces relative-only imports in runtime modules, parses JSON, verifies `manifest.json` references and PNG icon sizes, enforces the manifest privacy boundary (storage/tabs/alarms permissions, history optional only, no host permissions or content scripts), and checks the bundled model files and weight size.
 - `npm test` is the default gate. It runs `check`, extension tests, held-out tests, all regression scripts, and release checks. It does not run the development benchmark.
-- `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, core-regressions, and ui-regressions. The adversarial check runs broken outputs through the same scoring function as the development benchmark.
-- `npm run test:release` builds `dist/thread-extension`, checks the packaged manifest version, `LICENSE`, local imports, and HTML assets, then starts the preview server to test its path allowlist, methods, null bytes, traversal, and `Host` policy. The packager also rejects hidden files, development files, and unknown file types.
+- `npm run test:regression` runs grouping, sqlite-direct, keyboard, interstitial, dedup, pivot, research, edgecases, privacy, blocked, exactkind, multiday, adversarial, tooling-regressions, core-regressions, and ui-regressions. The adversarial check runs broken outputs through the same scoring function as the development benchmark. Tooling regressions check the import scanner and manifest policy helper.
+- `npm run test:release` builds the package once in a temporary folder and removes it, checks the packaged manifest version, privacy boundary, `LICENSE`, local imports, HTML assets, and runtime imports, then starts the preview server to test its path allowlist, methods, null bytes, traversal, symlink escapes, `PORT=0`, and `Host` policy. The packager also rejects hidden files, development files, and unknown file types.
 - `npm run test:extension` runs Node tests of pure extension logic. It does not cover the real Chrome service worker, popup, welcome page, options page, IndexedDB UI, or `chrome.*` runtime behavior.
-- `npm run test:heldout` runs 25 held-out scenarios.
+- `npm run test:heldout` runs 25 held-out scenarios. Row matching uses URL and time so rewritten search titles map to their event, with title fallback. The legacy threshold keeps the 25/0 baseline; `strictFailed` and `missing` are reported separately, and the strict signal counts missing non-detour rows as uncovered.
 - `npm run eval:dev` is the development benchmark. It still fails 21 of 121 scenarios (100 pass), the same baseline as before the fixes; some failures are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Its scenarios and thresholds are unchanged, and it is not part of `npm test`. Run it for current numbers and read [audit/core.md](audit/core.md) for the evidence. The runner now also reports `fragmented`, non-loose `groupCount`, `groupCountOk`, and `strictPass` as quality metrics. The legacy `pass` rule keeps the 121/21 baseline; split themes and group-count drift remain documented known gaps rather than newly failing scenarios.
-- `.github/workflows/ci.yml` runs `npm test` on Node.js 20, builds the runtime-only extension package, and runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
+- `.github/workflows/ci.yml` runs `npm test` on Node.js 20 (the release gate builds and validates the runtime-only package in a temporary folder) and runs `npm run eval:dev` as a non-blocking step so the known development benchmark failures stay visible.
 
 Independent audits and verification are in [audit/](audit/): round 1 reports ([extension](audit/extension.md), [core](audit/core.md), [ui](audit/ui.md), [reliability](audit/reliability.md)), the [fix log](audit/fixes.md), the [verification report](audit/verification.md), round 2 reports ([extension](audit/round2-extension.md), [core](audit/round2-core.md), [ui](audit/round2-ui.md), [reliability](audit/round2-reliability.md)), the [round 2 fix log](audit/round2-fixes.md), the [round 2 verification report](audit/round2-verification.md), round 3 reports ([extension](audit/round3-extension.md), [core](audit/round3-core.md), [ui](audit/round3-ui.md), [reliability](audit/round3-reliability.md)), the [round 3 fix log](audit/round3-fixes.md), and the [round 3 verification report](audit/round3-verification.md).
 

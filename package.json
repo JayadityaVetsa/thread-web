@@ -15,7 +15,7 @@
     "test:extension": "node eval/extension.mjs",
     "test:heldout": "node eval/runner-heldout.mjs",
     "test:release": "node eval/release.mjs",
-    "test:regression": "node eval/grouping.mjs && node eval/sqlite-direct.mjs && node eval/keyboard.mjs && node eval/interstitial.mjs && node eval/dedup.mjs && node eval/pivot.mjs && node eval/research.mjs && node eval/edgecases.mjs && node eval/privacy.mjs && node eval/blocked.mjs && node eval/exactkind.mjs && node eval/multiday.mjs && node eval/adversarial.mjs && node eval/core-regressions.mjs && node eval/ui-regressions.mjs",
+    "test:regression": "node eval/grouping.mjs && node eval/sqlite-direct.mjs && node eval/keyboard.mjs && node eval/interstitial.mjs && node eval/dedup.mjs && node eval/pivot.mjs && node eval/research.mjs && node eval/edgecases.mjs && node eval/privacy.mjs && node eval/blocked.mjs && node eval/exactkind.mjs && node eval/multiday.mjs && node eval/adversarial.mjs && node eval/tooling-regressions.mjs && node eval/core-regressions.mjs && node eval/ui-regressions.mjs",
     "test:dev": "node eval/runner.mjs",
     "eval:dev": "node eval/runner.mjs",
     "test:all": "npm test && npm run test:dev",

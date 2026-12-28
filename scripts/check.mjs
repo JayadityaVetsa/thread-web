@@ -3,9 +3,9 @@
 // bundled local model. No network access and no dependency install needed.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, extname, resolve, sep } from 'node:path';
+import { join, extname, resolve, sep, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const skip = new Set(['node_modules', '.git', 'models', 'dist', 'audit']);
@@ -40,6 +40,7 @@ function checkManifest() {
   catch (error) { fail('MANIFEST', manifestPath, error.message); return 0; }
   if (manifest.manifest_version !== 3) fail('MANIFEST', manifestPath, 'manifest_version must be 3');
   if (!manifest.name || !manifest.version) fail('MANIFEST', manifestPath, 'name and version are required');
+  for (const problem of manifestPolicyProblems(manifest)) fail('MANIFEST', manifestPath, problem);
   const refs = new Map();
   const add = (value, label, size) => {
     if (typeof value !== 'string' || !value) { fail('MANIFEST', manifestPath, `missing ${label}`); return; }
@@ -93,7 +94,7 @@ function checkModel() {
 walk(root);
 const modules = files.filter(f => ['.js', '.mjs'].includes(extname(f)));
 const html = files.filter(f => extname(f) === '.html');
-const json = files.filter(f => extname(f) === '.json' && !resolve(f).slice(root.length + 1).split(sep).includes('eval'));
+const json = files.filter(f => extname(f) === '.json');
 for (const file of modules) {
   try { execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }); }
   catch (error) { fail('SYNTAX', file, error.stderr || error); }
@@ -106,6 +107,12 @@ for (const file of modules) {
     importsChecked++;
     const target = resolveImport(file, specifier);
     if (!isFile(target)) fail('IMPORT', file, `cannot resolve ${specifier}`);
+  }
+  const rel = relative(root, file).split(sep).join('/');
+  if (rel.startsWith('apps/') || rel.startsWith('packages/')) {
+    for (const specifier of disallowedRuntimeImports(source)) {
+      fail('IMPORT', file, `runtime module must use a relative import: ${specifier}`);
+    }
   }
 }
 let htmlChecked = 0;

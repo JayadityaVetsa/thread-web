@@ -1,6 +1,6 @@
-# Thread-FCC Evaluation
+# Thread Evaluation
 
-Reproducible evaluation harness for project grouping, decision pivots, retrieval and privacy.
+Reproducible evaluation harness for project grouping, decision pivots, retrieval, and privacy.
 
 Run the green check gate from the repository root:
 
@@ -8,7 +8,7 @@ Run the green check gate from the repository root:
 npm test
 ```
 
-That runs `check`, extension tests, held-out tests, all regression scripts, and release checks (`eval/release.mjs`: package contents plus preview server allowlist and Host policy). The default `npm test` gate does not include the development benchmark.
+That runs `check`, extension tests, held-out tests, all regression scripts (including `eval/tooling-regressions.mjs`), and release checks (`eval/release.mjs`: temporary package build and contents plus preview server allowlist, symlink, and Host policy). The default `npm test` gate does not include the development benchmark.
 
 Run the development benchmark on its own:
 
@@ -21,6 +21,8 @@ node eval/runner.mjs
 
 The runner exports `scoreScenario()`. `eval/adversarial.mjs` uses that same scorer and checks that missing pages, loose relevant pages, contaminated detours, false merges, fragmented themes (`strictPass`), and wrong non-loose group counts are detected. `fragmented`, `groupCount`, `groupCountOk`, and `strictPass` are reported quality metrics; the legacy `pass` rule keeps the documented 121/21 baseline because split themes and group-count drift are known gaps.
 
-Held-out tests: `node eval/runner-heldout.mjs` (25 scenarios).
-Release checks: `npm run test:release` — builds `dist/thread-extension`, verifies package contents and versions, and exercises the preview server path, method, and Host rules.
+Held-out tests: `node eval/runner-heldout.mjs` (25 scenarios). Rows match events by URL and time, with a title fallback, so Google search rows with rewritten titles are found. The legacy pass rule and threshold keep the existing 25/0 result. The output also reports `strictFailed` and `missing`; the strict signal counts missing non-detour rows as uncovered, which exposes missing search rows without changing the legacy gate.
+
+Release checks: `npm run test:release` builds `dist/thread-extension` in a unique temporary folder, verifies package contents, manifest policy, versions, `LICENSE`, imports, and assets, then removes the temporary package and exercises the preview server path, method, symlink, `PORT=0`, and Host rules. Run `npm run package:extension` separately to keep the normal `dist/thread-extension` folder.
+
 Performance report: `npm run test:perf` (no pass/fail threshold).

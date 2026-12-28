@@ -3,26 +3,216 @@
 import { statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const importPatterns = [
-  /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  /\bnew\s+URL\s*\(\s*['"](\.[^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g,
-];
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'yield', 'await', 'else', 'do', 'new',
+]);
+const ID_START = /[A-Za-z_$]/;
+const ID_PART = /[A-Za-z0-9_$]/;
+
+function readString(source, start, quote) {
+  let i = start + 1;
+  let value = '';
+  while (i < source.length) {
+    const char = source[i];
+    if (char === '\\') {
+      value += source[i + 1] ?? '';
+      i += 2;
+      continue;
+    }
+    if (char === quote) return { value, end: i + 1 };
+    value += char;
+    i++;
+  }
+  return { value, end: i };
+}
+
+function skipTemplate(source, start) {
+  let i = start + 1;
+  while (i < source.length) {
+    const char = source[i];
+    if (char === '\\') { i += 2; continue; }
+    if (char === '`') return i + 1;
+    i++;
+  }
+  return i;
+}
+
+function tokenize(source) {
+  const tokens = [];
+  let i = 0;
+  const canStartRegex = () => {
+    const prev = tokens[tokens.length - 1];
+    if (!prev) return true;
+    if (prev.type === 'id') return REGEX_PREFIX_KEYWORDS.has(prev.value);
+    if (prev.type === 'punct') return !['.', ')', ']', '}'].includes(prev.value);
+    return false;
+  };
+  while (i < source.length) {
+    const char = source[i];
+    if (/\s/.test(char)) { i++; continue; }
+    if (char === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (char === '\'' || char === '"') {
+      const read = readString(source, i, char);
+      tokens.push({ type: 'string', value: read.value });
+      i = read.end;
+      continue;
+    }
+    if (char === '`') {
+      const end = skipTemplate(source, i);
+      tokens.push({ type: 'template', value: source.slice(i + 1, end - 1) });
+      i = end;
+      continue;
+    }
+    if (char === '/' && canStartRegex()) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < source.length) {
+        const next = source[j];
+        if (next === '\\') { j += 2; continue; }
+        if (next === '\n' || next === '\r') break;
+        if (next === '[') inClass = true;
+        else if (next === ']') inClass = false;
+        else if (next === '/' && !inClass) { j++; break; }
+        j++;
+      }
+      while (j < source.length && /[a-z]/i.test(source[j])) j++;
+      tokens.push({ type: 'regex', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (ID_START.test(char)) {
+      let j = i + 1;
+      while (j < source.length && ID_PART.test(source[j])) j++;
+      tokens.push({ type: 'id', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(char)) {
+      let j = i + 1;
+      while (j < source.length && /[0-9A-Za-z._]/.test(source[j])) j++;
+      tokens.push({ type: 'number', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: char });
+    i++;
+  }
+  return tokens;
+}
+
+// Return every module specifier found in static imports/exports, literal
+// dynamic imports, and new URL('...', import.meta.url). Comments, strings,
+// template text, and regex literals do not produce specifiers.
+export function moduleImports(source) {
+  const tokens = tokenize(source);
+  const found = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== 'id') continue;
+    if (token.value === 'import') {
+      const next = tokens[i + 1];
+      if (next?.type === 'string') { found.push(next.value); continue; }
+      if (next?.type === 'punct' && next.value === '(') {
+        const argument = tokens[i + 2];
+        if (argument?.type === 'string') found.push(argument.value);
+        continue;
+      }
+      if (next?.type === 'punct' && next.value === '.') continue; // import.meta
+      for (let j = i + 1; j < tokens.length; j++) {
+        const part = tokens[j];
+        if (part.type === 'punct' && part.value === ';') break;
+        if (part.type === 'id' && part.value === 'from' && tokens[j + 1]?.type === 'string') {
+          found.push(tokens[j + 1].value);
+          break;
+        }
+        if (part.type === 'id' && (part.value === 'import' || part.value === 'export')) break;
+      }
+      continue;
+    }
+    if (token.value === 'export') {
+      const next = tokens[i + 1];
+      if (!next || next.type !== 'punct' || !['{', '*'].includes(next.value)) continue;
+      for (let j = i + 2; j < tokens.length; j++) {
+        const part = tokens[j];
+        if (part.type === 'punct' && part.value === ';') break;
+        if (part.type === 'id' && part.value === 'from' && tokens[j + 1]?.type === 'string') {
+          found.push(tokens[j + 1].value);
+          break;
+        }
+        if (part.type === 'id' && (part.value === 'import' || part.value === 'export')) break;
+      }
+      continue;
+    }
+    if (token.value === 'URL' && tokens[i - 1]?.value === 'new' && tokens[i + 1]?.value === '(') {
+      const argument = tokens[i + 2];
+      if (argument?.type !== 'string' || tokens[i + 3]?.value !== ',') continue;
+      const tail = tokens.slice(i + 4, i + 10).map(part => part.value).join('');
+      if (tail.includes('import.meta.url')) found.push(argument.value);
+    }
+  }
+  return [...new Set(found)];
+}
 
 // Return unique relative specifiers referenced by static imports, re-exports,
 // dynamic imports, and new URL(..., import.meta.url) calls.
 export function relativeImports(source) {
   const found = [];
-  for (const pattern of importPatterns) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(source))) {
-      const specifier = match[1].split(/[?#]/)[0];
-      if (specifier === '.' || specifier === '..' || specifier.endsWith('/')) continue;
-      if (specifier.startsWith('.')) found.push(specifier);
-    }
+  for (const specifier of moduleImports(source)) {
+    const clean = specifier.split(/[?#]/)[0];
+    if (clean.startsWith('.') && clean !== '.' && clean !== '..' && !clean.endsWith('/')) found.push(clean);
   }
   return [...new Set(found)];
+}
+
+// Runtime browser modules must use only relative imports. Node builtins,
+// bare packages, data: URLs, and remote URLs are not browser-loadable here.
+export function disallowedRuntimeImports(source) {
+  return moduleImports(source).filter(specifier => !specifier.startsWith('.'));
+}
+
+// Enforce the documented privacy boundary in the extension manifest.
+export function manifestPolicyProblems(manifest) {
+  const problems = [];
+  const allowedPermissions = new Set(['storage', 'tabs', 'alarms']);
+  if (!Array.isArray(manifest.permissions)) problems.push('permissions must be a list');
+  else {
+    const seen = new Set();
+    for (const permission of manifest.permissions) {
+      if (!allowedPermissions.has(permission)) problems.push(`permission is not allowed: ${permission}`);
+      if (seen.has(permission)) problems.push(`permission is repeated: ${permission}`);
+      seen.add(permission);
+    }
+  }
+  if (manifest.optional_permissions !== undefined) {
+    if (!Array.isArray(manifest.optional_permissions)) problems.push('optional_permissions must be a list');
+    else {
+      const seen = new Set();
+      for (const permission of manifest.optional_permissions) {
+        if (permission !== 'history') problems.push(`optional permission is not allowed: ${permission}`);
+        if (seen.has(permission)) problems.push(`optional permission is repeated: ${permission}`);
+        seen.add(permission);
+      }
+    }
+  }
+  for (const key of ['host_permissions', 'optional_host_permissions']) {
+    if (manifest[key] !== undefined && (!Array.isArray(manifest[key]) || manifest[key].length)) {
+      problems.push(`${key} must be empty`);
+    }
+  }
+  if (manifest.content_scripts !== undefined && (!Array.isArray(manifest.content_scripts) || manifest.content_scripts.length)) {
+    problems.push('content_scripts must be empty');
+  }
+  return problems;
 }
 
 // Return unique local HTML src/href values. Remote URLs, data URLs, fragments,

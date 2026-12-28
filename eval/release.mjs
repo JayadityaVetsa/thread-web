@@ -5,13 +5,12 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
+import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, isFile, resolveImport, resolveHtmlAsset } from '../scripts/checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const out = join(root, 'dist', 'thread-extension');
 
 function freePort() {
   return new Promise((resolvePromise, reject) => {
@@ -38,7 +37,7 @@ function request(port, path, { method = 'GET', host } = {}) {
 }
 
 async function withServer(env, callback) {
-  const port = await freePort();
+  const port = env.PORT !== undefined ? Number(env.PORT) : await freePort();
   const child = spawn(process.execPath, ['scripts/serve.mjs'], {
     cwd: root,
     env: { ...process.env, ...env, PORT: String(port) },
@@ -52,13 +51,14 @@ async function withServer(env, callback) {
     await new Promise((resolvePromise, reject) => {
       const timer = setTimeout(() => reject(new Error(`Server did not start. ${output}${error}`)), 5000);
       const check = () => {
-        if (output.includes('Thread preview:')) { clearTimeout(timer); resolvePromise(); }
+        if (/Thread preview: .*\(bound to/.test(output)) { clearTimeout(timer); resolvePromise(); }
       };
       child.stdout.on('data', check);
       child.once('exit', code => { clearTimeout(timer); reject(new Error(`Server exited with ${code}. ${output}${error}`)); });
       check();
     });
-    await callback(port, () => output);
+    const address = output.match(/Thread preview: http:\/\/\S+:(\d+) \(bound/);
+    await callback(address ? Number(address[1]) : port, () => output);
   } finally {
     if (child.exitCode === null) {
       child.kill('SIGTERM');
@@ -81,44 +81,55 @@ async function collectFiles(dir, base = dir) {
 }
 
 async function checkPackage() {
-  const output = execFileSync(process.execPath, ['scripts/package-extension.mjs'], { cwd: root, encoding: 'utf8' });
-  assert.match(output, /Packaged extension: dist\/thread-extension/);
-  assert.match(output, /LICENSE included/);
-  assert.equal(isFile(join(out, 'LICENSE')), true, 'LICENSE must be packaged');
-  assert.equal(isFile(join(out, 'manifest.json')), true, 'manifest must be packaged');
-  assert.equal(isFile(join(out, 'index.html')), true, 'index must be packaged');
-  const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
-  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-  assert.equal(manifest.version, pkg.version, 'manifest and package versions must match');
-  const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
-  for (const name of top) {
-    assert.ok(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models'].includes(name), `unexpected top-level package item: ${name}`);
-  }
-  const files = await collectFiles(out);
-  const packaged = new Set(files);
-  for (const file of files) {
-    assert.equal(file.split('/').some(part => part.startsWith('.')), false, `hidden file in package: ${file}`);
-    assert.equal(/^(eval|audit|scripts)\//.test(file), false, `development file in package: ${file}`);
-  }
-  for (const file of files) {
-    const path = join(out, file);
-    const ext = extname(file).toLowerCase();
-    if (ext === '.js' || ext === '.mjs') {
-      const source = await readFile(path, 'utf8');
-      for (const specifier of relativeImports(source)) {
-        const target = resolveImport(path, specifier);
-        assert.ok(target.startsWith(out + sep) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
-      }
-    } else if (ext === '.html') {
-      const source = await readFile(path, 'utf8');
-      for (const asset of htmlAssets(source)) {
-        const target = resolveHtmlAsset(path, asset, out);
-        assert.ok(target.startsWith(out + sep) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
+  const out = join(root, 'dist', `.release-${process.pid}-${Date.now()}`);
+  try {
+    const output = execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, THREAD_PACKAGE_OUT: relative(root, out) },
+    });
+    assert.match(output, /Packaged extension: dist\//);
+    assert.match(output, /LICENSE included/);
+    assert.equal(isFile(join(out, 'LICENSE')), true, 'LICENSE must be packaged');
+    assert.equal(isFile(join(out, 'manifest.json')), true, 'manifest must be packaged');
+    assert.equal(isFile(join(out, 'index.html')), true, 'index must be packaged');
+    const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    assert.equal(manifest.version, pkg.version, 'manifest and package versions must match');
+    assert.deepEqual(manifestPolicyProblems(manifest), [], 'manifest privacy policy');
+    const top = (await readdir(out, { withFileTypes: true })).map(entry => entry.name);
+    for (const name of top) {
+      assert.ok(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models'].includes(name), `unexpected top-level package item: ${name}`);
+    }
+    const files = await collectFiles(out);
+    const packaged = new Set(files);
+    for (const file of files) {
+      assert.equal(file.split('/').some(part => part.startsWith('.')), false, `hidden file in package: ${file}`);
+      assert.equal(/^(eval|audit|scripts)\//.test(file), false, `development file in package: ${file}`);
+    }
+    for (const file of files) {
+      const path = join(out, file);
+      const ext = extname(file).toLowerCase();
+      if (ext === '.js' || ext === '.mjs') {
+        const source = await readFile(path, 'utf8');
+        for (const specifier of disallowedRuntimeImports(source)) failPackage(`non-relative runtime import in package: ${file} -> ${specifier}`);
+        for (const specifier of relativeImports(source)) {
+          const target = resolveImport(path, specifier);
+          assert.ok(target.startsWith(out + sep) && isFile(target), `unresolved import in package: ${file} -> ${specifier}`);
+        }
+      } else if (ext === '.html') {
+        const source = await readFile(path, 'utf8');
+        for (const asset of htmlAssets(source)) {
+          const target = resolveHtmlAsset(path, asset, out);
+          assert.ok(target.startsWith(out + sep) && isFile(target), `missing HTML asset in package: ${file} -> ${asset}`);
+        }
       }
     }
+    return { files: files.length, bytes: (await stat(join(out, 'manifest.json'))).size };
+  } finally {
+    await rm(out, { recursive: true, force: true });
   }
-  return { files: files.length, bytes: (await stat(join(out, 'manifest.json'))).size };
 }
+
+function failPackage(message) { throw new Error(message); }
 
 async function checkServer() {
   const runtimePaths = ['/', '/index.html', '/apps/day/map-model.mjs', '/packages/core/day.mjs', '/models/potion/vocab.json'];
@@ -136,6 +147,19 @@ async function checkServer() {
     assert.equal((await request(port, '/', { host: 'rebind.example' })).status, 403, 'foreign Host rejected on loopback');
     assert.equal((await request(port, '/', { host: `localhost:${port}` })).status, 200, 'localhost Host allowed');
     assert.equal((await request(port, '/', { host: `127.0.0.1:${port}` })).status, 200, 'loopback IP Host allowed');
+    const escape = join(root, 'models', 'round4-escape-test.json');
+    try {
+      await symlink(join(root, 'README.md'), escape);
+      assert.equal((await request(port, '/models/round4-escape-test.json')).status, 403, 'symlink escaping public roots rejected');
+    } catch (error) {
+      if (error?.code !== 'EEXIST' && error?.code !== 'EPERM') throw error;
+    } finally {
+      await rm(escape, { force: true });
+    }
+  });
+
+  await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '', PORT: '0' }, async port => {
+    assert.equal((await request(port, '/')).status, 200, 'PORT=0 logs and serves the assigned port');
   });
 
   await withServer({ HOST: '0.0.0.0', ALLOWED_HOSTS: '' }, async port => {

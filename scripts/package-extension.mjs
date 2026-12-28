@@ -5,11 +5,12 @@
 import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, htmlAssets, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
+import { relativeImports, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, resolveImport, resolveHtmlAsset } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(root, 'dist');
-const out = join(distRoot, 'thread-extension');
+const requestedOut = process.env.THREAD_PACKAGE_OUT;
+const out = requestedOut ? resolve(root, requestedOut) : join(distRoot, 'thread-extension');
 const forbiddenRoots = new Set(['eval', 'audit', 'scripts', '.git', 'node_modules']);
 const allowedTop = new Set(['manifest.json', 'index.html', 'LICENSE', 'apps', 'packages', 'models']);
 
@@ -58,7 +59,7 @@ function readPngSize(buffer) {
 }
 
 async function main() {
-  if (!inside(root, distRoot) || out !== join(distRoot, 'thread-extension')) fail('Unsafe output path.');
+  if (!inside(root, distRoot) || !inside(distRoot, out)) fail('Unsafe output path.');
   await mkdir(distRoot, { recursive: true });
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
@@ -80,6 +81,7 @@ async function main() {
 
   const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
   if (manifest.manifest_version !== 3) fail('manifest.json must use Manifest V3.');
+  for (const problem of manifestPolicyProblems(manifest)) fail(`Manifest privacy policy: ${problem}`);
   const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   if (manifest.version !== packageJson.version) {
     fail(`Manifest version ${manifest.version} does not match package.json version ${packageJson.version}.`);
@@ -143,6 +145,7 @@ async function main() {
     const ext = extname(file).toLowerCase();
     if (ext === '.js' || ext === '.mjs') {
       const source = await readFile(path, 'utf8');
+      for (const specifier of disallowedRuntimeImports(source)) fail(`Non-relative runtime import in package: ${file} -> ${specifier}`);
       for (const specifier of relativeImports(source)) {
         importsChecked++;
         const target = resolveImport(path, specifier);

@@ -2,8 +2,8 @@
 // Tiny static server for local preview. No dependencies, no network calls out.
 // It serves only runtime files (the home page, apps/, packages/, models/).
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { extname, normalize, resolve, sep } from 'node:path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -11,6 +11,12 @@ const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || '127.0.0.1';
 const publicRoots = new Set(['apps', 'packages', 'models']);
 const publicFiles = new Set(['index.html']);
+const publicReal = new Map();
+for (const name of publicRoots) {
+  try { publicReal.set(name, await realpath(join(root, name))); } catch {}
+}
+let realIndex = null;
+try { realIndex = await realpath(join(root, 'index.html')); } catch {}
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -20,6 +26,9 @@ const types = {
 
 function inside(file) {
   return file === root || file.startsWith(root + sep);
+}
+function insideReal(parent, file) {
+  return !!parent && (file === parent || file.startsWith(parent + sep));
 }
 
 function hostKey(value) {
@@ -67,9 +76,17 @@ const server = createServer(async (req, res) => {
       if ((await stat(file)).isDirectory()) file = resolve(file, 'index.html');
     } catch {}
     if (!inside(file)) { res.writeHead(403).end(); return; }
-    const body = await readFile(file);
+    // Refuse symlinks that escape the requested public folder or public file.
+    let real;
+    try { real = await realpath(file); } catch { res.writeHead(404).end('Not found'); return; }
+    const top = parts[0];
+    const realAllowed = top && publicRoots.has(top)
+      ? insideReal(publicReal.get(top), real)
+      : !!realIndex && real === realIndex;
+    if (!realAllowed) { res.writeHead(403).end(); return; }
+    const body = await readFile(real);
     res.writeHead(200, {
-      'content-type': types[extname(file).toLowerCase()] || 'application/octet-stream',
+      'content-type': types[extname(real).toLowerCase()] || 'application/octet-stream',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
@@ -79,6 +96,8 @@ const server = createServer(async (req, res) => {
   }
 });
 server.listen(port, host, () => {
+  const address = server.address();
+  const actualPort = address && typeof address === 'object' ? address.port : port;
   const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
-  console.log(`Thread preview: http://${shown}:${port} (bound to ${host})`);
+  console.log(`Thread preview: http://${shown}:${actualPort} (bound to ${host})`);
 });
