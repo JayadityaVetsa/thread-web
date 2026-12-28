@@ -155,7 +155,7 @@ export function disagreement(pages,query){
  const lead=[...topic].filter(w=>!isAmbiguous(w));
  const rows=pages.map(e=>({e,found:amounts(e).filter(a=>!asked.includes(a.unit)&&lead.some(w=>a.near.has(w)))}));
  for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){
-   if(new URL(rows[i].e.url).hostname===new URL(rows[j].e.url).hostname)continue;
+   if(new URL(rows[i].e.reopenUrl||rows[i].e.url).hostname===new URL(rows[j].e.reopenUrl||rows[j].e.url).hostname)continue;
    for(const x of rows[i].found){
      const same=rows[j].found.filter(y=>y.unit===x.unit&&lead.some(w=>x.near.has(w)&&y.near.has(w)));
      // Any overlap between the two pages means they may well agree.

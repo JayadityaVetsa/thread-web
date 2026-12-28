@@ -25,12 +25,15 @@ function wordVector(encode,word){
 // Details are descriptions and headings. They can confirm that a page covered
 // the next question, but never outweigh what the person typed.
 export function threadText(query,pages=[],details=[]){
- const lines=[query,...new Set(pages)].filter(Boolean).slice(0,7);
+ const source=typeof query==='string'?query:query==null?'':String(query);
+ const pageList=Array.isArray(pages)?pages:[pages];
+ const detailList=Array.isArray(details)?details:[details];
+ const lines=[source,...new Set(pageList.filter(line=>typeof line==='string'))].slice(0,7);
  const words=new Map();
  for(const line of lines)for(const w of tokens(line))if(!words.has(stem(w)))words.set(stem(w),w);
- const typed=tokens(query).map(stem);
- const raw=(query.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);
- return {lines,words,typed,raw,query:new Set(typed),details:new Set(details.flatMap(tokens).map(stem))};
+ const typed=tokens(source).map(stem);
+ const raw=(source.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);
+ return {lines,words,typed,raw,query:new Set(typed),details:new Set(detailList.flatMap(tokens).map(stem))};
 }
 function alignment(encode,a,b){
  if(!a.length||!b.length)return 0;

@@ -308,7 +308,7 @@ function featuresFor(project, known, encode) {
 // must be at least moderately related and the average must be strong.
 export function mergeFragmentProjects(projects, known, encode) {
   const eligible = p => p && Array.isArray(p.sourceIds) && p.sourceIds.length >= 2 && (
-    p.kind === 'topic' || (p.kind === 'research-memory' && !p.searchCount) ||
+    p.kind === 'topic' || (p.kind === 'research-memory' && !p.searchCount && !p.fixed) ||
     (p.kind === 'collection' && /^topic-/.test(p.id))
   );
   const cache = new Map();
@@ -451,7 +451,8 @@ export function mergeFragmentProjects(projects, known, encode) {
     }
     const combined = featuresFor(keep, known, encode);
     const name = clusterName(combined, encode);
-    if (name && name !== 'Related pages') keep.title = name;
+    if (drop.titleFixed && !keep.titleFixed && !keep.fixed) { keep.title = drop.title; keep.titleFixed = true; }
+    if (name && name !== 'Related pages' && !keep.fixed && !keep.titleFixed) keep.title = name;
     projects.splice(projects.indexOf(drop), 1);
     cache.delete(a); cache.delete(b);
     changed = true;

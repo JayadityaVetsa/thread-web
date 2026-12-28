@@ -8,12 +8,12 @@ import {questionKey,planTree,joinRequirements,specificQuery,comparedOption} from
 const filler=new Set(('the and or for from how what who when where with have this that are why which your into using use best top most guide simple introduction learn start getting better good new page index buy shop sale cheapest affordable online search google free review reviews official website home compare comparison versus vs between difference differences near help documentation docs tutorial tips ways beginner beginners').split(' '));
 const terms=text=>new Set((text.toLowerCase().match(/\p{L}[\p{L}\p{N}]+/gu)??[]).filter(x=>!filler.has(x)&&x.length>2));
 const unique=xs=>[...new Set(xs)];
-const label=e=>e.query||e.pageTitle||e.headings?.[0]||e.title;
+const label=e=>e.query||e.pageTitle||e.headings?.[0]||e.title||'';
 const pageUrl=e=>e?.reopenUrl||e?.url||'';
 const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
 const minutes=60000;
 function describe(e,encode){
- const url=new URL(e.url);
+ const url=new URL(pageUrl(e));
  // A publisher repeated on every tab is not the subject of each article.
  const labels=url.hostname.split('.').slice(0,-1).filter(s=>s.length>2);
  const stripSite=s=>{
@@ -143,7 +143,7 @@ function summarize(group,titles,notes,semantic,points={}){
  // Coming back to a known page is not new research. Keep the list steady.
  const firsts=new Map();
  for(const {e} of rows){const key=e.query?questionKey(e.query):pageUrl(e);if(!firsts.has(key))firsts.set(key,e.time);}
- return {id,title,kind:'research-memory',recap,keyIds:ranked.slice(0,5).map(e=>e.id),researched:Math.max(...firsts.values()),
+ return {id,title,kind:'research-memory',fixed:!!group.fixed,titleFixed:Object.hasOwn(titles,id),recap,keyIds:ranked.slice(0,5).map(e=>e.id),researched:Math.max(...firsts.values()),
    pageIndex:new Map(complete.map(e=>[pageUrl(e),e])),options:[],sections,sourceIds:rows.map(r=>r.e.id).reverse(),
    lastSeen:latest.time,days:unique(rows.map(r=>new Date(r.e.time).toISOString().slice(0,10))),nextQuestion:null,
    links:connected.size?rows.filter(r=>connected.has(r.e.id)).map(({e})=>({id:e.id,from:parents.get(e.id)??null})):undefined,
@@ -193,7 +193,7 @@ function joinThreads(groups,anchor,encode){
    const same=new Set(group.rows.filter(r=>r.e.query&&questionKey(r.e.query)===key).map(r=>r.e.id));
    const pages=group.rows.filter(r=>!r.e.query&&same.has(r.branch)&&anchor(r));
    return {row:query,time:query.e.time,ids:new Set([...same,...pages.map(r=>r.e.id)]),last:Math.max(query.e.time,...pages.map(r=>r.e.time)),
-     hosts:new Set(pages.map(r=>new URL(r.e.url).hostname)),pages,...threadText(query.e.query,pages.map(r=>r.subject),pages.flatMap(r=>[...r.e.headings??[],r.e.description]))};
+     hosts:new Set(pages.map(r=>new URL(pageUrl(r.e)).hostname)),pages,...threadText(query.e.query,pages.map(r=>r.subject),pages.flatMap(r=>[...r.e.headings??[],r.e.description]))};
  };
  const threads=new Map(groups.map(g=>[g,[...new Map(g.rows.filter(r=>r.e.query&&anchor(r)).map(r=>[questionKey(r.e.query),r])).values()].map(r=>thread(g,r))]));
  const ordered=groups.filter(g=>threads.get(g).length).sort((a,b)=>threads.get(a)[0].time-threads.get(b)[0].time);
@@ -255,34 +255,36 @@ function dedicatedSite(a,b){
  return [...b.hosts].map(site).some(s=>known.has(s)&&[...a.query].some(w=>w.length>=4&&s.split('.')[0].split('-').length>1&&s.split('.')[0].split('-').includes(w)));
 }
 
+const assignmentValues=value=>(Array.isArray(value)?value:value==null?[]:[value]).filter(item=>typeof item==='string');
+const researchAssignments=value=>assignmentValues(value).filter(id=>/^research-/.test(id)).sort((a,b)=>a<b?-1:a>b?1:0);
 export function inferResearch(events,assignments,titles,notes,encode,{visitOnly=new Set(),points={},branches={}}={}){
  // An older, address-only page can share a hand-made project with newer ones.
- const rows=events.filter(e=>/^research-/.test(assignments[e.id])||
+ const rows=events.filter(e=>researchAssignments(assignments[e.id]).length>0||
      e.rich&&pageUrl(e)&&!Object.hasOwn(assignments,e.id))
-   .sort((a,b)=>a.time-b.time).map(e=>describe(e,encode));
+   .sort((a,b)=>a.time-b.time||(a.id<b.id?-1:a.id>b.id?1:0)).map(e=>describe(e,encode));
  const groups=[],owner=new Map(),seen=new Map();
  // A page someone moved by hand is not a seed for automatic grouping. A
  // search moved together with its results still speaks for its project.
- const anchor=r=>!assignments[r.e.id]||assignments[r.e.id]==='research-'+r.e.id||!visitOnly.has(r.e.id)&&(!!r.e.query||named.has(assignments[r.e.id]));
+ const anchor=r=>{const raw=assignments[r.e.id];if(!raw)return true;const values=assignmentValues(raw);const research=researchAssignments(raw);return research.length===1&&values.length===1&&research[0]==='research-'+r.e.id||!visitOnly.has(r.e.id)&&(!!r.e.query||values.some(id=>named.has(id)));};
  const named=new Set(Object.keys(titles));
  function add(row,group,branch){
-   if(!group){group={rows:[],fixed:assignments[row.e.id],id:assignments[row.e.id]||'research-'+row.e.id};groups.push(group);}
+   if(!group){const fixed=researchAssignments(assignments[row.e.id])[0]||null;group={rows:[],fixed,id:fixed||'research-'+row.e.id};groups.push(group);}
    group.rows.push(row);
    owner.set(row.e.id,group);
-   if(!assignments[row.e.id]||named.has(assignments[row.e.id]))seen.set(pageUrl(row.e),row);
+   if(!assignments[row.e.id]||assignmentValues(assignments[row.e.id]).some(id=>named.has(id)))seen.set(pageUrl(row.e),row);
    row.branch=row.e.query?row.e.id:branch;
  }
  // Every distinct question starts its own thread. Threads join only after
  // their results are known, so one shared word cannot weld two goals.
  for(const row of rows.filter(r=>r.e.query)){
-   const fixed=assignments[row.e.id];
+   const fixed=researchAssignments(assignments[row.e.id])[0]||null;
    const best=fixed?groups.find(g=>g.id===fixed):
      groups.find(g=>g.rows.some(p=>p.e.query&&anchor(p)&&(pageUrl(p.e)===pageUrl(row.e)||p.question===row.question)))??
      groups.find(g=>g.id==='research-'+row.e.id);
    add(row,best);
  }
  for(const row of rows.filter(r=>!r.e.query)){
-   const {e}=row,fixed=assignments[e.id];
+   const {e}=row,fixed=researchAssignments(assignments[e.id])[0]||null;
    if(fixed){
      const target=groups.find(g=>g.id===fixed);
      const parent=target?.rows.findLast(r=>r.e.query&&r.e.time<=e.time);

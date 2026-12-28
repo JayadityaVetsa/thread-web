@@ -1,4 +1,4 @@
-import {researchAddress,sanitizeProjectUrl,cleanText,isInterstitial} from '../../apps/extension/projects-capture.mjs';
+import {researchAddress,sanitizeProjectUrl,cleanText,isInterstitial,canonicalPageAddress} from './capture.mjs';
 import {similarity} from './embeddings.mjs';
 import {inferProjects} from './projects.mjs';
 import {compareGroups,label} from './merge.mjs';
@@ -45,12 +45,13 @@ export function readDay(data,hosts=[],native=false,rich=true){
    }else if(!rich){
      event={...info,...common,pageTitle:(text||info.title||'').slice(0,MAP_LIMITS.eventTitle)};
    }else{
-     event={...info,...common,pageTitle:(!info.query&&text?text:info.title||'').slice(0,MAP_LIMITS.eventTitle),description:cleanText(row.description,300)};
+     event={...info,...common,pageTitle:(!info.query&&text?text:info.title||'').slice(0,MAP_LIMITS.eventTitle)};
+     if(typeof row.description==='string')event.description=cleanText(row.description,300);
    }
    if(rich&&!challenge){
      // Keep safe metadata from Thread maps so restore and later analysis match.
      if(Array.isArray(row.headings)){
-       const headings=row.headings.slice(0,8).map(h=>cleanText(h,180)).filter(Boolean);
+       const headings=row.headings.filter(h=>typeof h==='string').slice(0,8).map(h=>cleanText(h,180)).filter(Boolean);
        if(headings.length)event.headings=headings;
      }
      if(typeof row.titleOverride==='string'){
@@ -104,12 +105,13 @@ export function suggestLinks(groups,byId,encode){
 // saved titles. A hint influences ranking but never becomes a recorded link.
 export function contextualize(events,encode){
  if(!encode)return events;
+ const ordered=[...events].sort((a,b)=>a.time-b.time||(a.id<b.id?-1:a.id>b.id?1:0));
  const recent=[];
  const describe=e=>{
-   const text=label(e),words=threadText(text).words;
+   const text=String(label(e)??''),words=threadText(text).words;
    return {e,words,vector:encode(text),subject:encode([...words.values()].join(' '))};
  };
- return events.map(e=>{
+ return ordered.map(e=>{
    if(e.query){
      recent.unshift(describe(e));recent.length=Math.min(recent.length,8);
      return e;
@@ -136,11 +138,12 @@ export function contextualize(events,encode){
 // Pasted titles have no reliable visit order or click trail. Only add a page
 // when it has both a distinctive word and a similar title. Never merge two
 // existing themes or chain A to C just because both resemble B's neighbors.
-function groupReadingList(events,groups,loose,encode){
+function groupReadingList(events,groups,loose,encode,newGroupId){
+ if(typeof encode!=='function')return;
  const generic=new Set('tutorial review report guide example list online free update test introduction overview news tips book price shop product video article part chapter'.split(' '));
  const index=new Map(),vectors=new Map(),near=new Map();
  for(const event of events){
-   const {id}=event,text=label(event),words=threadText(text).words;
+   const {id}=event,text=String(label(event)??''),words=threadText(text).words;
    if(words.size<2)continue;
    const vector=encode(text),candidates=new Set();
    vectors.set(id,vector);
@@ -182,7 +185,7 @@ function groupReadingList(events,groups,loose,encode){
    const matches=[...near.get(e.id).keys()].filter(id=>loose.has(id));
    if(!matches.length)continue;
    const ids=[e.id,...matches].sort((a,b)=>rank.get(a)-rank.get(b));
-   groups.push({id:'g'+groups.length,title:label(e),ids});
+   groups.push({id:newGroupId('g'+groups.length),title:String(label(e)??''),ids});
    for(const id of ids)loose.delete(id);
  }
 }
@@ -214,15 +217,6 @@ export function remapConnections(groups,projectGroupIds,usableIds){
     return out;
    }).slice(0,Math.min(3,MAP_LIMITS.recapConnections));
  }
-}
-function canonicalPageAddress(value,{failed=false}={}){
- if(typeof value!=='string'||!/^https:\/\//i.test(value))return false;
- try{
-   const info=researchAddress(value,[]);
-   if(!info)return false;
-   if(failed)return sanitizeProjectUrl(value,[])?.url===value;
-   return info.reopenUrl===value;
- }catch{return false}
 }
 function normalizeAnalyzeEvents(events){
  if(!Array.isArray(events)||!events.length||events.length>MAP_LIMITS.events)throw Error('Select between 1 and 2,000 visits.');
@@ -368,7 +362,7 @@ function cleanAnalysis(groups,links,usableIds,byId){
  return {groups:cleanGroups,links:cleanLinks};
 }
 export function analyzeDay(events,encode,pasted=false,corrections={}){
- const usableEvents=normalizeAnalyzeEvents(events);
+ const usableEvents=normalizeAnalyzeEvents(events).sort((a,b)=>a.time-b.time||(a.id<b.id?-1:a.id>b.id?1:0));
  const byId=new Map(usableEvents.map(e=>[e.id,e]));
  // A map needs at least one usable page. Failed rows stay in backups, but an
  // all-failed map cannot satisfy the save and restore invariants.
@@ -443,7 +437,7 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  // Every usable event must sit in exactly one group. Unassigned rows go to
  // loose, and query-only rows keep their own groups.
  const loose=new Set(usableEvents.filter(e=>e&&!e.failed&&!claimed.has(e.id)).map(e=>e.id)),extra=new Map();
- if(pasted&&loose.size&&!usableEvents.some(e=>e.query))groupReadingList(usableEvents,groups,loose,encode);
+ if(pasted&&loose.size&&!usableEvents.some(e=>e.query))groupReadingList(usableEvents,groups,loose,encode,newGroupId);
  for(const e of usableEvents)if(loose.has(e.id)&&e.query){
    const key=e.query.toLowerCase();
    if(!extra.has(key))extra.set(key,{id:newGroupId('q'+e.id),title:String(e.query).slice(0,MAP_LIMITS.groupTitle),ids:[]});

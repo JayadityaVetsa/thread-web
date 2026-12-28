@@ -263,7 +263,7 @@ export function inferJourneys(rows,assignments,titles,notes){
 // Improve generic slug labels without replacing exact resource identity.
 export function readableAddress(e){
   if(!e.reopenUrl||e.exactKind)return '';
-  const u=new URL(e.url),host=u.hostname.replace(/^www\./,'');
+  const u=new URL(e.reopenUrl||e.url),host=u.hostname.replace(/^www\./,'');
   const path=clean(u.pathname);
   const key=clean(host).split(' ').find(k=>names.has(k));
   const pair=u.pathname.split('/').map(part=>pairFrom(clean(part))).find(Boolean);

@@ -1,4 +1,4 @@
-import {researchAddress,cleanText} from '../../apps/extension/projects-capture.mjs';
+import {researchAddress,cleanText} from './capture.mjs';
 import {MAP_LIMITS,SAFE_MAP_ID} from './limits.mjs';
 
 // Remove sentence punctuation, quotes, and unmatched closing brackets from a

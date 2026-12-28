@@ -9,6 +9,10 @@ import {mapFile, restoreMap, linksFromText} from '../packages/core/map-file.mjs'
 import {MAP_LIMITS} from '../packages/core/limits.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
 import {threadText} from '../packages/core/relate.mjs';
+import {mergeReview} from '../packages/core/merge.mjs';
+import {readableAddress} from '../packages/core/journeys.mjs';
+import {normalizeStoredMap} from '../apps/day/map-model.mjs';
+import {validSavedMap} from '../apps/extension/store.mjs';
 import {scoreScenario} from './runner.mjs';
 
 const vocab = JSON.parse(await readFile(new URL('../models/potion/vocab.json', import.meta.url), 'utf8'));
@@ -1028,6 +1032,144 @@ check('benchmark scorer matches canonical URLs and duplicate titles', () => {
   assert.equal(scored.contaminated, 0);
   assert.equal(scored.falseMerge, 0);
   assert.equal(scored.tp, 3);
+});
+
+check('reopenUrl-only maps merge and label without url fields', () => {
+  const raw = {
+    events: [
+      {id: 'v0', time: clock, reopenUrl: 'https://example.org/a', pageTitle: 'Alpha'},
+      {id: 'v1', time: clock + M, reopenUrl: 'https://example.org/b', pageTitle: 'Beta'},
+    ],
+    groups: [{id: 'g0', title: 'Alpha', ids: ['v0']}, {id: 'g1', title: 'Beta', ids: ['v1']}],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, name: 'Reopen only', steps: [],
+  };
+  const normalized = normalizeStoredMap(raw);
+  const normalizedById = new Map(normalized.events.map(e => [e.id, e]));
+  assert.doesNotThrow(() => mergeReview(normalized.groups[0], normalized.groups[1], normalizedById, encode));
+  const rawById = new Map(raw.events.map(e => [e.id, e]));
+  const review = mergeReview(raw.groups[0], raw.groups[1], rawById, encode);
+  assert.ok(review.title);
+  assert.doesNotThrow(() => readableAddress({reopenUrl: 'https://docs.python.org/3/', url: undefined, title: 'Docs'}));
+});
+
+check('untitled URL-only events stay usable in contextualize and pasted lists', () => {
+  const search = {
+    id: 'v0', time: clock, url: 'https://www.google.com/search?q=best+laptop',
+    reopenUrl: 'https://www.google.com/search?q=best+laptop', pageTitle: 'best laptop', query: 'best laptop', rich: true,
+  };
+  const untitled = {id: 'u0', time: clock + M, url: 'https://example.org/a', reopenUrl: 'https://example.org/a'};
+  const out = analyzeDay([search, untitled], encode, false);
+  assert.ok(out.groups.some(g => g.ids.includes('u0')));
+  const pasted = analyzeDay([
+    {id: 'u0', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a'},
+    {id: 'u1', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b'},
+  ], encode, true);
+  assert.ok(pasted.groups.some(g => g.ids.includes('u0') && g.ids.includes('u1')));
+  assert.doesNotThrow(() => threadText(undefined));
+});
+
+check('analyzeDay grouping is independent of input order', () => {
+  const events = [
+    {id: 'v0', time: clock, url: 'https://www.google.com/search?q=best+laptop',
+      reopenUrl: 'https://www.google.com/search?q=best+laptop', pageTitle: 'best laptop', query: 'best laptop', rich: true},
+    {id: 'v1', time: clock + M, url: 'https://www.apple.com/macbook',
+      reopenUrl: 'https://www.apple.com/macbook', pageTitle: 'MacBook Pro', rich: true},
+    {id: 'v2', time: clock + 2 * M, url: 'https://www.dell.com/xps',
+      reopenUrl: 'https://www.dell.com/xps', pageTitle: 'Dell XPS', rich: true},
+  ];
+  const signature = out => out.groups.map(g => ({title: g.title, kind: g.kind, ids: [...g.ids].sort()}))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  assert.deepEqual(signature(analyzeDay(events, encode, false)), signature(analyzeDay([...events].reverse(), encode, false)));
+  const tied = [
+    {id: 'b', time: clock, url: 'https://example.org/b', reopenUrl: 'https://example.org/b', pageTitle: 'Alpha Beta'},
+    {id: 'a', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Alpha Beta'},
+  ];
+  assert.deepEqual(signature(analyzeDay(tied, encode, false)), signature(analyzeDay([...tied].reverse(), encode, false)));
+});
+
+check('pasted reading-list groups use unique IDs and restore cleanly', () => {
+  const events = [
+    {id: 'g0', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'web performance server'},
+    {id: 'g1', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b', pageTitle: 'web error container apache settings'},
+    {id: 'g2', time: clock + 2 * M, url: 'https://example.org/c', reopenUrl: 'https://example.org/c', pageTitle: 'Unrelated Cooking Recipe'},
+    {id: 'g3', time: clock + 3 * M, url: 'https://example.org/d', reopenUrl: 'https://example.org/d', pageTitle: 'Unrelated Cooking Guide'},
+  ];
+  const out = analyzeDay(events, encode, true);
+  assert.ok(out.groups.length >= 2);
+  const allIds = [...out.groups.map(g => g.id), ...events.map(e => e.id)];
+  assert.equal(new Set(allIds).size, allIds.length, 'group and event IDs must not collide');
+  const state = {events, ...out, notes: [], links: [], hidden: [], expanded: [], positions: {}, name: 'Pasted collision', steps: [], pasted: true};
+  assert.equal(validSavedMap(state), true);
+  const normalized = normalizeStoredMap(state);
+  assert.equal(normalized.groups.length, out.groups.length);
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(JSON.parse(JSON.stringify(file)), reread.events);
+  assert.equal(restored.groups.length, out.groups.length);
+});
+
+check('manual research projects keep separate boundaries and titles', () => {
+  const events = [
+    {id: 'v0', time: clock, url: 'https://fastapi.tiangolo.com/deployment/concepts/', reopenUrl: 'https://fastapi.tiangolo.com/deployment/concepts/', pageTitle: 'FastAPI Deployment Concepts', description: 'Deploy FastAPI applications', rich: true},
+    {id: 'v1', time: clock + M, url: 'https://fastapi.tiangolo.com/deployment/docker/', reopenUrl: 'https://fastapi.tiangolo.com/deployment/docker/', pageTitle: 'FastAPI Docker Deployment', description: 'Deploy FastAPI with Docker', rich: true},
+    {id: 'v2', time: clock + 2 * M, url: 'https://fastapi.tiangolo.com/deployment/server-config/', reopenUrl: 'https://fastapi.tiangolo.com/deployment/server-config/', pageTitle: 'FastAPI Server Configuration', description: 'Configure a FastAPI server', rich: true},
+    {id: 'v3', time: clock + 3 * M, url: 'https://fastapi.tiangolo.com/deployment/https/', reopenUrl: 'https://fastapi.tiangolo.com/deployment/https/', pageTitle: 'FastAPI HTTPS Deployment', description: 'Deploy FastAPI over HTTPS', rich: true},
+  ];
+  const out = analyzeDay(events, encode, false, {
+    assignments: {v0: 'research-foo', v1: 'research-foo', v2: 'research-bar', v3: 'research-bar'},
+    titles: {'research-foo': 'My Foo Project', 'research-bar': 'My Bar Project'},
+  });
+  assert.equal(out.groups.length, 2);
+  const foo = out.groups.find(g => g.title === 'My Foo Project');
+  const bar = out.groups.find(g => g.title === 'My Bar Project');
+  assert.ok(foo, 'first manual research title stays');
+  assert.ok(bar, 'second manual research title stays');
+  assert.deepEqual([...foo.ids].sort(), ['v0', 'v1']);
+  assert.deepEqual([...bar.ids].sort(), ['v2', 'v3']);
+});
+
+check('array assignment corrections behave identically in any order', () => {
+  const events = [
+    {id: 'v0', time: clock, url: 'https://www.google.com/search?q=best+laptop', reopenUrl: 'https://www.google.com/search?q=best+laptop', pageTitle: 'best laptop', query: 'best laptop', rich: true},
+    {id: 'v1', time: clock + M, url: 'https://www.apple.com/macbook', reopenUrl: 'https://www.apple.com/macbook', pageTitle: 'MacBook Pro', rich: true},
+    {id: 'v2', time: clock + 2 * M, url: 'https://www.dell.com/xps', reopenUrl: 'https://www.dell.com/xps', pageTitle: 'Dell XPS', rich: true},
+  ];
+  const signature = out => out.groups.map(g => ({title: g.title, kind: g.kind, ids: [...g.ids].sort()}))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  const analyze = assignments => analyzeDay(events, encode, false, {assignments, titles: {'custom-x': 'Custom', 'research-foo': 'Foo', 'research-bar': 'Bar'}});
+  assert.deepEqual(
+    signature(analyze({v0: ['custom-x', 'research-v0']})),
+    signature(analyze({v0: ['research-v0', 'custom-x']})),
+  );
+  assert.deepEqual(
+    signature(analyze({v0: ['research-bar', 'research-foo']})),
+    signature(analyze({v0: ['research-foo', 'research-bar']})),
+  );
+});
+
+check('pasted reading lists do not require an encoder', () => {
+  const events = [
+    {id: 'a', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a', pageTitle: 'Alpha Beta'},
+    {id: 'b', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b', pageTitle: 'Gamma Delta'},
+  ];
+  for (const enc of [undefined, null]) {
+    const out = analyzeDay(events, enc, true);
+    assert.ok(out.groups.some(g => g.ids.includes('a') && g.ids.includes('b')));
+  }
+});
+
+check('readDay drops malformed descriptions and heading entries', () => {
+  const data = readDay([
+    {url: 'https://example.org/a', pageTitle: 'Alpha', description: {secret: 1}, headings: [5, {x: 1}], time: clock},
+    {url: 'https://example.org/b', pageTitle: 'Beta', description: 'Useful description', headings: ['Good heading', {bad: 1}, 5, '  '], time: clock + M},
+    {url: 'https://example.org/c', pageTitle: 'Gamma', description: 42, headings: [5, {x: 1}], time: clock + 2 * M},
+  ]);
+  assert.equal('description' in data.events[0], false);
+  assert.equal(data.events[0].headings, undefined);
+  assert.equal(data.events[1].description, 'Useful description');
+  assert.deepEqual(data.events[1].headings, ['Good heading']);
+  assert.equal('description' in data.events[2], false);
+  assert.equal(data.events[2].headings, undefined);
 });
 
 console.log('core regressions passed:', passed);

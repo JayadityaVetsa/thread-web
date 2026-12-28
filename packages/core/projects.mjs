@@ -74,7 +74,7 @@ function sanitizeCorrections(corrections) {
 function normalize(e) {
   let host = '', path = '', key = '';
   try {
-    const u = new URL(e.url);
+    const u = new URL(e.reopenUrl||e.url);
     if (/^https?:$/.test(u.protocol) && !u.username && !u.password) {
       host = u.hostname;
       path = decodeURIComponent(u.pathname);

@@ -2,7 +2,7 @@ import {similarity} from './embeddings.mjs';
 import {threadText,isAmbiguous} from './relate.mjs';
 import {disagreement} from './recap.mjs';
 
-export const label=e=>e.query||e.pageTitle||e.title;
+export const label=e=>e.query||e.pageTitle||e.title||'';
 const terms=text=>threadText(text).words;
 const unique=xs=>[...new Set(xs)];
 const overlap=(a,b)=>[...a.keys()].filter(w=>b.has(w));
