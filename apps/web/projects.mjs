@@ -107,13 +107,17 @@ async function load() {
     showLoadError(statusResponse?.error || 'Open this page from the Thread extension.');
     return;
   }
+  if (!snapshot?.ok) {
+    showLoadError(snapshot?.error || 'Could not load saved visits. Reload and try again.');
+    return;
+  }
   $('#notice').hidden = true;
   $('#notice').textContent = '';
   $('#retryLoad').hidden = true;
   document.querySelectorAll('section.card,section.stats').forEach(el => el.hidden = false);
   $('.danger').hidden = false;
   state.status = statusResponse.value;
-  state.events = snapshot?.ok ? snapshot.value.events : [];
+  state.events = Array.isArray(snapshot.value?.events) ? snapshot.value.events : [];
   render();
 }
 

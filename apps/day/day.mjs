@@ -51,14 +51,17 @@ const writer=crypto.randomUUID();
 function outdated(){
  if(stale)return;
  stale=true;
+ const reloadActions=()=> (state?btn('backup','Download my map','download'):'')+btn('refresh','Reload latest map','back','','primary');
  if(!dialog.open||!dialog.querySelector('textarea,input[type=text],input:not([type])')){
-   dialog.innerHTML='<div class="heading"><h2 id="dialogTitle">Thread changed in another tab</h2></div><p role="alert">Reloading now would discard edits in this tab. Download your map first if you want to keep them.</p><div class="row">'+btn('backup','Download my map','download')+btn('refresh','Reload latest map','back','','primary')+'</div>';
+   dialog.innerHTML='<div class="heading"><h2 id="dialogTitle">Thread changed in another tab</h2></div><p role="alert">'+
+     (state?'Reloading now would discard edits in this tab. Download your map first if you want to keep them.':'Another tab saved a newer map. Reload to open the latest map.')+
+     '</p><div class="row">'+reloadActions()+'</div>';
    if(!dialog.open)dialog.showModal();
    return;
  }
  for(const field of dialog.querySelectorAll('textarea,input'))field.readOnly=true;
  for(const b of dialog.querySelectorAll('button'))b.disabled=true;
- dialog.insertAdjacentHTML('afterbegin','<p role="alert">Thread changed in another tab. Copy any draft you want to keep before reloading.</p><div class="row">'+btn('backup','Download my map','download')+btn('refresh','Reload latest map','back','','primary')+'</div>');
+ dialog.insertAdjacentHTML('afterbegin','<p role="alert">Thread changed in another tab. Copy any draft you want to keep before reloading.</p><div class="row">'+reloadActions()+'</div>');
  dialog.scrollTop=0;
 }
 function current(){
@@ -514,7 +517,7 @@ function item(id,snippet=''){
  return '<button type="button" class="item" data-op="select" data-id="'+id+'">'+icon(e?(e.query?'search':'page'):group(id)?'layers':'note')+'<span>'+esc(name(id))+(e?'<small>'+esc(safeHost(e)||'Skipped page')+' · '+clock(e.time)+'</small>':'')+(snippet?'<span class="snippet">'+esc(snippet)+'</span>':'')+'</span></button>';
 }
 function listView(){
- return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(item).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('');
+ return state.groups.map(g=>'<section>'+item(g.id)+'<div class="children">'+g.ids.map(id=>item(id)).join('')+'</div></section>').join('')+state.notes.map(n=>item(n.id)).join('');
 }
 function insightView(){
  const s=insights(state.events,state.groups,visibleLinks());
@@ -524,7 +527,7 @@ function insightView(){
  block('Searches without a saved source',s.open.map(q=>item(q.ids[0])).join(''))+
  block('Turning points',pivots)+
  block('Frequent words',s.words.map(([w,n])=>'<span class="term">'+esc(w)+' <b>'+n+'</b></span>').join(''))+
- block('Longest ungrouped stretch',s.detour.map(item).join(''))+
+ block('Longest ungrouped stretch',s.detour.map(id=>item(id)).join(''))+
  block('Questions to explore',s.prompts.map(q=>'<p>'+esc(q)+'</p>').join(''));
 }
 function resumeView(){
@@ -578,7 +581,7 @@ function citations(ids){
  }).join('');
 }
 function details(id,move=true){
- const g=group(id),e=byId.get(id);
+ const g=group(id),e=byId.get(id),owner=state.groups.find(owner=>owner.ids.includes(id));
  focus=id;panel.hidden=false;
  document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
  const controls=btn('note','Note','note',id)+btn('link','Link','link',id)+(e?'':mini('rename','Edit','edit',id))+(g&&state.groups.length>1&&g.id!=='loose'?mini('merge','Merge themes','merge',id):'')+(!g&&!e?mini('remove','Remove note','trash',id):'');
@@ -597,21 +600,23 @@ function details(id,move=true){
  const sectionsHTML=sectionCount?'<details class="sections"><summary>'+sectionCount+(sectionCount===1?' section':' sections')+' in this theme</summary>'+
    g.sections.filter(s=>s.ids.length).map(s=>'<div class="sectionRow"><strong>'+esc(s.title)+'</strong><small>'+countText(s.ids.length,'page')+'</small>'+(s.detail?'<p>'+esc(s.detail)+'</p>':'')+'</div>').join('')+'</details>':'';
  panel.innerHTML='<div class="heading"><div class="eyebrow">'+(g?'THEME':e?e.query?'SEARCH':'PAGE':esc(node(id).kind))+'</div>'+mini('close','Close details','close')+'</div><h2>'+esc(name(id))+'</h2><div class="row">'+controls+'</div>'+
- '<div class="row">'+btn('step','Next step','resume',id,'stepBtn')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
+ '<div class="row">'+(g||!e||eventUsable(e)?btn('step','Next step','resume',id,'stepBtn'):'')+(g?btn('append','Add pages','plus',id):'')+'</div>'+
  openSteps(state).filter(s=>s.target===id).map(s=>btn('resume',s.body,'arrow','','pendingStep')).join('')+
- (e?'<div class="row">'+btn('move','Move to theme','layers',id)+btn('deletePage','Remove','trash',id)+'</div>':'')+
+ (e?'<div class="row">'+(owner?btn('move','Move to theme','layers',id):'')+btn('deletePage','Remove','trash',id)+'</div>':'')+
  (e?'<p>'+esc(e.description)+'</p><small>'+fmt(e.time)+' · '+clock(e.time)+'</small>'+citations([id]):'')+
  (g?.goal?'<p>'+esc(g.goal)+'</p>'+citations(g.sources)+g.facts.map(f=>'<p>'+esc(f.text)+'</p>'+citations(f.ids)).join(''):'')+
  recapHTML+questionHTML+sectionsHTML+
  (g?.reason?'<p class="why"><span class="eyebrow">WHY THIS GROUP</span><br>'+esc(g.reason)+'</p>':'')+links+
- (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(item).join('')+'</section>':'');
+ (g?'<section>'+btn('expand',state.expanded.includes(id)?'Collapse branch':'Show on map','map',id)+'<h3>Browsing trail</h3>'+g.ids.map(id=>item(id)).join('')+'</section>':'');
  if(move){panel.scrollTop=0;panel.querySelector('button').focus({preventScroll:true})}
 }
 function detach(id,erase=false){
  const home=state.groups.find(g=>g.ids.includes(id));
- home.ids=home.ids.filter(v=>v!==id);
  const removed=new Set();
- if(!home.ids.length){removed.add(home.id);state.groups=state.groups.filter(g=>g!==home)}
+ if(home){
+   home.ids=home.ids.filter(v=>v!==id);
+   if(!home.ids.length){removed.add(home.id);state.groups=state.groups.filter(g=>g!==home)}
+ }
  if(erase){
    removed.add(id);state.events=state.events.filter(v=>v.id!==id);
    for(const e of state.events)for(const prop of ['linkParentId','sameTabParentId'])if(e[prop]===id)delete e[prop];
@@ -717,7 +722,7 @@ async function meaning(){
  try{
    const ids=await run(state.events,{phrase});
    if(!input.isConnected||input.value.trim()!==phrase)return;
-   results.innerHTML=ids.length?'<small>Related titles · approximate matches</small>'+ids.map(item).join(''):'<p>No close title matches. Try a more specific phrase.</p>';
+   results.innerHTML=ids.length?'<small>Related titles · approximate matches</small>'+ids.map(id=>item(id)).join(''):'<p>No close title matches. Try a more specific phrase.</p>';
    if(ids.length)$('#matches').replaceChildren();
  }catch{
    if(input.isConnected&&input.value.trim()===phrase)results.textContent='Local model unavailable. Text search still works.';
@@ -731,6 +736,7 @@ function menu(){
    '</div><p>Open a complete map in the web app or extension to continue there. Downloads may contain searches, next steps, notes and addresses. Keep them private. Erasing a map won’t erase downloaded copies.</p>');
 }
 function downloadBackup(kind='backup'){
+ if(!state)return;
  const a=document.createElement('a');
  const backup=mapFile(state);
  a.href=URL.createObjectURL(new Blob([JSON.stringify(kind==='backup'?backup:{events:backup.events})],{type:'application/json'}));
@@ -941,8 +947,8 @@ dialog.addEventListener('close',()=>{
 });
 window.addEventListener('storage',e=>{
  if((e.key===key||e.key===null)&&(!ext||state?.demo)){
-   if(localStorage.getItem(key)===null)location.reload();
-   else if(localStorage.getItem(key)!==stored)outdated();
+   if(localStorage.getItem(key)===null){if(state)location.reload();}
+   else if(state&&localStorage.getItem(key)!==stored)outdated();
  }
 });
 document.addEventListener('click',e=>{
