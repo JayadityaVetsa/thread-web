@@ -242,7 +242,7 @@ const isMapText = (value, limit) => typeof value === 'string' && value.length <=
 const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && new Set(value).size === value.length && value.every(id => typeof id === 'string' && eventIds.has(id));
 const isHttpsUrl = value => {
   if (typeof value !== 'string' || !value || value.length > 4000) return false;
-  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+  try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
 };
 
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.

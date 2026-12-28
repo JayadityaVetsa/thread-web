@@ -10,7 +10,7 @@ const cleanText = value => typeof value === 'string' ? value.trim() : '';
 const cleanLimit = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
 const isHttpsUrl = value => {
   if (typeof value !== 'string' || value.length > 4000 || !/^https:\/\//i.test(value)) return false;
-  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+  try { const u = new URL(value); return u.protocol === 'https:' && u.href === value; } catch { return false; }
 };
 
 export function mapDisplayName(map) {

@@ -241,6 +241,10 @@ check('normalizeStoredMap requires backup-restorable HTTPS events', () => {
     ['mixed HTTP reopenUrl', [{ id: 'v0', time: now, url: 'https://example.org/a', reopenUrl: 'http://example.org/a' }]],
     ['non-URL protocol', [{ id: 'v0', time: now, reopenUrl: 'javascript:alert(1)' }]],
     ['too long URL', [{ id: 'v0', time: now, reopenUrl: 'https://example.org/' + 'a'.repeat(4000) }]],
+    ['trailing space URL', [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a ' }]],
+    ['leading space URL', [{ id: 'v0', time: now, reopenUrl: ' https://example.org/a' }]],
+    ['uppercase scheme URL', [{ id: 'v0', time: now, reopenUrl: 'HTTPS://example.org/a' }]],
+    ['newline URL', [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a\n' }]],
     ['failed missing URL', [usable, { id: 'v1', time: now + 1, failed: true, reopenUrl: null }]],
     ['failed with reopenUrl', [usable, { id: 'v1', time: now + 1, failed: true, url: 'https://example.org/b', reopenUrl: 'https://example.org/b' }]],
   ];

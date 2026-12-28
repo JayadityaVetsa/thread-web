@@ -474,6 +474,10 @@ const collisionCases = {
   'failed event with reopen url': validSaveMap({ events: [...validSaveMap().events, { id: 'v1', time: 700100, failed: true, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html' }] }),
   'usable event with insecure url': validSaveMap({ events: [{ id: 'v0', time: 700000, url: 'http://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
   'usable event with bad reopen url': validSaveMap({ events: [{ id: 'v0', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'javascript:alert(1)' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with trailing-space url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html ' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with leading-space url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: ' https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with uppercase scheme': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'HTTPS://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
+  'usable event with newline url': validSaveMap({ events: [{ id: 'v0', time: 700000, reopenUrl: 'https://sqlite.org/wal.html\n' }], groups: [{ id: 'g0', title: 'A', ids: ['v0'] }] }),
 };
 for (const [name, map] of Object.entries(collisionCases)) {
   check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
