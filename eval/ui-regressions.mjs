@@ -49,7 +49,7 @@ check('normalizeStoredMap repairs old optional fields and keeps failed rows read
     events: [
       { id: 'v0', time: 10, reopenUrl: 'https://example.org/a', pageTitle: 'A' },
       { id: 'v1', time: 20, reopenUrl: 'https://example.org/b', pageTitle: 'B' },
-      { id: 'v2', time: 30, reopenUrl: null, failed: true, pageTitle: 'Blocked' },
+      { id: 'v2', time: 30, url: 'https://example.org/c', reopenUrl: null, failed: true, pageTitle: 'Blocked' },
     ],
     groups: [{ id: 'loose', title: 'Reading list', ids: ['v0', 'v1'] }],
     positions: { loose: { x: 4, y: 8 }, v0: { x: 'bad', y: 1 }, missing: { x: 1, y: 2 } },
@@ -103,7 +103,7 @@ check('normalizeStoredMap remaps references and repairs ownership gaps', () => {
       { id: 'v0', time: 1, reopenUrl: 'https://example.org/a' },
       { id: 'v1', time: 2, reopenUrl: 'https://example.org/b' },
       { id: 'v2', time: 3, reopenUrl: 'https://example.org/c' },
-      { id: 'v3', time: 4, failed: true, reopenUrl: null },
+      { id: 'v3', time: 4, url: 'https://example.org/d', failed: true, reopenUrl: null },
     ],
     groups: [
       { id: 'g0', title: 'First', ids: ['v0', 'v1', 'v3'] },
@@ -167,7 +167,7 @@ check('normalizeStoredMap trims legacy research lists to restore limits', () => 
 check('normalized legacy maps pass saved-map validation', () => {
   const now = 1767225600000;
   const map = normalizeStoredMap({
-    events: [{ id: 'v0', time: String(now) }, { id: 'v1', time: now + 1 }],
+    events: [{ id: 'v0', time: String(now), reopenUrl: 'https://example.org/a' }, { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' }],
     groups: [{ id: 'g0', ids: ['v0'] }, { id: 'g1', title: 'Empty', ids: [] }],
     notes: [{ id: 'n0' }, { id: 'n1', title: 'Note', kind: 'other' }],
     links: [{ a: 'v0', b: 'n1', reason: 3, score: 'bad' }],
@@ -207,7 +207,7 @@ check('normalizeStoredMap aligns failed flags and link scores with save and rest
   const failedMap = normalizeStoredMap({
     events: [
       { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
-      { id: 'v1', time: now + 1, reopenUrl: null, failed: true },
+      { id: 'v1', time: now + 1, url: 'https://example.org/b', reopenUrl: null, failed: true },
     ],
     groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
   });
@@ -226,6 +226,47 @@ check('normalizeStoredMap aligns failed flags and link scores with save and rest
     assert.equal(map.links[0].score, expected, 'normalized score for ' + String(score));
     assert.equal(validSavedMap(map), true, 'normalized score validates for ' + String(score));
     assert.equal(roundTripMap(map).links[0].score, expected, 'normalized score restores for ' + String(score));
+  }
+});
+
+check('normalizeStoredMap requires backup-restorable HTTPS events', () => {
+  const now = 1767225600000;
+  const group = [{ id: 'g0', title: 'Theme', ids: ['v0'] }];
+  const usable = { id: 'v0', time: now, reopenUrl: 'https://example.org/a' };
+  const invalidEvents = [
+    ['missing usable URL', [{ id: 'v0', time: now }]],
+    ['missing second URL', [usable, { id: 'v1', time: now + 1 }]],
+    ['HTTP URL', [{ id: 'v0', time: now, url: 'http://example.org/a' }]],
+    ['mixed HTTP url', [{ ...usable, url: 'http://example.org/a' }]],
+    ['mixed HTTP reopenUrl', [{ id: 'v0', time: now, url: 'https://example.org/a', reopenUrl: 'http://example.org/a' }]],
+    ['non-URL protocol', [{ id: 'v0', time: now, reopenUrl: 'javascript:alert(1)' }]],
+    ['too long URL', [{ id: 'v0', time: now, reopenUrl: 'https://example.org/' + 'a'.repeat(4000) }]],
+    ['failed missing URL', [usable, { id: 'v1', time: now + 1, failed: true, reopenUrl: null }]],
+    ['failed with reopenUrl', [usable, { id: 'v1', time: now + 1, failed: true, url: 'https://example.org/b', reopenUrl: 'https://example.org/b' }]],
+  ];
+  for (const [label, events] of invalidEvents) {
+    assert.throws(() => normalizeStoredMap({ events, groups: group }), /invalid visit data/, label);
+  }
+  const reopenOnly = normalizeStoredMap({ events: [usable], groups: group });
+  assert.equal(reopenOnly.events[0].reopenUrl, usable.reopenUrl);
+  assert.equal(validSavedMap(reopenOnly), true);
+  assert.equal(roundTripMap(reopenOnly).groups.length, 1);
+  const urlOnly = normalizeStoredMap({ events: [{ id: 'v0', time: now, url: 'https://example.org/a' }], groups: group });
+  assert.equal(urlOnly.events[0].url, 'https://example.org/a');
+  assert.equal(storedMapInfo(urlOnly).readable, true);
+  assert.equal(isLastUsablePage(urlOnly.events, 'v0'), true, 'url-only usable page gets the last-page guard');
+  assert.equal(isLastUsablePage([urlOnly.events[0], { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' }], 'v0'), false);
+  assert.equal(validSavedMap(urlOnly), true);
+  assert.equal(roundTripMap(urlOnly).groups.length, 1);
+  for (const failed of [
+    { id: 'v1', time: now + 1, failed: true, url: 'https://example.org/b' },
+    { id: 'v1', time: now + 1, failed: true, url: 'https://example.org/b', reopenUrl: null },
+  ]) {
+    const map = normalizeStoredMap({ events: [usable, failed], groups: group });
+    assert.equal(map.events[1].failed, true);
+    assert.equal(map.events[1].reopenUrl, null, 'failed row keeps the readDay backup shape');
+    assert.equal(validSavedMap(map), true);
+    assert.equal(roundTripMap(map).groups.length, 1);
   }
 });
 
@@ -620,6 +661,8 @@ check('malformed library and home entries get a safe unavailable state', () => {
     { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: [] }] },
     { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }] },
     { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }, { id: 'v0', time: 2, reopenUrl: 'https://example.org/b' }], groups: [{ id: 'g0', ids: ['v0'] }] },
+    { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }] },
+    { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }, { id: 'v1', time: 2, failed: true, reopenUrl: null }], groups: [{ id: 'g0', ids: ['v0'] }] },
     { events: [{ id: 'bad id!', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['bad id!'] }] },
     { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', ids: ['missing'] }] },
     { events: [{ id: 'v0', time: 1, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'v0', ids: ['v0'] }] },
@@ -633,6 +676,30 @@ check('malformed library and home entries get a safe unavailable state', () => {
   assert.ok(script.includes('Unavailable saved map. Remove it to tidy My maps.'));
   assert.ok(script.includes('const openSteps=m=>Array.isArray(m?.steps)'));
   assert.ok(script.includes("rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable)"));
+});
+
+check('library and home use normalized pending steps', () => {
+  const map = {
+    uid: 'u1',
+    events: [{ id: 'v0', time: 1000, reopenUrl: 'https://example.org/a' }],
+    groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+    steps: [
+      { target: 'gone', body: 'Stale dangling step', done: false },
+      { target: 'g0', body: 'Fresh next step', done: false },
+      { target: 'g0', body: 'Finished step', done: true },
+    ],
+  };
+  const info = storedMapInfo(map);
+  assert.equal(info.readable, true);
+  assert.equal(info.pendingSteps, 1, 'stored summary counts only normalized pending steps');
+  const view = normalizeStoredMap(map);
+  assert.deepEqual(view.steps.map(s => [s.target, s.body, s.done]), [['g0', 'Fresh next step', false], ['g0', 'Finished step', true]], 'normalization drops only the dangling step');
+  assert.deepEqual(view.steps.filter(s => !s.done).map(s => s.body), ['Fresh next step']);
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  assert.ok(script.includes('const info=storedMapInfo(recent),steps=info.pendingSteps;'));
+  assert.ok(script.includes("try { view=normalizeStoredMap(m); } catch { return ''; }"));
+  assert.ok(script.includes('const title=mapName(view),steps=openSteps(view);'));
+  assert.ok(script.includes('const hit=q&&!title.toLowerCase().includes(q)?findInMap(view,q,1)[0]:null;'));
 });
 
 function fakeChrome(permissions, visits = [{ url: 'https://example.org/a', title: 'A' }]) {

@@ -8,6 +8,10 @@ const clone = value => typeof structuredClone === 'function' ? structuredClone(v
 const unique = list => [...new Set(list)];
 const cleanText = value => typeof value === 'string' ? value.trim() : '';
 const cleanLimit = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
+const isHttpsUrl = value => {
+  if (typeof value !== 'string' || value.length > 4000 || !/^https:\/\//i.test(value)) return false;
+  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+};
 
 export function mapDisplayName(map) {
   if (!isRecord(map)) return '';
@@ -38,7 +42,7 @@ export function storedMapInfo(map) {
   let normalized;
   try { normalized = normalizeStoredMap(map); } catch { return unavailable; }
   const events = normalized.events;
-  if (!events.some(e => e.failed !== true && !!e.reopenUrl)) return unavailable;
+  if (!events.some(e => e.failed !== true && !!(e.reopenUrl || e.url))) return unavailable;
   return {
     readable: true,
     title: mapDisplayName(map) || 'Saved map',
@@ -94,9 +98,24 @@ export function normalizeStoredMap(raw) {
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
     eventIds.add(event.id);
-    if (event.failed === true) failedIds.add(event.id);
+    const failed = event.failed === true;
+    if (failed) {
+      if (!isHttpsUrl(event.url) || (event.reopenUrl !== undefined && event.reopenUrl !== null)) {
+        fail('This saved map has invalid visit data.');
+      }
+      failedIds.add(event.id);
+    } else {
+      if ((event.url !== undefined && !isHttpsUrl(event.url)) ||
+          (event.reopenUrl !== undefined && !isHttpsUrl(event.reopenUrl)) ||
+          (!isHttpsUrl(event.url) && !isHttpsUrl(event.reopenUrl))) {
+        fail('This saved map has invalid visit data.');
+      }
+    }
     const clean = { ...event, time };
-    if (clean.failed !== true) delete clean.failed;
+    if (failed) {
+      clean.failed = true;
+      clean.reopenUrl = null;
+    } else delete clean.failed;
     return clean;
   });
 
@@ -500,9 +519,10 @@ export function remapThemeConnections(groups, fromId, toId) {
 // Removing a failed or blocked row never removes the last usable page.
 export function isLastUsablePage(events, id) {
   if (!Array.isArray(events)) return false;
+  const usable = event => isRecord(event) && event.failed !== true && !!(event.reopenUrl || event.url);
   const target = events.find(event => isRecord(event) && event.id === id);
-  if (!target || target.failed === true || !target.reopenUrl) return false;
-  return events.filter(event => isRecord(event) && event.failed !== true && !!event.reopenUrl).length <= 1;
+  if (!usable(target)) return false;
+  return events.filter(usable).length <= 1;
 }
 
 // Pure review-step plan shared with the DOM code. Blocked rows are never

@@ -36,7 +36,7 @@ const title=g=>g.titleOverride||g.title;
 const pairKey=(a,b)=>[a,b].sort().join(':');
 const eventUrl=e=>e?.reopenUrl||e?.url||'';
 const safeHost=e=>{try{return new URL(eventUrl(e)).host}catch{return''}};
-const eventUsable=e=>!!e&&!e.failed&&!!e.reopenUrl;
+const eventUsable=e=>!!e&&!e.failed&&!!(e.reopenUrl||e.url);
 const isRecordValue=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const AUTO_EXPAND_LIMIT=12,MAX_EXPANDED_CHILDREN=36;
 const frame=(heading,body)=>'<div class="heading"><h2 id="dialogTitle">'+esc(heading)+'</h2>'+mini('close','Close','close')+'</div>'+body;
@@ -185,7 +185,7 @@ function home(){
    const maps=Array.isArray(rows)?rows.filter(m=>m&&typeof m==='object'&&storedMapInfo(m).readable):[];
    const recent=[...maps].sort((a,b)=>(b.updated??0)-(a.updated??0))[0];
    if(state||!main.querySelector('.welcome')||!recent)return;
-   const info=storedMapInfo(recent),steps=openSteps(recent).length;
+   const info=storedMapInfo(recent),steps=info.pendingSteps;
    $('.assurance').insertAdjacentHTML('beforebegin','<div class="continueCard"><div class="eyebrow">CONTINUE WHERE YOU LEFT OFF</div>'+
      btn('recall',info.title,'arrow',recent.uid,'continueBtn')+'<small>'+countText(info.visits,'visit')+(steps?' · '+steps+' next '+(steps===1?'step':'steps')+' open':' · no next step yet')+'</small></div>');
  }).catch(()=>{});
@@ -309,13 +309,15 @@ async function showLibrary(){
        return '<div class="entry"><div><span>'+esc(info.title)+'<small>Unavailable saved map. Remove it to tidy My maps.</small></span></div>'+
          (typeof m.uid==='string'?mini('forget','Delete saved map','trash',m.uid):'')+'</div>';
      }
-     const steps=openSteps(m);
-     const hit=q&&!mapName(m).toLowerCase().includes(q)?findInMap(m,q,1)[0]:null;
-     if(q&&!hit&&!mapName(m).toLowerCase().includes(q))return '';
+     let view;
+     try { view=normalizeStoredMap(m); } catch { return ''; }
+     const title=mapName(view),steps=openSteps(view);
+     const hit=q&&!title.toLowerCase().includes(q)?findInMap(view,q,1)[0]:null;
+     if(q&&!hit&&!title.toLowerCase().includes(q))return '';
      const summary=hit?.snippet||steps[0]?.body;
      const op=hit?'openMatch':active?'close':'recall';
      return '<div class="entry"><button data-op="'+op+'" data-id="'+esc(m.uid)+'" data-target="'+esc(hit?.id)+'">'+icon(steps.length?'resume':'map')+
-       '<span>'+esc(mapName(m))+'<small>'+fmt(info.firstTime)+' · '+countText(info.visits,'visit')+(info.pendingSteps?' · '+info.pendingSteps+' pending':'')+(active?' · Open':'')+'</small>'+
+       '<span>'+esc(title)+'<small>'+fmt(info.firstTime)+' · '+countText(info.visits,'visit')+(info.pendingSteps?' · '+info.pendingSteps+' pending':'')+(active?' · Open':'')+'</small>'+
        (summary?'<span class="snippet">'+esc(summary)+'</span>':'')+'</span></button>'+
        mini(active?'nameMap':'forget',active?'Rename map':'Delete saved map',active?'edit':'trash',m.uid)+'</div>';
    }).join('')||'<p>No matching maps. Try a shorter phrase or a site name.</p>';
