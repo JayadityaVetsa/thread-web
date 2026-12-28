@@ -109,15 +109,16 @@ function save(){
  }
  catch{toast('Browser storage full. Download a copy before leaving.',false,10000);return false}
 }
+function notifySaved(msg,seq,undo=true){
+ if(ext&&!state?.demo){
+   // Show the confirmation only after the background worker confirms the write.
+   saveChain.then(saved=>{if(saved&&seq===saveNoticeSeq&&!stale&&state&&!state.demo)toast(msg,undo)});
+ }else toast(msg,undo);
+}
 function change(fn,msg){
  previous=structuredClone(state);fn();
  const seq=++saveNoticeSeq,ok=save();draw();
- if(ok&&msg){
-   if(ext&&!state.demo){
-     // Show the confirmation only after the background worker confirms the write.
-     saveChain.then(saved=>{if(saved&&seq===saveNoticeSeq&&!stale&&state&&!state.demo)toast(msg,true)});
-   }else toast(msg,true);
- }
+ if(ok&&msg)notifySaved(msg,seq);
 }
 function cancelAnalysis(){
  if(activeRun)activeRun.cancel();
@@ -188,7 +189,7 @@ function openFile(){
 }
 function preview(data,hosts=[],native=false,all=false,pasted=false,target='',rich=true,warning=''){
  const checked=readDay(data,hosts,native,rich),events=checked.events,skipped=checked.skipped+(pasted?data.skipped:0);
- const backup=data.format==='thread-map'&&!skipped;
+ const backupFile=data.format==='thread-map',backup=backupFile&&!skipped;
  const failed=new Set(events.filter(e=>!eventUsable(e)).map(e=>e.id));
  pending={events,skipped,excluded:new Set(backup?[]:failed),failed,native,pasted,target,backup:backup?data:null,rich};
  if(backup)all=true;
@@ -213,8 +214,7 @@ function preview(data,hosts=[],native=false,all=false,pasted=false,target='',ric
    (failed.size?countText(failed.size,'blocked page')+(backup?' kept in backup. ':' unchecked. '):'')+
    (duplicates.size?countText(duplicates.size,'duplicate')+' unchecked. ':'')+'Only checked pages will be saved. '+
    (ext&&!rich?'Searches and pages with extra URL details are skipped because rich capture is off. ':'')+
-   (backup?'Select every visit to restore notes, next steps and layout. ':data.format==='thread-map'?'Filtered backups restore visits only. ':'')+
-   (data.format==='thread-map'?'Backups keep their saved searches and notes. ':'')+
+   (backup?'Select every visit to restore notes, next steps and layout. Backups keep their saved searches and notes. ':backupFile?'Filtered backups restore visits only. Notes, next steps and layout are not restored. Saved searches in the restored visits stay. ':'')+
    (ext?'Saving replaces the current extension map.':'Saved locally in My maps.')+'</p>'+
    (pasted&&!target?'<label>Map name (optional)<input id="newMapName" maxlength="100" autocomplete="off" placeholder="e.g. Winter camping trip"></label>':'')+
    datesUI+controls+'<div id="visits"></div><div id="go"></div>');
@@ -1012,7 +1012,11 @@ async function act(op,id,targetId){
  case 'merge':modal('Combine with',state.groups.filter(g=>g.id!==id&&g.id!=='loose').map(g=>btn('compare',title(g),'merge',g.id)).join(''));break;
  case 'compare':await merge(focus,id);break;
  case 'confirm':confirm();break;
- case 'undo':if(previous){state=previous;previous=null;focus='';linkFrom='';save();draw();toast('Change undone')}break;
+ case 'undo':if(previous){
+   state=previous;previous=null;focus='';linkFrom='';
+   const seq=++saveNoticeSeq,ok=save();draw();
+   if(ok)notifySaved('Change undone',seq,false);
+ }break;
  case 'search':search();break;
  case 'meaning':await meaning();break;
  case 'backup':case 'download':downloadBackup(op);break;

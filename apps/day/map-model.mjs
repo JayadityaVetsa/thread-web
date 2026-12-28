@@ -34,68 +34,95 @@ export function normalizeStoredMap(raw) {
   const fail = message => { throw Error(message + ' Download a copy or start fresh.'); };
   if (!isRecord(raw)) fail('This saved map is not valid.');
   if (!Array.isArray(raw.events) || !raw.events.length) fail('This saved map has no visits.');
+  if (raw.events.length > 2000) fail('This saved map has too many visits.');
   if (!Array.isArray(raw.groups) || !raw.groups.length) fail('This saved map has no themes.');
+  if (raw.groups.length > 4000) fail('This saved map has too many themes.');
 
   const eventIds = new Set();
   const events = raw.events.map(event => {
-    if (!isRecord(event) || typeof event.id !== 'string' || !event.id || !Number.isFinite(Number(event.time))) {
+    const time = typeof event?.time === 'number' ? event.time :
+      typeof event?.time === 'string' && event.time.trim() ? Number(event.time) : NaN;
+    if (!isRecord(event) || typeof event.id !== 'string' || !event.id || event.id.length > 100 || !Number.isFinite(time)) {
       fail('This saved map has invalid visit data.');
     }
     if (eventIds.has(event.id)) fail('This saved map repeats a visit id.');
     eventIds.add(event.id);
-    return event;
+    return { ...event, time };
   });
 
-  const groupIds = new Set();
-  const groups = raw.groups.map(group => {
-    if (!isRecord(group) || typeof group.id !== 'string' || !group.id || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
+  const seenGroups = new Set(), groupIds = new Set(), groups = [];
+  for (const group of raw.groups) {
+    if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.length > 100 || !Array.isArray(group.ids) || !group.ids.every(id => typeof id === 'string')) {
       fail('This saved map has invalid theme data.');
     }
-    if (groupIds.has(group.id)) fail('This saved map repeats a theme id.');
-    groupIds.add(group.id);
+    if (seenGroups.has(group.id)) fail('This saved map repeats a theme id.');
+    seenGroups.add(group.id);
     for (const id of group.ids) {
       if (!eventIds.has(id)) fail('This saved map points to a missing visit.');
     }
-    return { ...group, ids: unique(group.ids) };
-  });
+    const ids = unique(group.ids);
+    if (!ids.length) continue;
+    groupIds.add(group.id);
+    groups.push({
+      ...group,
+      title: typeof group.title === 'string' ? group.title.slice(0, 300) : 'Untitled',
+      ids,
+    });
+  }
+  if (!groups.length) fail('This saved map has no themes.');
 
-  const notes = raw.notes === undefined ? [] : raw.notes;
-  if (!Array.isArray(notes)) fail('This saved map has invalid notes.');
-  const noteIds = new Set();
-  for (const note of notes) {
-    if (!isRecord(note) || typeof note.id !== 'string' || !note.id) fail('This saved map has invalid notes.');
+  const rawNotes = raw.notes === undefined ? [] : raw.notes;
+  if (!Array.isArray(rawNotes) || rawNotes.length > 2000) fail('This saved map has invalid notes.');
+  const noteIds = new Set(), notes = [];
+  for (const note of rawNotes) {
+    if (!isRecord(note) || typeof note.id !== 'string' || !note.id || note.id.length > 100) fail('This saved map has invalid notes.');
     if (eventIds.has(note.id) || groupIds.has(note.id) || noteIds.has(note.id)) fail('This saved map repeats an item id.');
     noteIds.add(note.id);
+    const clean = {
+      ...note,
+      title: typeof note.title === 'string' ? note.title.slice(0, 600) : '',
+      kind: note.kind === 'word' ? 'word' : 'note',
+    };
+    if (typeof note.titleOverride === 'string') clean.titleOverride = note.titleOverride.slice(0, 600);
+    else delete clean.titleOverride;
+    notes.push(clean);
   }
 
   const known = id => eventIds.has(id) || groupIds.has(id) || noteIds.has(id);
-  const links = raw.links === undefined ? [] : raw.links;
-  if (!Array.isArray(links)) fail('This saved map has invalid links.');
-  for (const link of links) {
+  const rawLinks = raw.links === undefined ? [] : raw.links;
+  if (!Array.isArray(rawLinks) || rawLinks.length > 6000) fail('This saved map has invalid links.');
+  const links = rawLinks.map(link => {
     if (!isRecord(link) || typeof link.a !== 'string' || typeof link.b !== 'string' || !known(link.a) || !known(link.b)) {
       fail('This saved map has invalid links.');
     }
-    if (link.ids !== undefined && (!Array.isArray(link.ids) || !link.ids.every(id => typeof id === 'string'))) {
-      fail('This saved map has invalid links.');
-    }
-  }
+    if (link.ids !== undefined && !Array.isArray(link.ids)) fail('This saved map has invalid links.');
+    const clean = { ...link, a: link.a, b: link.b };
+    if (Array.isArray(link.ids)) clean.ids = link.ids.filter(id => typeof id === 'string').slice(0, 2000);
+    if (typeof link.reason !== 'string') delete clean.reason;
+    if (typeof link.score !== 'number' || !Number.isFinite(link.score)) delete clean.score;
+    return clean;
+  });
 
-  const hidden = raw.hidden === undefined ? [] : raw.hidden;
-  if (!Array.isArray(hidden) || !hidden.every(key => typeof key === 'string')) fail('This saved map has invalid hidden links.');
-  const cleanHidden = hidden.flatMap(key => {
+  const rawHidden = raw.hidden === undefined ? [] : raw.hidden;
+  if (!Array.isArray(rawHidden) || rawHidden.length > 6000 || !rawHidden.every(key => typeof key === 'string')) fail('This saved map has invalid hidden links.');
+  const cleanHidden = rawHidden.flatMap(key => {
     const parts = key.split(':');
     return parts.length === 2 && parts.every(known) ? [parts.slice().sort().join(':')] : [];
   });
 
-  const expanded = raw.expanded === undefined ? [] : raw.expanded;
-  if (!Array.isArray(expanded) || !expanded.every(id => typeof id === 'string' && known(id))) fail('This saved map has invalid expanded themes.');
+  const rawExpanded = raw.expanded === undefined ? [] : raw.expanded;
+  if (!Array.isArray(rawExpanded) || rawExpanded.length > 4000 || !rawExpanded.every(id => typeof id === 'string' && known(id))) fail('This saved map has invalid expanded themes.');
+  const expanded = unique(rawExpanded);
 
-  const steps = raw.steps === undefined ? [] : raw.steps;
-  if (!Array.isArray(steps)) fail('This saved map has invalid next steps.');
-  for (const step of steps) {
+  const rawSteps = raw.steps === undefined ? [] : raw.steps;
+  if (!Array.isArray(rawSteps) || rawSteps.length > 2000) fail('This saved map has invalid next steps.');
+  const steps = [];
+  for (const step of rawSteps) {
     if (!isRecord(step) || typeof step.target !== 'string' || typeof step.body !== 'string' || typeof step.done !== 'boolean') {
       fail('This saved map has invalid next steps.');
     }
+    const body = step.body.trim().slice(0, 280);
+    if (body && known(step.target)) steps.push({ target: step.target, body, done: step.done });
   }
 
   const positions = raw.positions === undefined ? {} : raw.positions;
@@ -103,6 +130,7 @@ export function normalizeStoredMap(raw) {
   const cleanPositions = {};
   for (const [id, point] of Object.entries(positions)) {
     if (!known(id) || !isRecord(point) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    if (Math.abs(point.x) > 1000000 || Math.abs(point.y) > 1000000) continue;
     cleanPositions[id] = { x: point.x, y: point.y };
   }
 
@@ -110,9 +138,9 @@ export function normalizeStoredMap(raw) {
     ...raw,
     events, groups, notes, links,
     hidden: unique(cleanHidden),
-    expanded: unique(expanded),
+    expanded,
     steps, positions: cleanPositions,
-    name: typeof raw.name === 'string' ? raw.name : '',
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 100) : '',
     pasted: raw.pasted === true,
     sources: Array.isArray(raw.sources) ? raw.sources : [],
   };

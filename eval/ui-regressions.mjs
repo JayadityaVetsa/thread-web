@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords } from '../apps/day/map-model.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
+import { validSavedMap } from '../apps/extension/store.mjs';
 
 let failed = 0;
 function check(name, fn) {
@@ -83,6 +84,32 @@ check('normalizeStoredMap tolerates old overlap maps but rejects structural dama
     { events: [{ id: 'v0', time: 1 }], groups: [{ id: 'g0', ids: ['v0'] }], positions: [] },
   ];
   for (const value of bad) assert.throws(() => normalizeStoredMap(value), /Download a copy or start fresh/);
+});
+
+check('normalized legacy maps pass saved-map validation', () => {
+  const now = 1767225600000;
+  const map = normalizeStoredMap({
+    events: [{ id: 'v0', time: String(now) }, { id: 'v1', time: now + 1 }],
+    groups: [{ id: 'g0', ids: ['v0'] }, { id: 'g1', title: 'Empty', ids: [] }],
+    notes: [{ id: 'n0' }, { id: 'n1', title: 'Note', kind: 'other' }],
+    links: [{ a: 'v0', b: 'n1', reason: 3, score: 'bad' }],
+    steps: [
+      { target: 'v0', body: '  Read this  ', done: false },
+      { target: 'gone', body: 'Old step', done: false },
+      { target: 'v0', body: '   ', done: false },
+    ],
+    expanded: ['g0'],
+    positions: { g0: { x: 1, y: 2 }, v0: { x: 2e6, y: 0 } },
+    name: 'x'.repeat(150),
+  });
+  assert.equal(map.events[0].time, now);
+  assert.equal(map.groups.length, 1);
+  assert.equal(map.groups[0].title, 'Untitled');
+  assert.equal(map.notes[1].kind, 'note');
+  assert.deepEqual(map.steps, [{ target: 'v0', body: 'Read this', done: false }]);
+  assert.equal(map.positions.v0, undefined);
+  assert.equal(map.name.length, 100);
+  assert.equal(validSavedMap(map), true);
 });
 
 check('mergeThemeRecords keeps sections, facts, recap, questions and options from both themes', () => {
