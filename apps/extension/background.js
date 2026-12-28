@@ -6,6 +6,8 @@ import {
 } from './store.mjs';
 
 const ALARM = 'thread-maintenance';
+const STORAGE_ERROR = 'Thread could not save this change. Browser storage may be full or unavailable.';
+const isStorageError = error => /quota|storage|database|disk|io error/i.test(String(error?.message || error || ''));
 let queue = Promise.resolve();
 // Keep the safe error flag in session storage when possible. Session storage
 // is small and separate from the local quota that often causes the failure.
@@ -185,11 +187,15 @@ async function recordTitle(tabId, title) {
     await write({ events });
     tabs[tabId] = { ...entry, eventId: null };
     await saveTabState(tabs);
+    if (state.error) await clearCaptureError();
     return;
   }
   // updateTitle cleans the text and rejects unsafe or empty values. Only a
   // safe change is written; raw tab text is never stored directly.
-  if (events.some((e, i) => e !== state.events[i])) await write({ events });
+  if (events.some((e, i) => e !== state.events[i])) {
+    await write({ events });
+    if (state.error) await clearCaptureError();
+  }
 }
 
 chrome.runtime.onInstalled.addListener(details => {
@@ -239,25 +245,24 @@ const SETTING_TYPES = new Set(['projects:settings:set', 'projects:exclude', 'pro
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   serial(async () => {
     try {
-      if (message?.type === 'projects:page:open') {
-        await chrome.tabs.create({ url: chrome.runtime.getURL(message.page || 'index.html') });
-        sendResponse({ ok: true });
-        return;
-      }
       const state = await read();
       const response = handleMessage(message, state, Date.now());
       if (response.ok) {
         const patch = {};
         if (SETTING_TYPES.has(message?.type)) patch.settings = response.value;
-        if (response.effects && 'events' in response.effects) patch.events = response.effects.events;
+        if (response.effects && 'events' in response.effects && !eventsEqual(response.effects.events, state.events)) patch.events = response.effects.events;
         if (response.effects && 'map' in response.effects) patch.map = response.effects.map;
-        if (Object.keys(patch).length) await write(patch);
+        if (Object.keys(patch).length) {
+          try { await write(patch); }
+          catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
+        }
         const clearsError = message?.type === 'projects:error:clear' || message?.type === 'projects:settings:set' ||
           message?.type === 'projects:exclude' || message?.type === 'projects:unexclude' || message?.type === 'projects:clear';
         if (clearsError) await clearCaptureError();
         if (response.effects && 'map' in response.effects) await badge(response.effects.map);
         if (message?.type === 'projects:clear') {
-          await write({ events: [] });
+          try { await write({ events: [] }); }
+          catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
           try { await chrome.storage.session.set({ [KEYS.tabs]: {} }); } catch {}
         } else if (message?.type === 'projects:settings:set' && Object.hasOwn(message.settings ?? {}, 'paused')) {
           await breakTabTrail();
@@ -266,7 +271,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const { effects, ...clean } = response;
       sendResponse(clean);
     } catch (error) {
-      sendResponse({ ok: false, error: error?.message || 'Something went wrong.' });
+      if (isStorageError(error)) {
+        await noteCaptureError();
+        sendResponse({ ok: false, error: STORAGE_ERROR });
+      } else {
+        sendResponse({ ok: false, error: error?.message || 'Something went wrong.' });
+      }
     }
   });
   return true;

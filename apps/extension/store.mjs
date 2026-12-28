@@ -5,7 +5,7 @@ import {
   sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText, normalizeHost,
   retain, withheldRule, isGoogleSearchHost, redactResearch, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
 } from './projects-capture.mjs';
-import { MAP_LIMITS } from '../../packages/core/limits.mjs';
+import { MAP_LIMITS, SAFE_MAP_ID } from '../../packages/core/limits.mjs';
 
 export const KEYS = Object.freeze({
   events: 'thread.capture.events',
@@ -236,79 +236,154 @@ export function mapSummary(map) {
   };
 }
 
+const isMapObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const isMapId = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
+const isMapText = (value, limit) => typeof value === 'string' && value.length <= limit;
+const isEventRefList = (value, eventIds, limit = EVENT_LIMIT) => Array.isArray(value) && value.length <= limit && value.every(id => typeof id === 'string' && eventIds.has(id));
+
 // Used by the background worker. Returns {ok, value} or {ok:false, error}.
-// Kept pure so the message contract can be tested without Chrome.
+// Kept pure so the message contract can be tested without Chrome. Validation
+// matches the shared limits and the backup-restore contract.
 export function validSavedMap(next) {
-  if (!next || typeof next !== 'object' || Array.isArray(next)) return false;
+  if (!isMapObject(next)) return false;
   if (!Array.isArray(next.events) || !Array.isArray(next.groups)) return false;
   if (next.events.length < 1 || next.events.length > EVENT_LIMIT || next.groups.length < 1 || next.groups.length > 4000) return false;
   const eventIds = new Set(), failedIds = new Set(), groupIds = new Set(), noteIds = new Set(), claimed = new Set();
   for (const e of next.events) {
-    if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
-    if (typeof e.id !== 'string' || !e.id || e.id.length > 100 || eventIds.has(e.id)) return false;
+    if (!isMapObject(e) || !isMapId(e.id) || eventIds.has(e.id)) return false;
     if (typeof e.time !== 'number' || !Number.isFinite(e.time)) return false;
+    if (e.failed !== undefined && typeof e.failed !== 'boolean') return false;
     eventIds.add(e.id);
     if (e.failed === true) failedIds.add(e.id);
   }
   for (const g of next.groups) {
-    if (!g || typeof g !== 'object' || Array.isArray(g)) return false;
-    if (typeof g.id !== 'string' || !g.id || g.id.length > 100 || groupIds.has(g.id)) return false;
-    if (typeof g.title !== 'string' || g.title.length > MAP_LIMITS.groupTitle || !Array.isArray(g.ids) || !g.ids.length) return false;
-    if (g.titleOverride !== undefined && (typeof g.titleOverride !== 'string' || g.titleOverride.length > MAP_LIMITS.groupTitle)) return false;
-    if (g.facts !== undefined && (!Array.isArray(g.facts) || g.facts.length > MAP_LIMITS.facts)) return false;
-    if (g.sections !== undefined && (!Array.isArray(g.sections) || g.sections.length > MAP_LIMITS.sections)) return false;
-    if (g.options !== undefined && (!Array.isArray(g.options) || g.options.length > MAP_LIMITS.options)) return false;
-    if (g.recap?.found !== undefined && (!Array.isArray(g.recap.found) || g.recap.found.length > MAP_LIMITS.recapFound)) return false;
-    if (g.recap?.connections !== undefined && (!Array.isArray(g.recap.connections) || g.recap.connections.length > MAP_LIMITS.recapConnections)) return false;
+    if (!isMapObject(g) || !isMapId(g.id) || groupIds.has(g.id) || eventIds.has(g.id)) return false;
+    groupIds.add(g.id);
+  }
+  const notes = next.notes === undefined ? [] : next.notes;
+  if (!Array.isArray(notes) || notes.length > 2000) return false;
+  for (const n of notes) {
+    if (!isMapObject(n) || !isMapId(n.id) || eventIds.has(n.id) || groupIds.has(n.id) || noteIds.has(n.id)) return false;
+    if (!isMapText(n.title, MAP_LIMITS.noteTitle)) return false;
+    if (n.kind !== undefined && !['note', 'word'].includes(n.kind)) return false;
+    if (n.titleOverride !== undefined && !isMapText(n.titleOverride, MAP_LIMITS.noteTitleOverride)) return false;
+    noteIds.add(n.id);
+  }
+  const knownIds = new Set([...eventIds, ...groupIds, ...noteIds]);
+  for (const g of next.groups) {
+    if (!isMapText(g.title, MAP_LIMITS.groupTitle) || !Array.isArray(g.ids) || !g.ids.length) return false;
+    if (g.titleOverride !== undefined && !isMapText(g.titleOverride, MAP_LIMITS.groupTitleOverride)) return false;
+    if (g.kind !== undefined && (!isMapText(g.kind, MAP_LIMITS.groupKind) || !/^[a-z][a-z0-9-]*$/.test(g.kind))) return false;
+    if (g.reason !== undefined && !isMapText(g.reason, MAP_LIMITS.groupReason)) return false;
+    if (g.goal !== undefined && !isMapText(g.goal, MAP_LIMITS.groupGoal)) return false;
+    if (g.days !== undefined && (!Array.isArray(g.days) || g.days.length > MAP_LIMITS.days || !g.days.every(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)))) return false;
+    if (g.sources !== undefined && !isEventRefList(g.sources, eventIds)) return false;
+    if (g.facts !== undefined) {
+      if (!Array.isArray(g.facts) || g.facts.length > MAP_LIMITS.facts) return false;
+      for (const f of g.facts) {
+        if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.factText) || !isEventRefList(f.ids, eventIds)) return false;
+        if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, eventIds)) return false;
+      }
+    }
+    if (g.sections !== undefined) {
+      if (!Array.isArray(g.sections) || g.sections.length > MAP_LIMITS.sections) return false;
+      for (const s of g.sections) {
+        if (!isMapObject(s) || !isMapText(s.title, MAP_LIMITS.sectionTitle)) return false;
+        if (s.id !== undefined && !isMapText(s.id, MAP_LIMITS.sectionId)) return false;
+        if (s.ids !== undefined && !isEventRefList(s.ids, eventIds)) return false;
+        if (s.sourceIds !== undefined && !isEventRefList(s.sourceIds, eventIds)) return false;
+        if (s.detail !== undefined && !isMapText(s.detail, MAP_LIMITS.sectionDetail)) return false;
+        if (s.query !== undefined && !(typeof s.query === 'boolean' || isMapText(s.query, MAP_LIMITS.sectionQuery))) return false;
+      }
+    }
+    if (g.options !== undefined) {
+      if (!Array.isArray(g.options) || g.options.length > MAP_LIMITS.options) return false;
+      for (const o of g.options) {
+        if (Array.isArray(o)) {
+          if (o.length !== 2 || !isMapText(o[0], MAP_LIMITS.optionId) || !isMapText(o[1], MAP_LIMITS.optionTitle)) return false;
+          continue;
+        }
+        if (!isMapObject(o) || !isMapText(o.id, MAP_LIMITS.optionId) || !isMapText(o.title, MAP_LIMITS.optionTitle)) return false;
+        if (o.sourceIds !== undefined && !isEventRefList(o.sourceIds, eventIds)) return false;
+        if (o.ids !== undefined && !isEventRefList(o.ids, eventIds)) return false;
+      }
+    }
+    if (g.nextQuestion !== undefined && g.nextQuestion !== null) {
+      const q = g.nextQuestion;
+      if (!isMapObject(q) || !isMapText(q.text, MAP_LIMITS.nextQuestion)) return false;
+      if (q.ids !== undefined && !isEventRefList(q.ids, eventIds)) return false;
+      if (q.sourceIds !== undefined && !isEventRefList(q.sourceIds, eventIds)) return false;
+      if (q.from !== undefined && !isMapText(q.from, MAP_LIMITS.nextQuestionFrom)) return false;
+    }
+    if (g.recap !== undefined && g.recap !== null) {
+      const r = g.recap;
+      if (!isMapObject(r)) return false;
+      for (const key of ['goal', 'statusText', 'question', 'shift']) if (r[key] !== undefined && !isMapText(r[key], MAP_LIMITS.recapText)) return false;
+      if (r.status !== undefined && !isMapText(r.status, MAP_LIMITS.recapStatus)) return false;
+      if (r.found !== undefined) {
+        if (!Array.isArray(r.found) || r.found.length > MAP_LIMITS.recapFound) return false;
+        for (const f of r.found) {
+          if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.recapText) || typeof f.sourceId !== 'string' || !eventIds.has(f.sourceId)) return false;
+          if (f.ids !== undefined && !isEventRefList(f.ids, eventIds)) return false;
+          if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, eventIds)) return false;
+        }
+      }
+      if (r.connections !== undefined) {
+        if (!Array.isArray(r.connections) || r.connections.length > MAP_LIMITS.recapConnections) return false;
+        for (const c of r.connections) {
+          if (typeof c === 'string') {
+            if (!isMapText(c, MAP_LIMITS.connectionText)) return false;
+            continue;
+          }
+          if (!isMapObject(c) || !isMapText(c.text, MAP_LIMITS.connectionText)) return false;
+          if (c.kind !== undefined && !isMapText(c.kind, MAP_LIMITS.connectionKind)) return false;
+          if (c.other !== undefined && (typeof c.other !== 'string' || !knownIds.has(c.other))) return false;
+          if (c.sourceIds !== undefined && !isEventRefList(c.sourceIds, eventIds)) return false;
+          if (c.ids !== undefined && !isEventRefList(c.ids, eventIds)) return false;
+        }
+      }
+      if (r.options !== undefined && (!Array.isArray(r.options) || r.options.length > MAP_LIMITS.options || !r.options.every(x => typeof x === 'string'))) return false;
+    }
     const seen = new Set();
     for (const id of g.ids) {
       if (typeof id !== 'string' || !eventIds.has(id) || failedIds.has(id) || seen.has(id) || claimed.has(id)) return false;
       seen.add(id);
       claimed.add(id);
     }
-    groupIds.add(g.id);
   }
   for (const id of eventIds) if (!failedIds.has(id) && !claimed.has(id)) return false;
-  const notes = next.notes === undefined ? [] : next.notes;
-  if (!Array.isArray(notes) || notes.length > 2000) return false;
-  for (const n of notes) {
-    if (!n || typeof n !== 'object' || Array.isArray(n)) return false;
-    if (typeof n.id !== 'string' || !n.id || n.id.length > 100 || noteIds.has(n.id)) return false;
-    if (typeof n.title !== 'string' || n.title.length > 600) return false;
-    if (n.kind !== undefined && !['note', 'word'].includes(n.kind)) return false;
-    if (n.titleOverride !== undefined && (typeof n.titleOverride !== 'string' || n.titleOverride.length > 600)) return false;
-    noteIds.add(n.id);
-  }
-  const knownIds = new Set([...eventIds, ...groupIds, ...noteIds]);
   const links = next.links === undefined ? [] : next.links;
   if (!Array.isArray(links) || links.length > 6000) return false;
   for (const l of links) {
-    if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
-    if (typeof l.a !== 'string' || typeof l.b !== 'string' || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
-    if (l.ids !== undefined && (!Array.isArray(l.ids) || l.ids.length > EVENT_LIMIT || !l.ids.every(id => typeof id === 'string' && eventIds.has(id)))) return false;
-    if (l.reason !== undefined && typeof l.reason !== 'string') return false;
-    if (l.score !== undefined && (typeof l.score !== 'number' || !Number.isFinite(l.score))) return false;
+    if (!isMapObject(l) || typeof l.a !== 'string' || typeof l.b !== 'string' || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
+    if (l.ids !== undefined && !isEventRefList(l.ids, eventIds, MAP_LIMITS.linkIds)) return false;
+    if (l.reason !== undefined && !isMapText(l.reason, MAP_LIMITS.linkReason)) return false;
+    if (l.score !== undefined && (typeof l.score !== 'number' || !Number.isFinite(l.score) || Math.abs(l.score) > 1000000)) return false;
   }
   const hidden = next.hidden === undefined ? [] : next.hidden;
-  if (!Array.isArray(hidden) || hidden.length > 6000 || !hidden.every(k => typeof k === 'string' && k.length <= 220)) return false;
+  if (!Array.isArray(hidden) || hidden.length > 6000) return false;
+  for (const key of hidden) {
+    if (!isMapText(key, MAP_LIMITS.hiddenKey)) return false;
+    const parts = key.split(':');
+    if (parts.length !== 2 || !parts.every(id => knownIds.has(id))) return false;
+  }
   const steps = next.steps === undefined ? [] : next.steps;
   if (!Array.isArray(steps) || steps.length > 2000) return false;
   for (const s of steps) {
-    if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
-    if (typeof s.target !== 'string' || !knownIds.has(s.target)) return false;
-    if (typeof s.body !== 'string' || !s.body.trim() || s.body.length > 280 || typeof s.done !== 'boolean') return false;
+    if (!isMapObject(s) || typeof s.target !== 'string' || !knownIds.has(s.target)) return false;
+    if (!isMapText(s.body, MAP_LIMITS.stepBody) || !s.body.trim() || typeof s.done !== 'boolean') return false;
   }
   const expanded = next.expanded === undefined ? [] : next.expanded;
   if (!Array.isArray(expanded) || expanded.length > 4000 || !expanded.every(id => typeof id === 'string' && knownIds.has(id))) return false;
   if (next.positions !== undefined) {
-    if (!next.positions || typeof next.positions !== 'object' || Array.isArray(next.positions)) return false;
+    if (!isMapObject(next.positions)) return false;
     for (const pos of Object.values(next.positions)) {
-      if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+      if (!isMapObject(pos)) return false;
       if (typeof pos.x !== 'number' || !Number.isFinite(pos.x) || typeof pos.y !== 'number' || !Number.isFinite(pos.y)) return false;
       if (Math.abs(pos.x) > 1000000 || Math.abs(pos.y) > 1000000) return false;
     }
   }
-  if (next.name !== undefined && (typeof next.name !== 'string' || next.name.length > 100)) return false;
+  if (next.name !== undefined && !isMapText(next.name, MAP_LIMITS.name)) return false;
   return true;
 }
 

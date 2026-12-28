@@ -34,14 +34,36 @@ const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|mess
 const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 const docChatTerm=/^(?:chats?|conversations?|messages?|assistant|threads?)(?:[-_].*)?$/i;
 function isDocsContext(name,path){
-  return /^docs\./i.test(name)||/(?:^|\/)(?:docs?|documentation|reference|manual|api-reference)(?:\/|$)/i.test(path)||/(?:^|[-_])docs?(?:[-_/]|$)/i.test(path);
+  if(/^docs\./i.test(name))return true;const segs=path.split('/').filter(Boolean);let seen=false;for(const s of segs){if(/^(?:docs?|documentation|reference|manual|api-reference)$/i.test(s)||/(?:^|[-_])docs?(?:[-_]|$)/i.test(s))seen=true;if(docChatTerm.test(s))return seen}return false
 }
-export function privateAddressPath(path,docContext=false){
+function privateRouteBlocked(segments,docsHost=false){
+  let docsSeen=docsHost;
+  for(let i=0;i<segments.length;i++){
+    const s=segments[i];
+    if(/^(?:docs?|documentation|reference|manual|api-reference)$/i.test(s)||/(?:^|[-_])docs?(?:[-_]|$)/i.test(s))docsSeen=true;
+    if(/^(?:bank|console)$/i.test(s)&&!docsSeen)return true;
+    if(/^(?:u|members?|people)$/i.test(s)){
+      const next=segments[i+1];
+      if(next&&!articleSlug(next)&&!docsSeen)return true;
+    }
+  }
+  return false;
+}
+export function privateAddressPath(path,docContext=false,docsHost=false){
+  if(privateRouteBlocked(path.split('/').filter(Boolean),docsHost))return true;
   if(!privatePath.test(path))return false;
   if(credential.test(path))return true;
-  const segments=path.split('/').filter(Boolean),
-    article=segments.some(s=>articleSlug(s,grammar.test(s)||segments.some(x=>/^health[-_][a-z]/i.test(x))?3:/[a-z]\d{8,}$/i.test(s)?4:5))&&!segments.some(s=>personal.test(s));
-  return segments.some(s=>privatePath.test(s)&&!articleSlug(s)&&!(article&&section.test(s))&&!(docContext&&docChatTerm.test(s)));
+  const segments=path.split('/').filter(Boolean);
+  const article=segments.some(s=>articleSlug(s,grammar.test(s)||segments.some(x=>/^health[-_][a-z]/i.test(x))?3:/[a-z]\d{8,}$/i.test(s)?4:5))&&!segments.some(s=>personal.test(s));
+  let docsSeen=docsHost||false;
+  for(const s of segments){
+    if(/^(?:docs?|documentation|reference|manual|api-reference)$/i.test(s)||/(?:^|[-_])docs?(?:[-_]|$)/i.test(s))docsSeen=true;
+    if(/^~[A-Za-z0-9._-]+$/.test(s))continue;
+    if(!privatePath.test(s)||articleSlug(s)||(article&&section.test(s)))continue;
+    if(docContext&&docsSeen&&docChatTerm.test(s))continue;
+    return true;
+  }
+  return false;
 }
 // Normalize one user-supplied site to a bare host name. Accept URLs, paths
 // and a leading www. so that one rule covers the whole site. Return '' when
@@ -113,14 +135,16 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     const name = u.hostname, path = decodeURIComponent(u.pathname);
     if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|onion|lan|corp)$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
     const transactionDoc=/^(www\.)?sqlite\.org$/.test(name)&&path==='/lang_transaction.html';
-    const docContext=isDocsContext(name,path);
+    const docsHost=/^docs\./i.test(name), docContext=isDocsContext(name,path);
     if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
     // A named reference topic ending in "_settings" is distinct from a settings screen.
     const screened=/^docs\./i.test(name)||/^\/docs\//i.test(path)
       ?path.replace(/(\/(?:concepts|reference|api)\/[a-z][\w-]*_)settings(?=\/?$)/i,'$1topic'):path;
-    if (privateHost.test(name) || privateProvider.test(name) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext)) || path.length > 230) return null;
+    if (privateHost.test(name) || privateProvider.test(name) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext,docsHost)) || path.length > 230) return null;
     // Path slugs can contain personal identifiers or escaping designed to hide them.
-    if (!/^[a-zA-Z0-9/_.~+()-]*$/.test(path) || u.pathname !== path || /[a-f0-9]{24,}|[a-zA-Z0-9]{40,}/.test(path)) return null;
+    if (/(?:%2f|%5c|%0[0-9a-f]|%1[0-9a-f]|%7f)/i.test(u.pathname)) return null;
+    if (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/.test(path)) return null;
+    if (!/^[\p{L}\p{N}\p{M}/_.~+()@:,!'’ -]*$/u.test(path) || /[a-f0-9]{24,}|[a-zA-Z0-9]{40,}/.test(path)) return null;
     // Long, readable product and article slugs used to trip the token filter.
     for(const [segment] of path.matchAll(/[a-zA-Z0-9_-]{40,}/g)){
       if(segment.split(/[-_]/).some(part=>part.length>22) ||
@@ -259,10 +283,10 @@ export function withheldRule(raw,hosts=[]){
     const u=new URL(raw);
     if(!/^https?:$/.test(u.protocol))return null;
     if(excluded(u.href,hosts))return 'excluded';
-    const path=decodeURIComponent(u.pathname);
+    const path=decodeURIComponent(u.pathname), docsHost=/^docs\./i.test(u.hostname), docContext=isDocsContext(u.hostname,path);
     if(/(?:^|\.)(?:health|healthcare|mychart|patient|healthgrades|mayoclinic|webmd|plannedparenthood)\./i.test(u.hostname+'.')||
-      privateAddressPath(path)&&/health|medical|patient|prescription/i.test(path))return 'health';
-    if(privateHost.test(u.hostname)||privateProvider.test(u.hostname)||privateAddressPath(path))return 'account';
+      privateAddressPath(path,docContext,docsHost)&&/health|medical|patient|prescription/i.test(path))return 'health';
+    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||privateProvider.test(u.hostname)||privateAddressPath(path,docContext,docsHost))return 'account';
     return 'address';
   }catch{return null;}
 }

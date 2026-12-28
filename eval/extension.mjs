@@ -7,7 +7,7 @@ import {
 } from '../apps/extension/store.mjs';
 import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
-  normalizeHost, forgetResearch, excluded, isGoogleSearchHost,
+  normalizeHost, forgetResearch, excluded, isGoogleSearchHost, withheldRule,
 } from '../apps/extension/projects-capture.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -93,6 +93,30 @@ for (const url of [
   check('public docs path allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
 }
 check('chat page path still blocked', sanitizeProjectUrl('https://example.com/chat/notes') === null);
+for (const url of ['https://example.com/chat/docs/abc', 'https://example.com/messages/docs/abc', 'https://example.com/conversation/docs/abc']) {
+  check('chat before docs stays blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null && withheldRule(url) === 'account');
+}
+for (const url of ['https://example.com/docs/chat/abc', 'https://example.com/docs/console/guide', 'https://example.com/docs/people/alice']) {
+  check('docs before chat or route stays allowed ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+}
+for (const url of ['https://example.com/u/alice', 'https://example.com/members/alice', 'https://example.com/people/alice', 'https://example.com/bank/transfer', 'https://example.com/console/home']) {
+  check('common account route blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null && withheldRule(url) === 'account');
+}
+check('public profile article slug still allowed', sanitizeProjectUrl('https://example.com/u/how-to-manage-accounts')?.reopenUrl === 'https://example.com/u/how-to-manage-accounts');
+for (const url of [
+  'https://www.youtube.com/@veritasium', 'https://www.youtube.com/@veritasium/videos',
+  'https://en.wikipedia.org/wiki/Caf%C3%A9', 'https://en.wikipedia.org/wiki/M%C3%BCnchen',
+  'https://en.wikipedia.org/wiki/Don%27t_Repeat_Yourself', 'https://example.org/paper%20title',
+  'https://en.wikipedia.org/wiki/File:Example.jpg', 'https://example.org/~user/page',
+]) {
+  check('common public URL captured ' + url, !!sanitizeProjectUrl(url)?.reopenUrl && !!researchAddress(url)?.reopenUrl);
+}
+for (const url of [
+  'https://example.org/a%2Fb', 'https://example.org/a%5Cb', 'https://example.org/a%00b',
+  'https://example.org/a%0Ab', 'https://example.org/a%7Fb', 'https://example.org/a%3Cb',
+]) {
+  check('encoded unsafe path rejected ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
 
 // Sensitive account, health, banking, console, and webmail pages are blocked.
 for (const url of [
@@ -365,6 +389,120 @@ const tooManySections = handleMessage({ type: 'day:save', map: validSaveMap({ gr
 check('day save rejects maps that backup restore cannot hold', tooManySections.ok === false);
 const maxSections = handleMessage({ type: 'day:save', map: validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: manySections.slice(0, 100) }] }), expected: null }, state);
 check('day save accepts the section limit', maxSections.ok === true);
+
+// Saved-map validator matches backup restore limits and item namespaces.
+const fullRichMap = validSaveMap({
+  groups: [{
+    id: 'g0', title: 'Theme', ids: ['v0'], kind: 'topic', reason: 'Reason', goal: 'Goal', days: ['2026-12-19'],
+    sources: ['v0'], facts: [{ text: 'Fact', ids: ['v0'] }],
+    sections: [{ id: 's0', title: 'Section', ids: ['v0'], detail: 'Detail', query: 'term' }],
+    options: [{ id: 'o0', title: 'Option', sourceIds: ['v0'] }],
+    nextQuestion: { text: 'Question?', ids: ['v0'], from: 'g0' },
+    recap: { goal: 'Goal', status: 'open', statusText: 'Status', question: 'Question?', shift: 'Shift', found: [{ text: 'Found', sourceId: 'v0' }],
+      connections: [{ text: 'Connection', kind: 'shared', other: 'g0', sourceIds: ['v0'] }], options: ['Option'] },
+  }],
+  notes: [{ id: 'n0', kind: 'note', title: 'Note' }],
+  links: [{ a: 'g0', b: 'n0', user: true, ids: ['v0'], reason: 'Reason', score: 0.5 }],
+  hidden: ['g0:n0'], expanded: ['g0'], positions: { g0: { x: 1, y: 2 } }, steps: [{ target: 'g0', body: 'Do this', done: false }], name: 'Rich map',
+});
+check('day save accepts all nested research fields', handleMessage({ type: 'day:save', map: fullRichMap, expected: null }, state).ok);
+const collisionCases = {
+  'note equals event id': validSaveMap({ notes: [{ id: 'v0', title: 'Note' }] }),
+  'group equals event id': validSaveMap({ groups: [{ id: 'v0', title: 'A', ids: ['v0'] }] }),
+  'note equals group id': validSaveMap({ notes: [{ id: 'g0', title: 'Note' }] }),
+  'unsafe event id': validSaveMap({ events: [{ id: 'x" onmouseover="alert(1)', time: 1, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html' }], groups: [{ id: 'g0', title: 'A', ids: ['x" onmouseover="alert(1)'] }] }),
+  'null fact': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [null] }] }),
+  'fact without ids': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'Fact' }] }] }),
+  'null section': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: [null] }] }),
+  'null option': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], options: [null] }] }),
+  'null found': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { found: [null] } }] }),
+  'null connection': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [null] } }] }),
+  'long kind': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], kind: 'k'.repeat(41) }] }),
+  'long reason': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], reason: 'r'.repeat(1001) }] }),
+  'long goal': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], goal: 'g'.repeat(2001) }] }),
+  'long fact': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'f'.repeat(1501), ids: ['v0'] }] }] }),
+  'long section title': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: [{ id: 's0', title: 's'.repeat(301), ids: ['v0'] }] }] }),
+  'long section detail': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: [{ id: 's0', title: 'S', ids: ['v0'], detail: 'd'.repeat(1001) }] }] }),
+  'long option id': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], options: [{ id: 'o'.repeat(81), title: 'O', sourceIds: ['v0'] }] }] }),
+  'long option title': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], options: [{ id: 'o0', title: 'o'.repeat(301), sourceIds: ['v0'] }] }] }),
+  'long next question': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], nextQuestion: { text: 'q'.repeat(601), ids: ['v0'] } }] }),
+  'long next from': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], nextQuestion: { text: 'Q', ids: ['v0'], from: 'f'.repeat(81) } }] }),
+  'long recap text': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { goal: 'g'.repeat(1201) } }] }),
+  'long recap status': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { status: 's'.repeat(41) } }] }),
+  'bad connection target': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'missing' }] } }] }),
+  'long connection': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'c'.repeat(1001) }] } }] }),
+  'long link reason': validSaveMap({ links: [{ a: 'g0', b: 'n0', reason: 'r'.repeat(201) }], notes: [{ id: 'n0', title: 'N' }] }),
+  'long step body': validSaveMap({ steps: [{ target: 'g0', body: 's'.repeat(281), done: false }] }),
+  'bad hidden key': validSaveMap({ hidden: ['g0:missing'] }),
+};
+for (const [name, map] of Object.entries(collisionCases)) {
+  check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
+}
+
+// Fake Chrome worker test: storage write failures show a friendly error, set
+// the persistent warning, and a later successful title write clears it.
+try {
+  const local = { [KEYS.settings]: normalizeSettings({}), [KEYS.events]: [] };
+  const session = {};
+  const listeners = { message: [], updated: [], alarm: [], installed: [], startup: [], changed: [] };
+  let failWrites = false;
+  const writeLog = [];
+  const clone = value => value === undefined ? undefined : structuredClone(value);
+  const makeArea = store => ({
+    async get(keys) {
+      const list = Array.isArray(keys) ? keys : typeof keys === 'string' ? [keys] : Object.keys(keys || store);
+      const out = {};
+      for (const key of list) if (Object.hasOwn(store, key)) out[key] = clone(store[key]);
+      return out;
+    },
+    async set(values) {
+      if (store === local && failWrites) throw Error('QUOTA_BYTES quota exceeded');
+      if (store === local) writeLog.push(Object.keys(values).sort().join(','));
+      for (const [key, value] of Object.entries(values)) store[key] = clone(value);
+    },
+    async remove(key) { delete store[key]; if (Array.isArray(key)) for (const k of key) delete store[k]; },
+  });
+  globalThis.chrome = {
+    storage: { local: makeArea(local), session: makeArea(session), onChanged: { addListener: fn => listeners.changed.push(fn) } },
+    runtime: {
+      id: 'fake', lastError: undefined, getURL: path => 'chrome-extension://fake/' + path,
+      onInstalled: { addListener: fn => listeners.installed.push(fn) },
+      onStartup: { addListener: fn => listeners.startup.push(fn) },
+      onMessage: { addListener: fn => listeners.message.push(fn) },
+    },
+    alarms: { get: async () => ({ name: 'existing' }), create: async () => {}, onAlarm: { addListener: fn => listeners.alarm.push(fn) } },
+    tabs: { create: async () => ({}), onUpdated: { addListener: fn => listeners.updated.push(fn) }, onRemoved: { addListener: () => {} } },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+  };
+  const wait = () => new Promise(resolve => setTimeout(resolve, 20));
+  const send = message => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('worker response timed out')), 1000);
+    listeners.message[0](message, {}, response => { clearTimeout(timer); resolve(response); });
+  });
+  await import('../apps/extension/background.js?fake-chrome');
+  await wait();
+  failWrites = true;
+  const failed = await send({ type: 'projects:settings:set', settings: { days: 30 } });
+  check('worker returns friendly storage write error', failed.ok === false && /could not save/i.test(failed.error || '') && !/QUOTA_BYTES/.test(failed.error || ''));
+  check('worker stores persistent error after message write failure', !!session[KEYS.error]);
+  failWrites = false;
+  const afterFail = await send({ type: 'projects:status' });
+  check('worker status shows error after message write failure', afterFail.ok && !!afterFail.value.captureError);
+  local[KEYS.events] = [{ id: 't0', time: Date.now(), url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'Old title' }];
+  session[KEYS.tabs] = { 7: { eventId: 't0', url: 'https://sqlite.org/wal.html', time: Date.now() } };
+  listeners.updated[0](7, { title: 'New safe title' }, { openerTabId: undefined });
+  await wait();
+  check('late title write updates the saved title', local[KEYS.events][0].pageTitle === 'New safe title');
+  check('late title write clears the old capture error', !session[KEYS.error]);
+  const afterTitle = await send({ type: 'projects:status' });
+  check('status clears after successful title write', afterTitle.ok && afterTitle.value.captureError === null);
+  writeLog.length = 0;
+  const updatedSettings = await send({ type: 'projects:settings:set', settings: { days: 30 } });
+  check('settings change succeeds after storage recovers', updatedSettings.ok && local[KEYS.settings].days === 30);
+  check('unchanged settings change does not rewrite events', writeLog.every(keys => keys === KEYS.settings), JSON.stringify(writeLog));
+} catch (error) {
+  check('fake Chrome worker harness runs', false, error?.message || String(error));
+}
 
 if (failed) { console.error('extension checks failed:', failed); process.exit(1); }
 console.log('extension checks passed');

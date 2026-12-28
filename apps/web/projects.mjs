@@ -50,6 +50,7 @@ function renderHosts(settings) {
 }
 
 function renderSites(events) {
+  clearTimeout(pendingTimer);
   pendingExclude = '';
   const byHost = new Map();
   for (const e of events) {
@@ -62,7 +63,7 @@ function renderSites(events) {
   }
   const rows = [...byHost].sort((a, b) => b[1].count - a[1].count || b[1].last - a[1].last);
   $('#siteList').innerHTML = rows.length
-    ? rows.map(([host, info]) => '<div class="site"><b>' + esc(host) + '</b><small>' + info.count + (info.count === 1 ? ' visit' : ' visits') + '</small><span class="grow"></span><button type="button" data-exclude="' + esc(host) + '">Exclude</button></div>').join('')
+    ? rows.map(([host, info]) => '<div class="site"><b>' + esc(host) + '</b><small>' + info.count + (info.count === 1 ? ' visit' : ' visits') + '</small><span class="grow"></span><button type="button" data-exclude="' + esc(host) + '" aria-label="Exclude ' + esc(host) + '">Exclude</button></div>').join('')
     : '<div class="empty">No saved visits from any site yet.</div>';
 }
 
