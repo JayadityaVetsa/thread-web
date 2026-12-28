@@ -44,9 +44,9 @@ The extension toolbar popup shows capture status, saved pages, your current map,
 | Permission | Why Thread uses it |
 | --- | --- |
 | `storage` | Keep captured visits, settings, and the saved map in `chrome.storage.local`. |
-| `tabs` | Read the active tab address and title when it changes, so Thread can capture visits. Thread does not read page content and has no content scripts. |
+| `tabs` | Read tab addresses and titles when tabs change, so Thread can capture visits. Also open Thread pages or focus an existing Thread tab. Thread does not read page content and has no content scripts. |
 | `alarms` | Run periodic cleanup of visits older than the retention window. |
-| `history` (optional) | Import a chosen date range from Chrome history only when you click **Chrome history**. Thread requests the permission for that read and removes it in a `finally` block afterward. |
+| `history` (optional) | Import a chosen date range from Chrome history only when you click **Chrome history**. Thread requests the permission for that read and attempts to remove it in a `finally` block afterward. |
 
 There are no host permissions. In rich mode, Thread reads search wording only on Google search result pages it already captures.
 
@@ -58,7 +58,7 @@ Rich capture is an explicit option. When enabled, it can also keep clean Google 
 
 Thread always skips private and sensitive pages, including accounts, sign-in and authentication screens, email, chat and AI assistants, banking and payments, health and patient pages, intranet and admin pages, local addresses, IP hosts, unusual ports, and browser challenge pages. Additional hosts you list in **Privacy & sites** are skipped too. Adding an excluded host removes its saved visits.
 
-Untouched visits expire after the retention period (default 90 days; choices are 1, 3, 7, 14, 30, or 90 days). Capture stores at most 2,000 events. Pages someone named, noted, moved, or kept are meant to stay until deleted. Saved maps, notes, links, and next steps are separate from raw capture and stay until you erase the map.
+Untouched visits expire after the retention period (default 90 days; choices are 1, 3, 7, 14, 30, or 90 days). Capture keeps up to 2,000 recent events, plus older events someone protected. Pages you rename, add a next step to, link from a note, or group in a theme with a custom name or goal stay until deleted. Saved maps, notes, links, and next steps are separate from raw capture and stay until you erase the map.
 
 ## Using Thread
 
@@ -109,7 +109,7 @@ Test status after the audit fixes (audit reports are in [audit/](audit/)):
 - `npm run eval:dev`: **does not pass yet**. The latest run still fails 21 of 121 development scenarios, the same count as before the fixes; some are intentional privacy-filter misses, while others are real grouping gaps or over-merges. Run the command for current numbers, and read [audit/core.md](audit/core.md) for the evidence.
 - `npm test` starts with `eval/runner.mjs`, so it currently exits nonzero at that step. Use the individual check commands above for the passing gates.
 
-Independent audit reports are in [audit/extension.md](audit/extension.md), [audit/core.md](audit/core.md), [audit/ui.md](audit/ui.md), and [audit/reliability.md](audit/reliability.md).
+Independent audit reports are in [audit/extension.md](audit/extension.md), [audit/core.md](audit/core.md), [audit/ui.md](audit/ui.md), and [audit/reliability.md](audit/reliability.md). The fix log is in [audit/fixes.md](audit/fixes.md), and the independent verification report is in [audit/verification.md](audit/verification.md).
 
 ## Repository layout
 
