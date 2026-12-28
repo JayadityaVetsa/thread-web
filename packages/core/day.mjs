@@ -193,6 +193,27 @@ function capSections(sections,byId){
  })).sort((a,b)=>b.section.ids.length-a.section.ids.length||b.newest-a.newest||a.index-b.index)
    .slice(0,MAP_LIMITS.sections).map(entry=>entry.section);
 }
+// Map preliminary project connections to final theme IDs. Keep source pages
+// that belong to either theme, including evidence in an "answers" target.
+export function remapConnections(groups,projectGroupIds,usableIds){
+ for(const group of groups){
+   const connections=group.recap?.connections;
+   if(!Array.isArray(connections)||!connections.length)continue;
+   group.recap.connections=connections.map(c=>{
+     const out={text:c.text};
+     if(c.kind)out.kind=c.kind;
+     if(c._otherProject&&projectGroupIds.has(c._otherProject)){
+       const mapped=projectGroupIds.get(c._otherProject);
+       if(mapped!==group.id)out.other=mapped;
+     }
+     if(c._sourceIds?.length){
+       const sourceIds=[...new Set(c._sourceIds.filter(id=>usableIds.has(id)))];
+       if(sourceIds.length)out.sourceIds=sourceIds;
+     }
+     return out;
+   }).slice(0,3);
+ }
+}
 export function analyzeDay(events,encode,pasted=false,corrections={}){
  if(!events.length||events.length>2000)throw Error('Select between 1 and 2,000 visits.');
  const byId=new Map(events.map(e=>[e.id,e]));
@@ -202,14 +223,13 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
  const {projects}=inferProjects(contextualize(events,encode),corrections,encode);
  // Enforce one owner per usable event even if an upstream rule or merge
  // returns overlapping source ids. Empty groups are dropped.
- const claimed=new Set(),groups=[],projectGroupIds=new Map(),groupEventIds=new Map();
+ const claimed=new Set(),groups=[],projectGroupIds=new Map();
  for(const p of projects){
    const ids=[...new Set((p.sourceIds??[]).filter(id=>byId.has(id)&&!byId.get(id).failed&&!claimed.has(id)))].sort((a,b)=>byId.get(a).time-byId.get(b).time);
    if(!ids.length)continue;
    const idSet=new Set(ids);
    const group={id:'g'+groups.length,title:p.title,ids};
    projectGroupIds.set(p.id,group.id);
-   groupEventIds.set(group.id,idSet);
    if(p.kind)group.kind=p.kind;
    if(p.reason)group.reason=p.reason;
    if(p.days?.length)group.days=p.days;
@@ -252,25 +272,8 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
    groups.push(group);
  }
  // Project IDs change when groups are finalized. Map connection targets to
- // final group IDs and keep only validated event references.
- for(const group of groups){
-   const connections=group.recap?.connections;
-   if(!Array.isArray(connections)||!connections.length)continue;
-   const eventIds=groupEventIds.get(group.id);
-   group.recap.connections=connections.map(c=>{
-     const out={text:c.text};
-     if(c.kind)out.kind=c.kind;
-     if(c._otherProject&&projectGroupIds.has(c._otherProject)){
-       const mapped=projectGroupIds.get(c._otherProject);
-       if(mapped!==group.id)out.other=mapped;
-     }
-     if(c._sourceIds?.length){
-       const sourceIds=[...new Set(c._sourceIds.filter(id=>eventIds.has(id)))];
-       if(sourceIds.length)out.sourceIds=sourceIds;
-     }
-     return out;
-   }).slice(0,3);
- }
+ // final group IDs and keep source pages from either theme.
+ remapConnections(groups,projectGroupIds,new Set(events.filter(e=>e&&!e.failed).map(e=>e.id)));
  // Every usable event must sit in exactly one group. Unassigned rows go to
  // loose, and query-only rows keep their own groups.
  const loose=new Set(events.filter(e=>e&&!e.failed&&!claimed.has(e.id)).map(e=>e.id)),extra=new Map();

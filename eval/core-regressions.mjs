@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createEncoder} from '../packages/core/embeddings.mjs';
-import {readDay, analyzeDay, insights, relatedPages} from '../packages/core/day.mjs';
+import {readDay, analyzeDay, remapConnections, insights, relatedPages} from '../packages/core/day.mjs';
 import {mapFile, restoreMap} from '../packages/core/map-file.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
 import {threadText} from '../packages/core/relate.mjs';
@@ -572,6 +572,15 @@ check('all-failed input is rejected with a clear error', () => {
   assert.equal(data.events.length, 2);
   assert.ok(data.events.every(e => e.failed));
   assert.throws(() => analyzeDay(data.events, encode, false), /No usable pages/);
+});
+
+check('connections keep source pages from the target theme', () => {
+  const groups = [{
+    id: 'g0', title: 'Source', ids: ['v0'],
+    recap: { connections: [{ text: 'Target page answers this', kind: 'answers', _otherProject: 'research-b', _sourceIds: ['v2', 'missing'] }] },
+  }];
+  remapConnections(groups, new Map([['research-b', 'g1']]), new Set(['v0', 'v2']));
+  assert.deepEqual(groups[0].recap.connections, [{ text: 'Target page answers this', kind: 'answers', other: 'g1', sourceIds: ['v2'] }]);
 });
 
 console.log('core regressions passed:', passed);
