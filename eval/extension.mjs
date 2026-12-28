@@ -7,7 +7,7 @@ import {
 } from '../apps/extension/store.mjs';
 import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
-  normalizeHost, forgetResearch, excluded,
+  normalizeHost, forgetResearch, excluded, isGoogleSearchHost,
 } from '../apps/extension/projects-capture.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -41,6 +41,11 @@ for (const host of ['www.google.com.br', 'google.de', 'google.co.jp', 'www.googl
 }
 const lookalike = researchAddress('https://google.evil.example/search?q=sqlite+locks');
 check('google lookalike gets no query', !lookalike.query && lookalike.reopenUrl === null && lookalike.redactionReason);
+for (const host of ['google.xx', 'google.ss', 'google.com.evil', 'notgoogle.com']) {
+  const info = researchAddress(`https://${host}/search?q=secret+term`);
+  check('google lookalike host rejected ' + host, !info?.query && !info?.reopenUrl);
+}
+check('google search host allowlist is shared', isGoogleSearchHost('www.google.co.uk') && isGoogleSearchHost('google.com.br') && !isGoogleSearchHost('google.xx'));
 
 // Capture respects pause, protocol, exclusions and privacy.
 const base = normalizeSettings({});
@@ -165,6 +170,12 @@ check('settings set returns effects', setPaused.ok && setPaused.value.paused ===
 const save2 = handleMessage({ type: 'day:save', map: { events: [], groups: [] }, expected: null }, state);
 const ok2 = handleMessage({ type: 'day:save', map: { events: [], groups: [], revision: 'r1' }, expected: null }, state);
 check('revision stored', ok2.ok && ok2.value.revision === 'r1' && save2.ok);
+const malformedSave = handleMessage({ type: 'day:save', map: { events: [null], groups: [] }, expected: null }, state);
+check('day save rejects malformed entries', malformedSave.ok === false && /invalid map/i.test(malformedSave.error || ''));
+const badGroupSave = handleMessage({ type: 'day:save', map: { events: [], groups: [{ id: 'g0', title: 'Theme', ids: 'v0' }] }, expected: null }, state);
+check('day save rejects malformed groups', badGroupSave.ok === false);
+const oversizedSave = handleMessage({ type: 'day:save', map: { events: Array.from({ length: 2001 }, (_, i) => ({ id: 'v' + i })), groups: [] }, expected: null }, state);
+check('day save rejects over-limit maps', oversizedSave.ok === false && /invalid map/i.test(oversizedSave.error || ''));
 const stale2 = handleMessage({ type: 'day:save', map: { events: [], groups: [], revision: 'r2' }, expected: null }, { ...state, map: ok2.value });
 check('second save needs current revision', stale2.ok === false);
 check('retention days', DEFAULT_DAYS === 90 && retain([], Date.now(), 90).length === 0);

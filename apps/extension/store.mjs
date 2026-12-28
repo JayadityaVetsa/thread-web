@@ -3,7 +3,7 @@
 // metadata and the tab title the browser already shows.
 import {
   sanitizeProjectUrl, researchAddress, exclusions, isInterstitial, cleanText, normalizeHost,
-  retain, withheldRule, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
+  retain, withheldRule, isGoogleSearchHost, DEFAULT_DAYS, RETENTION_DAYS, EVENT_LIMIT,
 } from './projects-capture.mjs';
 
 export const KEYS = Object.freeze({
@@ -93,7 +93,7 @@ function isSearchEvent(event) {
   if (event?.query) return true;
   try {
     const u = new URL(event?.reopenUrl || event?.url || '');
-    return /^(?:www\.)?google\.(?:com|net|org|cat|gal|[a-z]{2}|(?:com|co)\.[a-z]{2})$/i.test(u.hostname) && u.pathname === '/search' && [...u.searchParams.keys()].some(k => k === 'q');
+    return isGoogleSearchHost(u.hostname) && u.pathname === '/search' && [...u.searchParams.keys()].some(k => k === 'q');
   } catch { return false; }
 }
 
@@ -312,9 +312,18 @@ export function handleMessage(message, state, now = Date.now()) {
       return { ok: true, value: { events: [] }, effects: { events: [] } };
     case 'day:save': {
       const next = message.map;
-      if (!next || typeof next !== 'object' || !Array.isArray(next.events) || !Array.isArray(next.groups)) {
-        return { ok: false, error: 'Invalid map.' };
-      }
+      const validEntry = (value, listKey) => value && typeof value === 'object' && !Array.isArray(value) &&
+        typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 100 &&
+        (listKey !== 'groups' || Array.isArray(value.ids) && value.ids.every(id => typeof id === 'string'));
+      const optionalList = key => next?.[key] === undefined || Array.isArray(next[key]);
+      const invalidMap = !next || typeof next !== 'object' || Array.isArray(next) ||
+        !Array.isArray(next.events) || !Array.isArray(next.groups) ||
+        next.events.length > EVENT_LIMIT || next.groups.length > 4000 ||
+        !next.events.every(e => validEntry(e, 'events')) ||
+        !next.groups.every(g => validEntry(g, 'groups')) ||
+        !['notes', 'links', 'hidden', 'steps', 'expanded'].every(optionalList) ||
+        (next.positions !== undefined && (typeof next.positions !== 'object' || next.positions === null || Array.isArray(next.positions)));
+      if (invalidMap) return { ok: false, error: 'Invalid map.' };
       const current = map?.revision ?? null;
       if ((message.expected ?? null) !== current) return { ok: false, error: 'Map changed in another tab.' };
       return {
