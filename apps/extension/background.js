@@ -124,6 +124,10 @@ async function saveTabState(tabs) {
   try { await chrome.storage.session.set({ [KEYS.tabs]: tabs }); } catch {}
 }
 
+async function clearTabState() {
+  try { await chrome.storage.session.set({ [KEYS.tabs]: {} }); } catch {}
+}
+
 // Keep one empty tombstone per known tab so the next page does not inherit a
 // parent across a paused gap, a private page or an extension restart.
 async function breakTabTrail() {
@@ -218,8 +222,10 @@ async function recordTitle(tabId, title, tabUrl) {
     return;
   }
   if (!entry.eventId) return;
+  const hadEntry = state.events.some(e => e?.id === entry.eventId);
   const events = updateTitle(state.events, entry.eventId, title);
-  if (events.length !== state.events.length) {
+  const entryRemoved = hadEntry && !events.some(e => e?.id === entry.eventId);
+  if (entryRemoved) {
     await write({ events });
     // A late challenge title removed the provisional page. Keep only a safe
     // address pending so a later resolved title can capture it again.
@@ -233,9 +239,9 @@ async function recordTitle(tabId, title, tabUrl) {
     if (state.error) await clearCaptureError();
     return;
   }
-  // updateTitle cleans the text and rejects unsafe or empty values. Only a
-  // safe change is written; raw tab text is never stored directly.
-  if (events.some((e, i) => e !== state.events[i])) {
+  // updateTitle cleans the text, rejects unsafe or empty values, and removes
+  // duplicate rows. Only a safe change is written; raw tab text is never stored.
+  if (!eventsEqual(events, state.events)) {
     await write({ events });
     if (state.error) await clearCaptureError();
   }
@@ -309,7 +315,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (message?.type === 'projects:clear') {
           try { await write({ events: [] }); }
           catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
-          try { await chrome.storage.session.set({ [KEYS.tabs]: {} }); } catch {}
+          await clearTabState();
+        } else if (message?.type === 'projects:settings:set' && state.settings.richCapture && response.value?.richCapture === false) {
+          // Turning rich capture off must also clear rich tab and pending URLs.
+          await clearTabState();
         } else if (message?.type === 'projects:settings:set' && Object.hasOwn(message.settings ?? {}, 'paused')) {
           await breakTabTrail();
         }

@@ -16,6 +16,13 @@ async function send(message) {
   }
 }
 
+function responseError(response, fallback) {
+  const details = [];
+  if (response?.rejectedHosts?.length) details.push('These entries are not valid site names: ' + response.rejectedHosts.slice(0, 3).join(', ') + '.');
+  if (response?.overLimitHosts?.length) details.push('You can exclude up to 100 sites. Remove some entries first.');
+  return details.join(' ') || response?.error || fallback;
+}
+
 function showError(text, canDismiss = false) {
   $('#notice').hidden = false;
   $('#noticeText').textContent = text;
@@ -109,7 +116,7 @@ $('#captureToggle').addEventListener('change', async event => {
   const response = await send({ type: 'projects:settings:set', settings: { paused } });
   if (!response?.ok) {
     event.target.checked = !event.target.checked;
-    const message = response?.error || 'Could not change capture.';
+    const message = responseError(response, 'Could not change capture.');
     showError(message, persistentWarning || /could not save/i.test(message));
     show('#retry', false);
     return;

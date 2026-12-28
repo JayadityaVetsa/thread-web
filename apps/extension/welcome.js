@@ -82,7 +82,12 @@ async function save(extra = {}) {
       ...extra,
     },
   });
-  if (!response?.ok) throw Error(response?.error || 'Could not save settings.');
+  if (!response?.ok) {
+    const details = [];
+    if (response?.rejectedHosts?.length) details.push('These entries are not valid site names: ' + response.rejectedHosts.slice(0, 3).join(', ') + (response.rejectedHosts.length > 3 ? ' and ' + (response.rejectedHosts.length - 3) + ' more' : '') + '.');
+    if (response?.overLimitHosts?.length) details.push('You can exclude up to 100 sites. Remove some entries first.');
+    throw Error(details.join(' ') || response?.error || 'Could not save settings.');
+  }
   if (response.rejectedHosts?.length) throw Error('These entries are not valid site names: ' + response.rejectedHosts.slice(0, 3).join(', ') + '.');
   if (response.overLimitHosts?.length) throw Error('You can exclude up to 100 sites. Remove some entries first.');
   return response.value;

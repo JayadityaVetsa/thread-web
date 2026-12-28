@@ -116,6 +116,18 @@ for (const url of [
 check('google root stays safely redacted', sanitizeProjectUrl('https://www.google.com/')?.reopenUrl === null);
 check('public google search still kept in rich mode', researchAddress('https://www.google.com/search?q=sqlite+locks')?.reopenUrl === 'https://www.google.com/search?q=sqlite+locks');
 check('public google support docs still allowed', sanitizeProjectUrl('https://support.google.com/docs/answer/123')?.reopenUrl === 'https://support.google.com/docs/answer/123');
+for (const url of ['https://developers.google.com/', 'https://support.google.com/', 'https://cloud.google.com/', 'https://scholar.google.com/', 'https://maps.google.com/']) {
+  check('public google product root allowed basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+  check('public google product root allowed rich ' + url, researchAddress(url)?.reopenUrl === url);
+}
+check('google root stays safely redacted in both modes', sanitizeProjectUrl('https://www.google.com/')?.reopenUrl === null && !researchAddress('https://www.google.com/')?.reopenUrl);
+for (const label of ['myaccount', 'myprofile', 'billing', 'payroll', 'hr', 'members', 'vpn', 'orders', 'invoices']) {
+  const url = `https://${label}.example.com/`;
+  check('private account or enterprise label blocked ' + label, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
+for (const url of ['https://localhost.localdomain/', 'https://foo.localdomain/', 'https://printer.home.arpa/']) {
+  check('reserved local host rejected ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
 for (const url of ['https://groups.google.com/g/team-notes', 'https://sites.google.com/view/team', 'https://example.com/blog/messaging-apps']) {
   check('public groups, sites, and messaging article allowed basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
   check('public groups, sites, and messaging article allowed rich ' + url, researchAddress(url)?.reopenUrl === url);
@@ -137,6 +149,21 @@ for (const url of [
   'https://docs.example.org/settings/token', 'https://docs.example.org/guide/password',
 ]) {
   check('credential docs path stays blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
+}
+for (const url of [
+  'https://docs.stripe.com/payments', 'https://docs.stripe.com/payments/accept-a-payment',
+  'https://docs.example.org/payments/guide', 'https://docs.example.org/guides/billing/overview',
+  'https://docs.example.org/orders/guide', 'https://docs.example.org/dashboard/guide',
+  'https://docs.example.org/checkout/guide',
+]) {
+  check('public docs payments topic allowed basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === url);
+  check('public docs payments topic allowed rich ' + url, researchAddress(url)?.reopenUrl === url);
+}
+for (const url of [
+  'https://example.com/checkout', 'https://example.com/payments', 'https://example.com/billing',
+  'https://example.com/orders', 'https://example.com/dashboard',
+]) {
+  check('non-docs account or checkout path stays blocked ' + url, sanitizeProjectUrl(url) === null && researchAddress(url) === null);
 }
 for (const url of [
   'https://example.com/u/jane-doe-software-engineer-portfolio',
@@ -281,8 +308,14 @@ for (const url of [
   'https://example.com/article#meeting-notes', 'https://example.com/article#session-12345',
   'https://sqlite.org/wal.html?variant=12', 'https://example.com/page?variant=12',
 ]) {
-  check('unsafe rich fragment or variant rejected ' + url, !researchAddress(url, [])?.reopenUrl);
+  check('unsafe rich fragment or variant rejected ' + url, !researchAddress(url, [])?.reopenUrl && !sanitizeProjectUrl(url, [])?.reopenUrl);
 }
+for (const url of ['https://en.wikipedia.org/wiki/SQLite#History', 'https://github.com/org/repo#readme', 'https://example.org/blog/post#comments']) {
+  const clean = url.split('#')[0];
+  check('safe public fragment keeps clean base basic ' + url, sanitizeProjectUrl(url)?.reopenUrl === clean);
+  check('safe public fragment keeps clean base rich ' + url, researchAddress(url)?.reopenUrl === clean);
+}
+check('unknown query still rejected in both modes', !sanitizeProjectUrl('https://example.com/page?session=abc')?.reopenUrl && !researchAddress('https://example.com/page?session=abc')?.reopenUrl);
 
 // Capture respects pause, protocol, exclusions and privacy.
 const base = normalizeSettings({});
@@ -304,9 +337,9 @@ check('interstitial not captured', interstitial.skip === 'interstitial');
 
 // Duplicate fold, retention, late titles.
 let events = addVisit([], page.event, base, 2000);
-events = addVisit(events, { ...page.event, time: 50000 }, base, 50000);
+events = addVisit(events, { ...page.event, id: page.event.id + '-folded', time: 50000 }, base, 50000);
 check('instant duplicate folded', events.length === 1);
-events = addVisit(events, { ...page.event, time: 600000 }, base, 600000);
+events = addVisit(events, { ...page.event, id: page.event.id + '-revisit', time: 600000 }, base, 600000);
 check('later revisit kept', events.length === 2);
 events = addVisit(events, search.event, base, 600000);
 check('search added to trail', events.length === 3);
@@ -442,13 +475,40 @@ for (const richCapture of [false, true]) {
   check('legacy blocked events excluded from status rich=' + richCapture, statusLegacy.ok && statusLegacy.value.count === 1);
 }
 
+// Corrupted or legacy stored rows must satisfy the event identity, time, flag, and field contract.
+const malformedStoredRows = [
+  { id: 'shape-ok', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'OK' },
+  { time: 700000, url: 'https://sqlite.org/no-id.html', reopenUrl: 'https://sqlite.org/no-id.html', pageTitle: 'No id' },
+  { id: 'bad id!', time: 700000, url: 'https://sqlite.org/bad-id.html', reopenUrl: 'https://sqlite.org/bad-id.html', pageTitle: 'Bad id' },
+  { id: 'dup', time: 700000, url: 'https://sqlite.org/dup-a.html', reopenUrl: 'https://sqlite.org/dup-a.html', pageTitle: 'Dup A' },
+  { id: 'dup', time: 700001, url: 'https://sqlite.org/dup-b.html', reopenUrl: 'https://sqlite.org/dup-b.html', pageTitle: 'Dup B' },
+  { id: 'failedstr', time: 700000, failed: 'yes', url: 'https://sqlite.org/failed.html', reopenUrl: null, pageTitle: 'Failed flag' },
+  { id: 'booltime', time: true, url: 'https://sqlite.org/time-bool.html', reopenUrl: 'https://sqlite.org/time-bool.html', pageTitle: 'Bool time' },
+  { id: 'arraytime', time: [700000], url: 'https://sqlite.org/time-array.html', reopenUrl: 'https://sqlite.org/time-array.html', pageTitle: 'Array time' },
+  { id: 'loose', time: 700000, url: 'https://sqlite.org/loose.html', reopenUrl: 'https://sqlite.org/loose.html', pageTitle: 'Loose id' },
+  { id: 'badrich', time: 700000, rich: 'yes', url: 'https://sqlite.org/rich.html', reopenUrl: 'https://sqlite.org/rich.html', pageTitle: 'Bad rich' },
+  { id: 'badheadings', time: 700000, headings: ['ok', 3], url: 'https://sqlite.org/head.html', reopenUrl: 'https://sqlite.org/head.html', pageTitle: 'Bad headings' },
+  { id: 'badcaption', time: 700000, captureId: {}, url: 'https://sqlite.org/cap.html', reopenUrl: 'https://sqlite.org/cap.html', pageTitle: 'Bad capture id' },
+  { id: 'badtitle', time: 700000, title: 't'.repeat(601), url: 'https://sqlite.org/title.html', reopenUrl: 'https://sqlite.org/title.html', pageTitle: 'Long title' },
+];
+const prunedShape = pruneEvents(malformedStoredRows, { ...base, richCapture: true }, 700000);
+const prunedShapeIds = prunedShape.map(e => e.id);
+check('stored events drop malformed identity, time, flags, and fields', JSON.stringify(prunedShapeIds) === JSON.stringify(['shape-ok', 'dup']), JSON.stringify(prunedShapeIds));
+const snapShape = snapshotEvents(malformedStoredRows, { ...base, richCapture: true }, 700000);
+check('snapshot filters malformed and duplicate stored events', JSON.stringify(snapShape.map(e => e.id)) === JSON.stringify(['shape-ok', 'dup']));
+const dupTitleUpdate = updateTitle(prunedShape, 'dup', 'Changed');
+check('title update changes only one deduplicated row', dupTitleUpdate.filter(e => e.id === 'dup').length === 1 && dupTitleUpdate.find(e => e.id === 'dup').pageTitle === 'Changed' && dupTitleUpdate.find(e => e.id === 'dup').reopenUrl === 'https://sqlite.org/dup-a.html');
+const rawDupTitleUpdate = updateTitle(malformedStoredRows, 'dup', 'Changed');
+check('title update deduplicates legacy duplicate ids before editing', rawDupTitleUpdate.filter(e => e.id === 'dup').length === 1 && rawDupTitleUpdate.find(e => e.id === 'dup').reopenUrl === 'https://sqlite.org/dup-a.html');
+
 // Unsorted legacy arrays keep the newest visits when the 2,000 cap applies.
-const freshCapped = Array.from({ length: 2000 }, (_, i) => ({ id: 'cap-new-' + i, time: 700000 + i, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'WAL' }));
-const oldestAtEnd = { id: 'cap-oldest-end', time: 700000 - 10 * 86400000, url: 'https://sqlite.org/old.html', reopenUrl: 'https://sqlite.org/old.html', pageTitle: 'Old' };
-const protectedOldest = { id: 'cap-protected-old', time: 700000 - 20 * 86400000, url: 'https://sqlite.org/keep.html', reopenUrl: 'https://sqlite.org/keep.html', pageTitle: 'Keep' };
-const cappedUnsorted = pruneEvents([...freshCapped, oldestAtEnd, protectedOldest], { ...base, days: 90 }, 700002, new Set(['cap-protected-old']));
+const capNow = 2000000000000;
+const freshCapped = Array.from({ length: 2000 }, (_, i) => ({ id: 'cap-new-' + i, time: capNow + i, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html', pageTitle: 'WAL' }));
+const oldestAtEnd = { id: 'cap-oldest-end', time: capNow - 10 * 86400000, url: 'https://sqlite.org/old.html', reopenUrl: 'https://sqlite.org/old.html', pageTitle: 'Old' };
+const protectedOldest = { id: 'cap-protected-old', time: capNow - 20 * 86400000, url: 'https://sqlite.org/keep.html', reopenUrl: 'https://sqlite.org/keep.html', pageTitle: 'Keep' };
+const cappedUnsorted = pruneEvents([...freshCapped, oldestAtEnd, protectedOldest], { ...base, days: 90 }, capNow + 2, new Set(['cap-protected-old']));
 check('unsorted stored events keep newest visits at the cap', cappedUnsorted.length === 2001 && cappedUnsorted.some(e => e.id === 'cap-new-0') && cappedUnsorted.some(e => e.id === 'cap-new-1999') && cappedUnsorted.some(e => e.id === 'cap-protected-old') && !cappedUnsorted.some(e => e.id === 'cap-oldest-end'));
-const directCapped = retain([...freshCapped, oldestAtEnd, protectedOldest], 700002, 90, new Set(['cap-protected-old']));
+const directCapped = retain([...freshCapped, oldestAtEnd, protectedOldest], capNow + 2, 90, new Set(['cap-protected-old']));
 check('direct retain sorts unsorted events at the cap', directCapped.length === 2001 && directCapped.some(e => e.id === 'cap-new-0') && directCapped.some(e => e.id === 'cap-new-1999') && directCapped.some(e => e.id === 'cap-protected-old') && !directCapped.some(e => e.id === 'cap-oldest-end'));
 
 // Message contract used by day.mjs.
@@ -516,18 +576,31 @@ const danglingStepSave = handleMessage({ type: 'day:save', map: validSaveMap({ s
 check('day save rejects dangling step targets', danglingStepSave.ok === false);
 const stale2 = handleMessage({ type: 'day:save', map: validSaveMap({ revision: 'r2' }), expected: null }, { ...state, map: ok2.value });
 check('second save needs current revision', stale2.ok === false);
+const invalidRevisionState = { events: [], settings: base, map: { ...validSaveMap(), revision: { bad: true } } };
+const saveOverInvalidRevision = handleMessage({ type: 'day:save', map: validSaveMap(), expected: null }, invalidRevisionState, 700000);
+check('day save treats invalid stored revision as null', saveOverInvalidRevision.ok && saveOverInvalidRevision.value.revision === null, JSON.stringify(saveOverInvalidRevision));
+const deleteInvalidRevision = handleMessage({ type: 'day:delete', expected: null }, invalidRevisionState, 700000);
+check('day delete treats invalid stored revision as null', deleteInvalidRevision.ok && deleteInvalidRevision.value === null);
 check('retention days', DEFAULT_DAYS === 90 && retain([], Date.now(), 90).length === 0);
 
-// Settings and host entries report what was rejected instead of dropping it silently.
+// Settings and host entries reject invalid batches atomically instead of dropping or partially committing them.
+const hostState = { events: [], settings: { ...base, days: 14, onboardingDone: false, excludedHosts: ['keep.org'] } };
 const hostSet = handleMessage({
   type: 'projects:settings:set',
-  settings: { excludedHosts: ['https://mail.example.com/inbox', 'bad host', 'com', 'example.org/path', 'www.example.com'] },
+  settings: { days: 30, onboardingDone: true, excludedHosts: ['https://mail.example.com/inbox', 'bad host', 'com', 'example.org/path', 'www.example.com'] },
+}, hostState, 700000);
+check('settings set rejects partial host input atomically', hostSet.ok === false && !hostSet.value && !hostSet.effects && hostState.settings.days === 14 && hostState.settings.onboardingDone === false && hostState.settings.excludedHosts[0] === 'keep.org');
+check('settings set reports rejected hosts on failure', hostSet.rejectedHosts?.length === 2 && hostSet.rejectedHosts.includes('bad host') && hostSet.rejectedHosts.includes('com') && /not valid site names/i.test(hostSet.error || ''));
+const validHostSet = handleMessage({
+  type: 'projects:settings:set',
+  settings: { excludedHosts: ['https://mail.example.com/inbox', 'example.org/path', 'www.example.com'] },
 }, { events: [], settings: base }, 700000);
-check('settings set normalizes valid hosts', hostSet.ok && JSON.stringify(hostSet.value.excludedHosts) === JSON.stringify(['mail.example.com', 'example.org', 'example.com']), JSON.stringify(hostSet.value?.excludedHosts));
-check('settings set reports rejected hosts', hostSet.rejectedHosts?.length === 2 && hostSet.rejectedHosts.includes('bad host') && hostSet.rejectedHosts.includes('com'));
+check('settings set normalizes all-valid hosts', validHostSet.ok && JSON.stringify(validHostSet.value.excludedHosts) === JSON.stringify(['mail.example.com', 'example.org', 'example.com']), JSON.stringify(validHostSet.value?.excludedHosts));
 const manyHosts = Array.from({ length: 102 }, (_, i) => 'h' + (i + 1) + '.example.com');
 const cappedSet = handleMessage({ type: 'projects:settings:set', settings: { excludedHosts: manyHosts } }, { events: [], settings: base }, 700000);
-check('settings set caps excluded hosts', cappedSet.ok && cappedSet.value.excludedHosts.length === 100 && cappedSet.overLimitHosts.length === 2);
+check('settings set rejects over-limit hosts atomically', cappedSet.ok === false && !cappedSet.value && !cappedSet.effects && cappedSet.overLimitHosts?.length === 2 && /100/.test(cappedSet.error || ''));
+const maxHostSet = handleMessage({ type: 'projects:settings:set', settings: { excludedHosts: manyHosts.slice(0, 100) } }, { events: [], settings: base }, 700000);
+check('settings set accepts exactly 100 excluded hosts', maxHostSet.ok && maxHostSet.value.excludedHosts.length === 100);
 const fullSettings = { ...base, excludedHosts: manyHosts.slice(0, 100) };
 const overCap = handleMessage({ type: 'projects:exclude', host: 'extra.example.com' }, { events: [], settings: fullSettings });
 check('exclude over cap returns clear error', overCap.ok === false && /100/.test(overCap.error || ''));
@@ -666,7 +739,27 @@ const collisionCases = {
   'bad top-level uid': validSaveMap({ uid: 'x" onmouseover="alert(1)' }),
   'bad top-level demo': validSaveMap({ demo: 'yes' }),
   'bad top-level updated': validSaveMap({ updated: -1 }),
+  'multiple expanded branches': validSaveMap({ notes: [{ id: 'n0', title: 'N' }], expanded: ['g0', 'n0'] }),
+  'loose note id': validSaveMap({ notes: [{ id: 'loose', title: 'N' }] }),
 };
+const failedBackupEvent = { id: 'f0', time: 700100, failed: true, url: 'https://sqlite.org/failed.html', reopenUrl: null, title: 'Just a moment...' };
+const mapWithFailedRow = extra => validSaveMap({ events: [...validSaveMap().events, failedBackupEvent], ...extra });
+Object.assign(collisionCases, {
+  'failed group source': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sources: ['f0'] }] }),
+  'failed group fact': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'F', ids: ['f0'] }] }] }),
+  'failed group fact source': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'F', ids: ['v0'], sourceIds: ['f0'] }] }] }),
+  'failed section ref': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], sections: [{ id: 's0', title: 'S', ids: ['f0'] }] }] }),
+  'failed option ref': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], options: [{ id: 'o0', title: 'O', sourceIds: ['f0'] }] }] }),
+  'failed next question ref': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], nextQuestion: { text: 'Q', ids: ['f0'] } }] }),
+  'failed recap found': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { found: [{ text: 'F', sourceId: 'f0' }] } }] }),
+  'failed recap connection': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', sourceIds: ['f0'] }] } }] }),
+  'failed link target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], links: [{ a: 'f0', b: 'g0' }] }),
+  'failed step target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], steps: [{ target: 'f0', body: 'Read', done: false }] }),
+  'failed expanded target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], expanded: ['f0'] }),
+  'failed hidden target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], hidden: ['f0:g0'] }),
+});
+const validExpandedMap = validSaveMap({ notes: [{ id: 'n0', title: 'N' }], expanded: ['g0'] });
+check('day save accepts one expanded branch', handleMessage({ type: 'day:save', map: validExpandedMap, expected: null }, state).ok);
 for (const [name, map] of Object.entries(collisionCases)) {
   check('day save rejects ' + name, handleMessage({ type: 'day:save', map, expected: null }, state).ok === false);
 }
@@ -754,6 +847,21 @@ try {
   check('worker serialized delete rejects stale revision', staleWorkerDelete.ok === false && /changed in another tab/i.test(staleWorkerDelete.error || '') && local[KEYS.map]?.revision === 'r5');
   const workerDelete = await send({ type: 'day:delete', expected: 'r5' });
   check('worker serialized delete removes the current map', workerDelete.ok === true && local[KEYS.map] === null);
+  local[KEYS.settings] = normalizeSettings({ ...base, richCapture: true });
+  session[KEYS.tabs] = {
+    31: { eventId: 'r31', url: 'https://www.google.com/search', reopenUrl: 'https://www.google.com/search?q=secret+term', time: Date.now() },
+    32: { eventId: null, url: 'https://nuphy.com/products/air75-v3?variant=123', pending: true, tabId: 32, time: Date.now() },
+  };
+  const richOffWorker = await send({ type: 'projects:settings:set', settings: { richCapture: false } });
+  const sessionAfterRichOff = JSON.stringify(session[KEYS.tabs] ?? {});
+  check('worker rich off clears rich session tab and pending URLs', richOffWorker.ok && !/q=|#|variant=/.test(sessionAfterRichOff), sessionAfterRichOff);
+  const afterOffUrl = 'https://sqlite.org/after-rich-off.html';
+  listeners.updated[0](33, { url: afterOffUrl, title: 'Just a moment...' }, { url: afterOffUrl });
+  await wait();
+  check('pending capture still works after rich-off cleanup', session[KEYS.tabs][33]?.pending === true && session[KEYS.tabs][33]?.url === afterOffUrl);
+  const beforeAtomicSettings = JSON.stringify(local[KEYS.settings]);
+  const invalidWorkerSettings = await send({ type: 'projects:settings:set', settings: { days: 7, onboardingDone: true, excludedHosts: ['bad host', 'example.com'] } });
+  check('worker keeps settings and onboarding unchanged on rejected host batch', invalidWorkerSettings.ok === false && JSON.stringify(local[KEYS.settings]) === beforeAtomicSettings && invalidWorkerSettings.rejectedHosts?.includes('bad host'), JSON.stringify(invalidWorkerSettings));
   const resolvedUrl = 'https://sqlite.org/resolved.html';
   listeners.updated[0](21, { url: resolvedUrl, title: 'Just a moment...' }, { url: resolvedUrl });
   await wait();

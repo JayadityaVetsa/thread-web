@@ -136,10 +136,17 @@ async function refreshHistoryAccess() {
   } catch { el.hidden = true; }
 }
 
+function responseError(response, fallback) {
+  const details = [];
+  if (response?.rejectedHosts?.length) details.push('These entries are not valid site names: ' + response.rejectedHosts.slice(0, 3).join(', ') + '.');
+  if (response?.overLimitHosts?.length) details.push('You can exclude up to 100 sites. Remove some entries first.');
+  return details.join(' ') || response?.error || fallback;
+}
+
 async function updateSettings(settings, message) {
   const response = await send({ type: 'projects:settings:set', settings });
   if (!response?.ok) {
-    toast(response?.error || 'Could not save settings. Your previous choice is still active.', true);
+    toast(responseError(response, 'Could not save settings. Your previous choice is still active.'), true);
     await load();
     return;
   }

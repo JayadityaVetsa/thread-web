@@ -100,10 +100,25 @@ function isSearchEvent(event) {
   } catch { return false; }
 }
 
-// Stored events must still satisfy the current capture and URL policy. This
-// removes older visits after a rule becomes stricter, and drops malformed rows.
+// Stored events must still satisfy the current capture, URL, and map event
+// contract. Malformed legacy rows are dropped before retention, and duplicate
+// IDs keep the first valid row so one title update cannot alter two pages.
 function storedEventAllowed(event) {
-  if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+  if (!isMapObject(event) || !isMapId(event.id) || event.id === 'loose') return false;
+  if (!Number.isInteger(event.time) || event.time <= 0 || event.time >= 8640000000000000) return false;
+  if (event.failed !== undefined && typeof event.failed !== 'boolean') return false;
+  for (const [key, limit] of [['title', MAP_LIMITS.eventTitle], ['pageTitle', MAP_LIMITS.eventTitle], ['titleOverride', MAP_LIMITS.eventTitle], ['description', MAP_LIMITS.eventDescription], ['query', MAP_LIMITS.eventQuery], ['exactKind', MAP_LIMITS.eventExactKind]]) {
+    if (event[key] !== undefined && !isMapText(event[key], limit)) return false;
+  }
+  if (event.headings !== undefined && (!Array.isArray(event.headings) || event.headings.length > MAP_LIMITS.eventHeadings || !event.headings.every(h => isMapText(h, MAP_LIMITS.eventHeading)))) return false;
+  if (event.activeMs !== undefined && !isBoundedNumber(event.activeMs, 0, MAP_LIMITS.eventActiveMs)) return false;
+  if (event.switches !== undefined && (!Number.isInteger(event.switches) || !isBoundedNumber(event.switches, 0, MAP_LIMITS.eventSwitches))) return false;
+  if (event.rich !== undefined && typeof event.rich !== 'boolean') return false;
+  if (event.captureId !== undefined && !isCaptureId(event.captureId)) return false;
+  if (event.tabId !== undefined && !isBoundedNumber(event.tabId, 0, Number.MAX_SAFE_INTEGER)) return false;
+  for (const key of ['linkParentId', 'sameTabParentId']) {
+    if (event[key] !== undefined && (!isMapId(event[key]) || event[key] === event.id)) return false;
+  }
   if (event.failed === true) {
     return canonicalPageAddress(event.url, { failed: true }) &&
       (event.reopenUrl === undefined || event.reopenUrl === null);
@@ -111,6 +126,17 @@ function storedEventAllowed(event) {
   const urlOk = event.url === undefined || canonicalPageAddress(event.url);
   const reopenOk = event.reopenUrl === undefined || canonicalPageAddress(event.reopenUrl);
   return urlOk && reopenOk && (event.url !== undefined || event.reopenUrl !== undefined);
+}
+
+function uniqueStoredEvents(events) {
+  const seen = new Set();
+  const out = [];
+  for (const event of events) {
+    if (!storedEventAllowed(event) || seen.has(event.id)) continue;
+    seen.add(event.id);
+    out.push(event);
+  }
+  return out;
 }
 
 // Safe address saved while an interstitial title resolves. Never keep a URL
@@ -160,7 +186,7 @@ export function addVisitResult(events, event, settings, now = event.time, keep =
   const rules = normalizeSettings(settings);
   const raw = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
   // Basic mode must not retain rich events left over from an earlier setting.
-  const list = (rules.richCapture ? raw : redactRichEvents(raw)).filter(storedEventAllowed);
+  const list = uniqueStoredEvents(rules.richCapture ? raw : redactRichEvents(raw));
   const recent = [...list].reverse().find(e => e.reopenUrl === event.reopenUrl && !e.query);
   if (recent && event.time - recent.time < 60000) {
     // A folded duplicate still expires old visits and clears dangling parents.
@@ -181,7 +207,16 @@ export function addVisit(events, event, settings, now = event.time, keep = new S
 // A late tab title improves a slug label. If a page turns out to be a browser
 // challenge screen after its title loads, remove it. Unsafe text is rejected.
 export function updateTitle(events, id, rawTitle) {
-  const list = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
+  const raw = Array.isArray(events) ? events.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
+  const list = [];
+  const seen = new Set();
+  for (const event of raw) {
+    if (typeof event.id === 'string') {
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+    }
+    list.push(event);
+  }
   if (!id) return list;
   const title = cleanText(rawTitle ?? '', 180);
   if (!title) return list;
@@ -198,7 +233,7 @@ export function updateTitle(events, id, rawTitle) {
 export function pruneEvents(events, settings, now = Date.now(), keep = new Set()) {
   if (!Array.isArray(events)) return [];
   const rules = normalizeSettings(settings);
-  const safe = (rules.richCapture ? events : redactRichEvents(events)).filter(storedEventAllowed);
+  const safe = uniqueStoredEvents(rules.richCapture ? events : redactRichEvents(events));
   // Retention keeps the newest untouched visits, so stored legacy arrays must
   // be ordered first. Keep equal timestamps in their original order.
   const ordered = safe.map((event, index) => ({ event, index }))
@@ -320,6 +355,7 @@ export function validSavedMap(next) {
     eventIds.add(e.id);
     if (e.failed === true) failedIds.add(e.id);
   }
+  const usableIds = new Set([...eventIds].filter(id => !failedIds.has(id)));
   for (const e of next.events) {
     for (const key of ['linkParentId', 'sameTabParentId']) {
       if (e[key] !== undefined && (!isMapId(e[key]) || !eventIds.has(e[key]) || e[key] === e.id)) return false;
@@ -332,13 +368,13 @@ export function validSavedMap(next) {
   const notes = next.notes === undefined ? [] : next.notes;
   if (!Array.isArray(notes) || notes.length > 2000) return false;
   for (const n of notes) {
-    if (!isMapObject(n) || !isMapId(n.id) || eventIds.has(n.id) || groupIds.has(n.id) || noteIds.has(n.id)) return false;
+    if (!isMapObject(n) || !isMapId(n.id) || n.id === 'loose' || eventIds.has(n.id) || groupIds.has(n.id) || noteIds.has(n.id)) return false;
     if (!isMapText(n.title, MAP_LIMITS.noteTitle)) return false;
     if (n.kind !== undefined && !['note', 'word'].includes(n.kind)) return false;
     if (n.titleOverride !== undefined && !isMapText(n.titleOverride, MAP_LIMITS.noteTitleOverride)) return false;
     noteIds.add(n.id);
   }
-  const knownIds = new Set([...eventIds, ...groupIds, ...noteIds]);
+  const knownTargets = new Set([...usableIds, ...groupIds, ...noteIds]);
   for (const g of next.groups) {
     if (!isMapText(g.title, MAP_LIMITS.groupTitle) || !Array.isArray(g.ids) || !g.ids.length) return false;
     if (g.titleOverride !== undefined && !isMapText(g.titleOverride, MAP_LIMITS.groupTitleOverride)) return false;
@@ -346,12 +382,12 @@ export function validSavedMap(next) {
     if (g.reason !== undefined && !isMapText(g.reason, MAP_LIMITS.groupReason)) return false;
     if (g.goal !== undefined && !isMapText(g.goal, MAP_LIMITS.groupGoal)) return false;
     if (g.days !== undefined && (!Array.isArray(g.days) || g.days.length > MAP_LIMITS.days || !g.days.every(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)))) return false;
-    if (g.sources !== undefined && !isEventRefList(g.sources, eventIds)) return false;
+    if (g.sources !== undefined && !isEventRefList(g.sources, usableIds)) return false;
     if (g.facts !== undefined) {
       if (!Array.isArray(g.facts) || g.facts.length > MAP_LIMITS.facts) return false;
       for (const f of g.facts) {
-        if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.factText) || !isEventRefList(f.ids, eventIds)) return false;
-        if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, eventIds)) return false;
+        if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.factText) || !isEventRefList(f.ids, usableIds)) return false;
+        if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, usableIds)) return false;
       }
     }
     if (g.sections !== undefined) {
@@ -359,8 +395,8 @@ export function validSavedMap(next) {
       for (const s of g.sections) {
         if (!isMapObject(s) || !isMapText(s.title, MAP_LIMITS.sectionTitle)) return false;
         if (s.id !== undefined && !isMapText(s.id, MAP_LIMITS.sectionId)) return false;
-        if (s.ids !== undefined && !isEventRefList(s.ids, eventIds)) return false;
-        if (s.sourceIds !== undefined && !isEventRefList(s.sourceIds, eventIds)) return false;
+        if (s.ids !== undefined && !isEventRefList(s.ids, usableIds)) return false;
+        if (s.sourceIds !== undefined && !isEventRefList(s.sourceIds, usableIds)) return false;
         if (s.detail !== undefined && !isMapText(s.detail, MAP_LIMITS.sectionDetail)) return false;
         if (s.query !== undefined && !(typeof s.query === 'boolean' || isMapText(s.query, MAP_LIMITS.sectionQuery))) return false;
       }
@@ -373,15 +409,15 @@ export function validSavedMap(next) {
           continue;
         }
         if (!isMapObject(o) || !isMapText(o.id, MAP_LIMITS.optionId) || !isMapText(o.title, MAP_LIMITS.optionTitle)) return false;
-        if (o.sourceIds !== undefined && !isEventRefList(o.sourceIds, eventIds)) return false;
-        if (o.ids !== undefined && !isEventRefList(o.ids, eventIds)) return false;
+        if (o.sourceIds !== undefined && !isEventRefList(o.sourceIds, usableIds)) return false;
+        if (o.ids !== undefined && !isEventRefList(o.ids, usableIds)) return false;
       }
     }
     if (g.nextQuestion !== undefined && g.nextQuestion !== null) {
       const q = g.nextQuestion;
       if (!isMapObject(q) || !isMapText(q.text, MAP_LIMITS.nextQuestion)) return false;
-      if (q.ids !== undefined && !isEventRefList(q.ids, eventIds)) return false;
-      if (q.sourceIds !== undefined && !isEventRefList(q.sourceIds, eventIds)) return false;
+      if (q.ids !== undefined && !isEventRefList(q.ids, usableIds)) return false;
+      if (q.sourceIds !== undefined && !isEventRefList(q.sourceIds, usableIds)) return false;
       if (q.from !== undefined && !isMapText(q.from, MAP_LIMITS.nextQuestionFrom)) return false;
     }
     if (g.recap !== undefined && g.recap !== null) {
@@ -392,9 +428,9 @@ export function validSavedMap(next) {
       if (r.found !== undefined) {
         if (!Array.isArray(r.found) || r.found.length > MAP_LIMITS.recapFound) return false;
         for (const f of r.found) {
-          if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.recapText) || typeof f.sourceId !== 'string' || !eventIds.has(f.sourceId)) return false;
-          if (f.ids !== undefined && !isEventRefList(f.ids, eventIds)) return false;
-          if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, eventIds)) return false;
+          if (!isMapObject(f) || !isMapText(f.text, MAP_LIMITS.recapText) || typeof f.sourceId !== 'string' || !usableIds.has(f.sourceId)) return false;
+          if (f.ids !== undefined && !isEventRefList(f.ids, usableIds)) return false;
+          if (f.sourceIds !== undefined && !isEventRefList(f.sourceIds, usableIds)) return false;
         }
       }
       if (r.connections !== undefined) {
@@ -406,9 +442,9 @@ export function validSavedMap(next) {
           }
           if (!isMapObject(c) || !isMapText(c.text, MAP_LIMITS.connectionText)) return false;
           if (c.kind !== undefined && !isMapText(c.kind, MAP_LIMITS.connectionKind)) return false;
-          if (c.other !== undefined && (typeof c.other !== 'string' || !knownIds.has(c.other))) return false;
-          if (c.sourceIds !== undefined && !isEventRefList(c.sourceIds, eventIds)) return false;
-          if (c.ids !== undefined && !isEventRefList(c.ids, eventIds)) return false;
+          if (c.other !== undefined && (typeof c.other !== 'string' || !knownTargets.has(c.other))) return false;
+          if (c.sourceIds !== undefined && !isEventRefList(c.sourceIds, usableIds)) return false;
+          if (c.ids !== undefined && !isEventRefList(c.ids, usableIds)) return false;
         }
       }
       if (r.options !== undefined && (!Array.isArray(r.options) || r.options.length > MAP_LIMITS.options || !r.options.every(x => isMapText(x, MAP_LIMITS.optionTitle)))) return false;
@@ -424,8 +460,8 @@ export function validSavedMap(next) {
   const links = next.links === undefined ? [] : next.links;
   if (!Array.isArray(links) || links.length > 6000) return false;
   for (const l of links) {
-    if (!isMapObject(l) || typeof l.a !== 'string' || typeof l.b !== 'string' || l.a === l.b || !knownIds.has(l.a) || !knownIds.has(l.b)) return false;
-    if (l.ids !== undefined && !isEventRefList(l.ids, eventIds, MAP_LIMITS.linkIds)) return false;
+    if (!isMapObject(l) || typeof l.a !== 'string' || typeof l.b !== 'string' || l.a === l.b || !knownTargets.has(l.a) || !knownTargets.has(l.b)) return false;
+    if (l.ids !== undefined && !isEventRefList(l.ids, usableIds, MAP_LIMITS.linkIds)) return false;
     if (l.reason !== undefined && !isMapText(l.reason, MAP_LIMITS.linkReason)) return false;
     if (l.score !== undefined && (typeof l.score !== 'number' || !Number.isFinite(l.score) || Math.abs(l.score) > 1000000)) return false;
   }
@@ -434,20 +470,20 @@ export function validSavedMap(next) {
   for (const key of hidden) {
     if (!isMapText(key, MAP_LIMITS.hiddenKey)) return false;
     const parts = key.split(':');
-    if (parts.length !== 2 || parts[0] === parts[1] || !parts.every(id => knownIds.has(id))) return false;
+    if (parts.length !== 2 || parts[0] === parts[1] || !parts.every(id => knownTargets.has(id))) return false;
   }
   const steps = next.steps === undefined ? [] : next.steps;
   if (!Array.isArray(steps) || steps.length > 2000) return false;
   for (const s of steps) {
-    if (!isMapObject(s) || typeof s.target !== 'string' || !knownIds.has(s.target)) return false;
+    if (!isMapObject(s) || typeof s.target !== 'string' || !knownTargets.has(s.target)) return false;
     if (!isMapText(s.body, MAP_LIMITS.stepBody) || !s.body.trim() || typeof s.done !== 'boolean') return false;
   }
   const expanded = next.expanded === undefined ? [] : next.expanded;
-  if (!Array.isArray(expanded) || expanded.length > 4000 || !expanded.every(id => typeof id === 'string' && knownIds.has(id))) return false;
+  if (!Array.isArray(expanded) || expanded.length > 1 || !expanded.every(id => typeof id === 'string' && knownTargets.has(id))) return false;
   if (next.positions !== undefined) {
     if (!isMapObject(next.positions)) return false;
     for (const [key, pos] of Object.entries(next.positions)) {
-      if (!knownIds.has(key) || !isMapObject(pos)) return false;
+      if (!knownTargets.has(key) || !isMapObject(pos)) return false;
       if (typeof pos.x !== 'number' || !Number.isFinite(pos.x) || typeof pos.y !== 'number' || !Number.isFinite(pos.y)) return false;
       if (Math.abs(pos.x) > 1000000 || Math.abs(pos.y) > 1000000) return false;
     }
@@ -525,6 +561,17 @@ export function handleMessage(message, state, now = Date.now()) {
         overLimitHosts.push(...hosts.slice(100));
         hosts = hosts.slice(0, 100);
       }
+      if (rejectedHosts.length || overLimitHosts.length) {
+        const errors = [];
+        if (rejectedHosts.length) errors.push('These entries are not valid site names: ' + rejectedHosts.slice(0, 3).join(', ') + (rejectedHosts.length > 3 ? ' and ' + (rejectedHosts.length - 3) + ' more' : '') + '. Use a name like example.com.');
+        if (overLimitHosts.length) errors.push('You can exclude up to 100 sites. Remove some entries first.');
+        return {
+          ok: false,
+          error: errors.join(' '),
+          ...(rejectedHosts.length ? { rejectedHosts } : {}),
+          ...(overLimitHosts.length ? { overLimitHosts } : {}),
+        };
+      }
       const next = normalizeSettings({ ...settings, ...incoming, ...(hosts !== undefined ? { excludedHosts: hosts } : {}) });
       const filtered = filterExcluded(events, next);
       const nextEvents = pruneEvents(filtered, next, now, keep);
@@ -532,8 +579,6 @@ export function handleMessage(message, state, now = Date.now()) {
         ok: true,
         value: next,
         effects: { events: nextEvents, removed: events.length - nextEvents.length },
-        ...(rejectedHosts.length ? { rejectedHosts } : {}),
-        ...(overLimitHosts.length ? { overLimitHosts } : {}),
       };
     }
     case 'projects:exclude': {
@@ -564,7 +609,7 @@ export function handleMessage(message, state, now = Date.now()) {
     case 'day:save': {
       const next = message.map;
       if (!validSavedMap(next)) return { ok: false, error: 'Invalid map.' };
-      const current = map?.revision ?? null;
+      const current = isMapId(map?.revision) ? map.revision : null;
       if ((message.expected ?? null) !== current) return { ok: false, error: 'Map changed in another tab.' };
       return {
         ok: true,
@@ -575,7 +620,7 @@ export function handleMessage(message, state, now = Date.now()) {
     case 'day:get':
       return { ok: true, value: map };
     case 'day:delete': {
-      const current = map?.revision ?? null;
+      const current = isMapId(map?.revision) ? map.revision : null;
       if ((message.expected ?? null) !== current) return { ok: false, error: 'Map changed in another tab.' };
       return { ok: true, value: null, effects: { map: null } };
     }
