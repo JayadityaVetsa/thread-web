@@ -3,9 +3,54 @@ export const EVENT_LIMIT = 2000;
 // Long enough to come back weeks later. Settings can shorten it.
 export const DEFAULT_DAYS = 90;
 export const MAX_AGE_MS = DEFAULT_DAYS * 86400000;
-const privateHost = /(?:^|\.)(?:accounts?|myaccount|myprofile|auth|sso|login|signin|mail|webmail|outlook|gmail|googlemail|hotmail|aol|teams|slack|discord|chat|chatgpt|claude|gemini|copilot|grok|perplexity|messenger|whatsapp|telegram|signal|bank|banking|mybank|chase|wellsfargo|bankofamerica|capitalone|paypal|venmo|robinhood|coinbase|fidelity|schwab|health|healthcare|mychart|patient|epic|insurance|healthgrades|mayoclinic|webmd|plannedparenthood|notion|dropbox|okta|onelogin|onedrive|sharepoint|icloud|proton|vault|intranet|portal|admin|billing|payroll|hr|members|vpn|orders|invoices)(?:\.|$)/i;
-const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|analytics|ads|search|mybusiness|voice)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
-const privatePath = /(?:^|[\W_])(?:login|log[-_]?in|log[-_]?out|signin|sign[-_]?in|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkouts?|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboards?|callback|users?)(?:[\W_]|$)/i;
+// Split camelCase, letter-digit, hyphen, and underscore forms into words so
+// private names cannot hide behind separators or digits.
+const splitWords = value => String(value ?? '')
+  .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
+  .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+  .replace(/([\p{L}])(\p{N})/gu, '$1 $2')
+  .replace(/(\p{N})([\p{L}])/gu, '$1 $2')
+  .split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(token => token.toLowerCase());
+const privateHostLabels = new Set((
+  'accounts account profiles profile myaccount myprofile userprofile accountlogin userlogin accountsettings usersettings '+
+  'billingdetails paymentmethods orderhistory customerportal employeeportal billingportal payrollportal ordersportal '+
+  'hrportal accountportal userportal memberportal clientportal adminportal dashboard dash console '+
+  'auth sso login signin mail webmail outlook gmail googlemail hotmail aol '+
+  'teams slack discord chat chatgpt claude gemini copilot grok perplexity messenger whatsapp telegram signal '+
+  'bank banks banking mybank chase wellsfargo bankofamerica capitalone paypal venmo robinhood coinbase fidelity schwab '+
+  'health healthcare mychart patient epic insurance healthgrades mayoclinic webmd plannedparenthood '+
+  'notion dropbox okta onelogin onedrive sharepoint icloud proton vault intranet portal admin billing payroll hr members vpn orders invoices'
+).split(' '));
+const restrictedHostTlds = new Set(['bank', 'insurance']);
+// Croatian-language Wikimedia projects are public encyclopedia pages even
+// though "hr" is also a private human-resources host label.
+const publicHrHost = /^hr\.(?:m\.)?(?:wikipedia|wiktionary|wikibooks|wikinews|wikiquote|wikisource|wikiversity|wikivoyage|wikimedia)\.org$/i;
+function privateHostMatch(name) {
+  const host = String(name ?? '').toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  const labels = host.split('.');
+  const tld = labels.at(-1);
+  // Only explicitly sensitive restricted TLDs apply to the final label.
+  if (restrictedHostTlds.has(tld)) return true;
+  for (const label of labels.slice(0, -1)) {
+    for (const token of splitWords(label)) {
+      if (token === 'hr' && publicHrHost.test(host)) continue;
+      if (privateHostLabels.has(token)) return true;
+    }
+  }
+  return false;
+}
+const privateProvider = /(?:^|\.)(?:(?:drive|docs|calendar|contacts|myaccount|photos|pay|myactivity|takeout|passwords|one|keep|tasks|meet|messages|wallet|security|classroom|hangouts|script|timeline|analytics|ads|search|mybusiness|voice)\.google\.com|console\.firebase\.google\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|console\.cloudflare\.com|dashboard\.stripe\.com|dash\.cloudflare\.com|dashboard\.render\.com|app\.supabase\.com|my\.cigna\.com|my\.uhc\.com|my\.aetna\.com|my\.anthem\.com|my\.kaiserpermanente\.org|my\.humana\.com|cloud\.digitalocean\.com|app\.netlify\.com|login\.microsoftonline\.com|my\.utexas\.edu|canvas\.utexas\.edu|x\.com|twitter\.com|facebook\.com|instagram\.com)(?:\.|$)/i;
+const privatePathToken = /^(?:login|logout|signin|signup|register|sso|oauth2?|auth(?:entication)?|accounts?|profiles?|settings|checkouts?|payments?|billing|orders?|prescriptions?|patients?|appointments?|claims?|invoices?|receipts?|statements?|banking|refills?|hospital|clinic|pharmacy|portals?|insurance|health|medical|password|reset|personal|wallet|balances?|transactions?|verify|verification|notifications?|token|secret|invite|invitation|private|messages?|inbox|mail|chat|dm|admin|dashboards?|callback|users?|(?:account|user)login|(?:account|user|customer|employee|billing|payroll|orders|hr|member|client|admin)portal|myaccount|myprofile|userprofile|accountsettings|usersettings|billingdetails|paymentmethods|orderhistory)$/;
+const privatePairToken = /^(?:login|logout|signin|signup|oauth2?)$/;
+function privatePathMatch(value) {
+  const tokens = splitWords(value);
+  if (tokens.some(token => privatePathToken.test(token))) return true;
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (privatePairToken.test(tokens[i] + tokens[i + 1])) return true;
+  }
+  return false;
+}
 // One of these means the page is about a person's own affairs.
 const personal=/(?:^|[-_])(?:my|your|results?|records?|appointments?|claims?|history|visits?|tests?|confirmation|status|policy|forms?|summary|requests?|refills?|customer|statement|invoice|receipt)(?:[-_]|$)/i;
 // A readable article slug ("knee-pain-running") names a topic. An account screen
@@ -16,7 +61,7 @@ const grammar=/(?:^|[-_])(?:how|what|why|when|which|best|guide|vs|tips|ways|expl
 const topical=/(?:^|[\W_])(?:health|medical|insurance|personal|chat|mail|users?)(?=[\W_]|$)/gi;
 const articleSlug=(segment,least=4)=>{
   if(personal.test(segment)||/(?:^|[-_])\d{5,}/.test(segment))return false;
-  if(!grammar.test(segment)&&privatePath.test(segment.replace(topical,'-')))return false;
+  if(!grammar.test(segment)&&privatePathMatch(segment.replace(topical,'-')))return false;
   const parts=segment.replace(/\.(?:html?|php|aspx?)$/i,'').split(/[-_]/).filter(Boolean);
   return parts.length>=least&&parts.filter(p=>/^[a-z]{2,22}$/i.test(p)).length>=least&&parts.every((p,i)=>p.length<=22&&(i===parts.length-1||!/\d{7,}/.test(p)));
 };
@@ -31,7 +76,13 @@ function isAiAssistantHost(hostname){
   const host=String(hostname??'').toLowerCase().replace(/\.$/,'');
   return [...aiAssistantHosts].some(domain=>host===domain||host.endsWith('.'+domain));
 }
-const aiAssistantPath=/\/(?:chat|chats|conversation|conversations|assistant|messages|threads)(?:\/|$)/i;
+const aiAssistantWords = new Set(['chat','chats','conversation','conversations','assistant','messages','threads']);
+function isAiAssistantPath(path){
+  return String(path??'').split('/').filter(Boolean).some(segment=>{
+    const tokens=splitWords(segment);
+    return tokens.length>0&&aiAssistantWords.has(tokens[0]);
+  });
+}
 const publicThreadPath=/(?:^|\/)(?:forums?\/)?threads\/[a-z0-9][a-z0-9-]*\.\d+\/?$/i;
 const docChatTerm=/^(?:chats?|conversations?|messages?|assistant|threads?)(?:[-_].*)?$/i;
 // Public documentation vocabulary, including topics inside hyphenated article slugs.
@@ -73,14 +124,25 @@ function privateRouteBlocked(segments,docsHost=false){
   }
   return false;
 }
-// Host-specific profile and private-message routes that are not safe public pages.
+// Host-specific profile, activity, and private-message routes that are not safe public pages.
 function profileHostPath(name,path){
   const host=String(name??'').toLowerCase().replace(/^www\./,'');
-  return (host==='linkedin.com'||host.endsWith('.linkedin.com'))&&/^\/(?:in|messaging|feed|pub)(?:\/|$)/i.test(path);
+  if((host==='linkedin.com'||host.endsWith('.linkedin.com'))&&/^\/(?:in|messaging|feed|pub)(?:\/|$)/i.test(path))return true;
+  const on=domain=>host===domain||host.endsWith('.'+domain);
+  if(on('youtube.com')&&/^\/feed\/(?:history|subscriptions|library)(?:\/|$)/i.test(path))return true;
+  if(on('netflix.com')&&/^\/(?:viewingactivity|youraccount)(?:\/|$)/i.test(path))return true;
+  if(on('amazon.com')&&/^\/gp\/history(?:\/|$)/i.test(path))return true;
+  if(on('spotify.com')&&/^\/collection(?:\/|$)/i.test(path))return true;
+  if(on('airbnb.com')&&/^\/(?:trips|wishlists)(?:\/|$)/i.test(path))return true;
+  if(on('booking.com')&&/^\/mybookings(?:\.html?)?(?:\/|$)/i.test(path))return true;
+  if(on('etsy.com')&&/^\/your\/favorites(?:\/|$)/i.test(path))return true;
+  if(on('figma.com')&&/^\/files(?:\/|$)/i.test(path))return true;
+  if(on('canva.com')&&/^\/folder(?:\/|$)/i.test(path))return true;
+  return false;
 }
 export function privateAddressPath(path,docContext=false,docsHost=false){
   if(privateRouteBlocked(path.split('/').filter(Boolean),docsHost))return true;
-  if(!privatePath.test(path))return false;
+  if(!privatePathMatch(path))return false;
   if(credential.test(path))return true;
   const segments=path.split('/').filter(Boolean);
   const article=segments.some(s=>articleSlug(s,grammar.test(s)||segments.some(x=>/^health[-_][a-z]/i.test(x))?3:/[a-z]\d{8,}$/i.test(s)?4:5))&&!segments.some(s=>personal.test(s));
@@ -88,7 +150,7 @@ export function privateAddressPath(path,docContext=false,docsHost=false){
   for(const s of segments){
     if(docSegment.test(s))docsSeen=true;
     if(/^~[A-Za-z0-9._-]+$/.test(s))continue;
-    if(!privatePath.test(s)||articleSlug(s)||(article&&section.test(s)))continue;
+    if(!privatePathMatch(s)||articleSlug(s)||(article&&section.test(s)))continue;
     if(docContext&&docsSeen&&docPublicTerm.test(s.replace(docFileExtension,''))&&!credential.test(s))continue;
     return true;
   }
@@ -162,13 +224,13 @@ export function sanitizeProjectUrl(raw, hosts = []) {
     const u = new URL(raw);
     if (!['https:','http:'].includes(u.protocol) || u.username || u.password || u.port) return null;
     const name = u.hostname, path = decodeURIComponent(u.pathname);
-    if (!name.includes('.') || /\.$|\.(?:local|internal|localhost|localdomain|onion|lan|corp)$/.test(name) || /(?:^|\.)home\.arpa$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
+    if (!name.includes('.') || name.includes('_') || /\.$|\.(?:local|internal|localhost|localdomain|onion|lan|corp)$/.test(name) || /(?:^|\.)home\.arpa$/.test(name) || /^(?:\d+\.){3}\d+$/.test(name)) return null;
     const transactionDoc=/^(www\.)?sqlite\.org$/.test(name)&&path==='/lang_transaction.html';
     const docsHost=isDocsHost(name), docContext=isDocsContext(name,path);
-    if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path)))return null;
+    if(isAiAssistantHost(name)||(!docContext&&!publicThreadPath.test(path)&&isAiAssistantPath(path)))return null;
     // A named reference topic ending in "_settings" is distinct from a settings screen.
     const screened=screenedPath(name,path);
-    if (privateHost.test(name) || privateProvider.test(name) || profileHostPath(name,path) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext,docsHost)) || path.length > 230) return null;
+    if (privateHostMatch(name) || privateProvider.test(name) || profileHostPath(name,path) || excluded(u.href,hosts) || (!transactionDoc&&privateAddressPath(screened,docContext,docsHost)) || path.length > 230) return null;
     // Path slugs can contain personal identifiers or escaping designed to hide them.
     if (/(?:%2f|%5c|%0[0-9a-f]|%1[0-9a-f]|%7f)/i.test(u.pathname)) return null;
     if (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/.test(path)) return null;
@@ -188,7 +250,7 @@ export function sanitizeProjectUrl(raw, hosts = []) {
       return {url,reopenUrl:url+known,exactKind:'Page',title:name.replace(/^www\./,'')};
     }
     const isGoogleRoot=isGoogleSearchHost(name)&&/^\/(?:search|webhp)?$/.test(path);
-    const safeAnchor=!!u.hash&&!u.search&&!isGoogleRoot&&!isDocsHost(name)&&safePublicFragment.test(u.hash)&&!privatePath.test(u.hash)&&!credential.test(u.hash);
+    const safeAnchor=!!u.hash&&!u.search&&!isGoogleRoot&&!isDocsHost(name)&&safePublicFragment.test(u.hash)&&!privatePathMatch(u.hash)&&!credential.test(u.hash);
     if (u.search || (u.hash && !safeAnchor) || isGoogleRoot) {
       return {url:u.origin+(isGoogleRoot?'/search':'/'),reopenUrl:null,
         redactionReason:isGoogleRoot?'Search terms were withheld by your capture settings or the sensitive text filter.':
@@ -210,7 +272,7 @@ export function reviewableAddress(raw,hosts=[]){
   const base=sanitizeProjectUrl(u.origin+u.pathname,hosts);
   if(!base?.reopenUrl)return null;
   const doc=isDocsHost(u.hostname);
-  if(doc && !u.search && /^#[a-z][\w.-]{0,70}$/i.test(u.hash) && !privatePath.test(u.hash))
+  if(doc && !u.search && /^#[a-z][\w.-]{0,70}$/i.test(u.hash) && !privatePathMatch(u.hash))
     return {...base,reopenUrl:raw,title:base.title+' · '+u.hash.slice(1),exactKind:'Section'};
   if(/^\/products\/[\w-]+\/?$/.test(u.pathname) && !u.hash && /^\?variant=\d{1,18}$/.test(u.search))
     return {...base,reopenUrl:raw,title:base.title+' · Variant '+u.search.slice(9),exactKind:'Variant'};
@@ -323,7 +385,7 @@ export function withheldRule(raw,hosts=[]){
     if(privateProvider.test(u.hostname))return 'account';
     if(/(?:^|\.)(?:health|healthcare|mychart|patient|healthgrades|mayoclinic|webmd|plannedparenthood)\./i.test(u.hostname+'.')||
       !transactionDoc&&privateAddressPath(screened,docContext,docsHost)&&/health|medical|patient|prescription/i.test(screened))return 'health';
-    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&aiAssistantPath.test(path))||privateHost.test(u.hostname)||profileHostPath(u.hostname,path)||(!transactionDoc&&privateAddressPath(screened,docContext,docsHost)))return 'account';
+    if(isAiAssistantHost(u.hostname)||(!docContext&&!publicThreadPath.test(path)&&isAiAssistantPath(path))||privateHostMatch(u.hostname)||profileHostPath(u.hostname,path)||(!transactionDoc&&privateAddressPath(screened,docContext,docsHost)))return 'account';
     return 'address';
   }catch{return null;}
 }
