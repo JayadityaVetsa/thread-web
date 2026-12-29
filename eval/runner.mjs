@@ -10,6 +10,10 @@ import {readDay, analyzeDay} from '../packages/core/day.mjs';
 // adversarial test can exercise the same scoring code as the benchmark.
 // `pass` keeps the documented baseline policy. `fragmented`, `groupCountOk`,
 // and `strictPass` expose extra quality signals without changing the baseline.
+export function scenarioEventTime(row, index, clock = 0) {
+  return clock + (row?.timeOffset ?? index * 60000);
+}
+
 const canonicalUrl = value => {
   if (typeof value !== 'string' || !value) return '';
   try {
@@ -185,7 +189,7 @@ async function main() {
   for (const sc of scenarios) {
     const clock = Date.parse('2026-12-19T10:00:00Z');
     const rows = sc.rows.map((r, i) => ({
-      id: 'r' + i, url: r.url, pageTitle: r.title, description: r.description || '', time: clock + (r.timeOffset || i * 60000),
+      id: 'r' + i, url: r.url, pageTitle: r.title, description: r.description || '', time: scenarioEventTime(r, i, clock),
     }));
     let data;
     try { data = readDay(rows); } catch (e) { console.error(sc.name, 'readDay error', e.message); failed++; results.push({name:sc.name,error:e.message}); continue; }

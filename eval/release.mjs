@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset, isPathInside } from '../scripts/checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset, isPathInside, outputPathProblems } from '../scripts/checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -85,6 +85,8 @@ async function collectFiles(dir, base = dir) {
 
 async function checkPackage() {
   const out = join(root, 'dist', `.release-${process.pid}-${Date.now()}`);
+  const unsafeOutput = outputPathProblems(root, out);
+  if (unsafeOutput.length) throw new Error(`Unsafe release output path: ${unsafeOutput[0]}`);
   try {
     const output = execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
       cwd: root, encoding: 'utf8', env: { ...process.env, THREAD_PACKAGE_OUT: relative(root, out) },
@@ -144,7 +146,7 @@ async function checkPackage() {
     }
     return { files: files.length, bytes: (await stat(join(out, 'manifest.json'))).size };
   } finally {
-    await rm(out, { recursive: true, force: true });
+    if (!outputPathProblems(root, out).length) await rm(out, { recursive: true, force: true });
   }
 }
 

@@ -2,12 +2,13 @@
 // Focused regression checks for shared static tooling.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { moduleImports, relativeImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset } from '../scripts/checks-lib.mjs';
+import { moduleImports, relativeImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, outputPathProblems } from '../scripts/checks-lib.mjs';
 import { heldoutEvent } from '../eval/runner-heldout.mjs';
+import { scenarioEventTime } from '../eval/runner.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -173,6 +174,21 @@ assert.deepEqual(
   'parenthesized static URL asset arguments are found without accepting computed ones',
 );
 assert.deepEqual(
+  moduleImports("new URL('./a.png', import.meta?.url); new URL('./b.png', (import.meta).url); new URL('./c.png', import.meta['url']); new URL('./d.png', import.meta[\"url\"]); new URL('./e.png', (import.meta)?.url); new URL('./f.png', (import.meta.url)); new URL('./g.png', ((import.meta)['url']));"),
+  ['./a.png', './b.png', './c.png', './d.png', './e.png', './f.png', './g.png'],
+  'equivalent import.meta.url forms resolve as URL assets',
+);
+assert.deepEqual(
+  moduleImports("new URL('./h.png', import.meta?.['url']); new URL('./i.png', (import.meta)?.['url']); new URL('./j.png', ((import.meta))?.['url']); new URL('./k.png', import.meta.url.href); new URL('./l.png', import.meta?.url?.href); new URL('./m.png', import.meta['url']['href']); new URL('./n.png', import.meta.url?.['href']); new URL('./o.png', import.meta?.['url']?.href);"),
+  ['./h.png', './i.png', './j.png', './k.png', './l.png', './m.png', './n.png', './o.png'],
+  'optional computed import.meta.url forms and href chains resolve as URL assets',
+);
+assert.deepEqual(
+  moduleImports("new URL('./not-asset.png', 'import.meta.url'); new URL('./also-not.png', import.meta.url + ''); const key = 'url'; new URL('./computed.png', import.meta?.[key]); new URL('./computed-href.png', import.meta.url[hrefName]);"),
+  [],
+  'string text, computed optional access, or compound expressions containing import.meta.url are not module URL bases',
+);
+assert.deepEqual(
   moduleImports('function f() {} /import ".\\/evil.mjs"/.test(s); async function g() {} /import ".\\/evil2.mjs"/.test(s); class A {} /import ".\\/evil3.mjs"/.test(s);'),
   [],
   'regex after function or class declarations is not an import',
@@ -238,6 +254,26 @@ assert.deepEqual(
   'HTML comments and script body text do not create assets',
 );
 assert.deepEqual(
+  htmlAssets('<!--><img src="a.png"><!---><img src="b.png"><!-- hide --!><img src="c.png">'),
+  ['a.png', 'b.png', 'c.png'],
+  'abrupt and bang-closed HTML comments do not hide later assets',
+);
+assert.deepEqual(
+  htmlAssets('<object data="https://cdn.example/x"></object><video poster="https://cdn.example/p.jpg"></video><source src="clip.mp4"><embed src="movie.bin">'),
+  ['https://cdn.example/x', 'https://cdn.example/p.jpg', 'clip.mp4', 'movie.bin'],
+  'object data, video poster, source src, and embed src are scanned',
+);
+assert.deepEqual(
+  htmlAssets('<svg><image xlink:href="https://cdn.example/svg.png"></image><use xlink:href="missing-use.svg#icon"></use><use href="#local"></use><a xlink:href="https://example.org/nav"><text>go</text></a></svg>'),
+  ['https://cdn.example/svg.png', 'missing-use.svg'],
+  'SVG image and use references are scanned while fragments and anchor navigation are ignored',
+);
+assert.deepEqual(
+  htmlAssets('<a href="https://example.org/a">a</a><area href="https://example.org/b"><link rel="canonical" href="https://example.org/c"><link rel="alternate" href="feed.xml"><link rel="alternate stylesheet" href="theme.css">'),
+  ['theme.css'],
+  'navigation and metadata links are not loaded assets, while alternate stylesheets still count',
+);
+assert.deepEqual(
   htmlAssets('<a href="https://example.org/page"><img src="./inside.png"></a><img src="./outside.png">'),
   ['./inside.png', './outside.png'],
   'anchor navigation href is ignored while nested loaded assets are kept',
@@ -270,8 +306,20 @@ assert.equal(heldoutEvent({ title: 'Same', url: 'https://example.org/b' }, 1, he
 const urlUsed = new Set();
 assert.equal(heldoutEvent({ title: 'Other', url: 'https://example.org/a' }, 0, heldoutEvents, heldoutClock, urlUsed)?.id, 'v0');
 assert.equal(heldoutEvent({ title: 'Other', url: 'https://example.org/a' }, 1, heldoutEvents, heldoutClock, urlUsed), null, 'duplicate-URL held-out row cannot reuse an event');
+assert.equal(scenarioEventTime({ timeOffset: 0 }, 5, heldoutClock), heldoutClock, 'explicit zero timeOffset is honored at non-first indexes');
+assert.equal(scenarioEventTime({}, 5, heldoutClock), heldoutClock + 5 * 60000, 'missing timeOffset falls back to index spacing');
+assert.equal(scenarioEventTime({ timeOffset: 120000 }, 5, heldoutClock), heldoutClock + 120000, 'explicit nonzero timeOffset is honored');
+const offsetEvents = [
+  { id: 'early', time: heldoutClock, url: 'https://example.org/same', reopenUrl: 'https://example.org/same', pageTitle: 'Same' },
+  { id: 'late', time: heldoutClock + 5 * 60000, url: 'https://example.org/same', reopenUrl: 'https://example.org/same', pageTitle: 'Same' },
+];
+assert.equal(heldoutEvent({ title: 'Same', url: 'https://example.org/same', timeOffset: 0 }, 5, offsetEvents, heldoutClock, new Set())?.id, 'early', 'held-out explicit zero timeOffset picks the clock-base event');
 
 const validManifest = {
+  name: 'Thread — test manifest',
+  version: '2.0.0',
+  minimum_chrome_version: '109',
+  background: { service_worker: 'apps/extension/background.js', type: 'module' },
   permissions: ['storage', 'tabs', 'alarms'],
   optional_permissions: ['history'],
   content_security_policy: {
@@ -317,6 +365,13 @@ for (const [key, value, pattern] of [
 }
 assert.deepEqual(manifestPolicyProblems({ ...validManifest, web_accessible_resources: [], externally_connectable: {} }), []);
 assert.ok(manifestPolicyProblems({ ...validManifest, chrome_url_overrides: {} }).some(problem => /chrome_url_overrides/.test(problem)), 'URL overrides rejected even when empty');
+assert.ok(manifestPolicyProblems({ ...validManifest, name: '' }).some(problem => /name/.test(problem)), 'manifest name is required');
+assert.ok(manifestPolicyProblems({ ...validManifest, version: '' }).some(problem => /version/.test(problem)), 'manifest version is required');
+assert.ok(manifestPolicyProblems({ ...validManifest, background: undefined }).some(problem => /background/.test(problem)), 'manifest background worker is required');
+assert.ok(manifestPolicyProblems({ ...validManifest, background: { type: 'module' } }).some(problem => /background\.service_worker/.test(problem)), 'background.service_worker is required');
+assert.ok(manifestPolicyProblems({ ...validManifest, minimum_chrome_version: undefined }).some(problem => /minimum_chrome_version/.test(problem)), 'minimum_chrome_version is required');
+assert.ok(manifestPolicyProblems({ ...validManifest, minimum_chrome_version: '1' }).some(problem => /109 or newer/.test(problem)), 'minimum_chrome_version enforces the documented Chrome 109 floor');
+assert.ok(manifestPolicyProblems({ ...validManifest, minimum_chrome_version: 'abc' }).some(problem => /numeric version/.test(problem)), 'minimum_chrome_version must be numeric');
 
 // Symlinks in runtime folders must fail both check and package validation.
 const fixture = await mkdtemp(join(tmpdir(), 'thread-tooling-'));
@@ -374,6 +429,27 @@ try {
   await writeFile(join(gateFixture, 'apps', 'r7-unquoted.html'), '<!doctype html><img src=./day/day.css><!-- <img src="commented-missing.png"> --><script>const x = \'<img src="script-missing.png">\';</script>\n');
   assert.match(checkGate(), /check passed:/, 'comments and script text do not trigger asset failures');
   await unlink(join(gateFixture, 'apps', 'r7-unquoted.html'));
+  await writeFile(join(gateFixture, 'apps', 'r8-assets.html'), '<!doctype html><!--><object data="missing-object.png"></object><video poster="https://cdn.example/poster.jpg"></video><link rel="canonical" href="https://example.org/page"><area href="https://example.org/area"><svg><image xlink:href="https://cdn.example/svg.png"></image><use xlink:href="missing-use.svg#icon"></use></svg>\n');
+  assert.throws(checkGate, error => {
+    const output = outputOf(error);
+    return error.status !== 0 && /missing local asset missing-object\.png/.test(output) && /remote asset is not allowed: https:\/\/cdn\.example\/poster\.jpg/.test(output) && /remote asset is not allowed: https:\/\/cdn\.example\/svg\.png/.test(output) && /missing local asset missing-use\.svg/.test(output) && !/example\.org/.test(output);
+  }, 'check scans abrupt-comment assets, object data, video poster, and SVG xlink references while ignoring canonical and area links');
+  await unlink(join(gateFixture, 'apps', 'r8-assets.html'));
+  await writeFile(join(gateFixture, 'apps', 'r8-url.mjs'), "export const asset = new URL('./missing-meta.png', (import.meta)['url']);\n");
+  assert.throws(checkGate, error => error.status !== 0 && /cannot resolve \.\/missing-meta\.png/.test(outputOf(error)), 'check resolves bracket-form import.meta URL assets');
+  assert.throws(packageGate, error => error.status !== 0 && /Unresolved relative import in package: apps\/r8-url\.mjs -> \.\/missing-meta\.png/.test(outputOf(error)), 'package resolves bracket-form import.meta URL assets');
+  await unlink(join(gateFixture, 'apps', 'r8-url.mjs'));
+  await writeFile(join(gateFixture, 'apps', 'r8-optional-url.mjs'), "export const asset = new URL('./missing-optional.png', (import.meta)?.['url']);\n");
+  assert.throws(checkGate, error => error.status !== 0 && /cannot resolve \.\/missing-optional\.png/.test(outputOf(error)), 'check resolves optional computed import.meta URL assets');
+  assert.throws(packageGate, error => error.status !== 0 && /Unresolved relative import in package: apps\/r8-optional-url\.mjs -> \.\/missing-optional\.png/.test(outputOf(error)), 'package resolves optional computed import.meta URL assets');
+  await unlink(join(gateFixture, 'apps', 'r8-optional-url.mjs'));
+  await writeFile(join(gateFixture, 'apps', 'r8-href-url.mjs'), "export const asset = new URL('./missing-href.png', import.meta.url.href);\n");
+  assert.throws(checkGate, error => error.status !== 0 && /cannot resolve \.\/missing-href\.png/.test(outputOf(error)), 'check resolves href-chain import.meta URL assets');
+  assert.throws(packageGate, error => error.status !== 0 && /Unresolved relative import in package: apps\/r8-href-url\.mjs -> \.\/missing-href\.png/.test(outputOf(error)), 'package resolves href-chain import.meta URL assets');
+  await unlink(join(gateFixture, 'apps', 'r8-href-url.mjs'));
+  await writeFile(join(gateFixture, 'apps', 'r8-string-url.mjs'), "export const note = new URL('https://example.org/page', 'import.meta.url');\n");
+  assert.match(checkGate(), /check passed:/, 'a string containing import.meta.url is not treated as a module asset base');
+  await unlink(join(gateFixture, 'apps', 'r8-string-url.mjs'));
   const outside = await mkdtemp(join(tmpdir(), 'thread-outside-'));
   try {
     await writeFile(join(outside, 'target.mjs'), 'export const value = 1;\n');
@@ -428,6 +504,45 @@ try {
   }, 'package must reject a symlinked models parent');
 } finally {
   await rm(gateFixture, { recursive: true, force: true });
+}
+
+// Packaging and release must never delete or write through symlinked output
+// ancestors, including dist and a nested THREAD_PACKAGE_OUT path.
+const outputFixture = await mkdtemp(join(tmpdir(), 'thread-output-'));
+const outsideOutput = await mkdtemp(join(tmpdir(), 'thread-output-outside-'));
+try {
+  for (const name of ['apps', 'packages', 'models', 'scripts']) {
+    await cp(join(root, name), join(outputFixture, name), { recursive: true });
+  }
+  for (const name of ['index.html', 'manifest.json', 'LICENSE', 'package.json', 'README.md']) {
+    await cp(join(root, name), join(outputFixture, name));
+  }
+  await mkdir(join(outsideOutput, 'thread-extension'));
+  await writeFile(join(outsideOutput, 'thread-extension', 'keep.txt'), 'outside sentinel');
+  await symlink(outsideOutput, join(outputFixture, 'dist'));
+  assert.ok(outputPathProblems(outputFixture, join(outputFixture, 'dist', 'thread-extension')).some(problem => /symbolic links/.test(problem)), 'output path helper detects a symlinked dist ancestor');
+  assert.throws(() => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
+    cwd: outputFixture, stdio: 'pipe', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/thread-extension' },
+  }), error => error.status !== 0 && /Unsafe output path: output path must not contain symbolic links: dist/.test(String(error.stderr || '') + String(error.stdout || '')),
+  'package must reject a symlinked dist ancestor');
+  assert.equal(await readFile(join(outsideOutput, 'thread-extension', 'keep.txt'), 'utf8'), 'outside sentinel', 'outside sentinel survives rejected packaging');
+  await assert.rejects(readFile(join(outsideOutput, 'thread-extension', 'manifest.json')), /ENOENT/, 'package did not write into the symlinked output');
+
+  await unlink(join(outputFixture, 'dist'));
+  await mkdir(join(outputFixture, 'dist'));
+  await mkdir(join(outsideOutput, 'nested-target'));
+  await writeFile(join(outsideOutput, 'nested-target', 'keep.txt'), 'nested sentinel');
+  await symlink(join(outsideOutput, 'nested-target'), join(outputFixture, 'dist', 'nested'));
+  assert.ok(outputPathProblems(outputFixture, join(outputFixture, 'dist', 'nested', 'out')).some(problem => /symbolic links: dist\/nested|symbolic links: dist\\nested/.test(problem)), 'output path helper detects a nested symlinked output ancestor');
+  assert.throws(() => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
+    cwd: outputFixture, stdio: 'pipe', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/nested/out' },
+  }), error => error.status !== 0 && /Unsafe output path/.test(String(error.stderr || '') + String(error.stdout || '')),
+  'package must reject a nested symlinked output ancestor');
+  assert.equal(await readFile(join(outsideOutput, 'nested-target', 'keep.txt'), 'utf8'), 'nested sentinel', 'nested outside sentinel survives rejected packaging');
+  await assert.rejects(readFile(join(outsideOutput, 'nested-target', 'out', 'manifest.json')), /ENOENT/, 'nested package output was not written outside the repository');
+} finally {
+  await rm(outputFixture, { recursive: true, force: true });
+  await rm(outsideOutput, { recursive: true, force: true });
 }
 
 console.log('tooling regressions passed');

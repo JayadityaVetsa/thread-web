@@ -1,6 +1,6 @@
 // Shared static checks for runtime modules and HTML assets.
 // Kept dependency-free so check, package, and release scripts can reuse it.
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const REGEX_PREFIX_KEYWORDS = new Set([
@@ -226,6 +226,64 @@ function tokenize(source) {
   return tokens;
 }
 
+// Recognize token shapes equivalent to import.meta.url, including optional
+// chaining, bracket lookup, and parentheses around import.meta or the whole
+// expression.
+function importMetaUrlEnd(tokens, start) {
+  let index = start;
+  let opens = 0;
+  while (tokens[index]?.type === 'punct' && tokens[index].value === '(') { opens++; index++; }
+  if (!(tokens[index]?.type === 'id' && tokens[index].value === 'import')) return null;
+  index++;
+  if (!(tokens[index]?.type === 'punct' && (tokens[index].value === '.' || tokens[index].value === '?.'))) return null;
+  index++;
+  if (!(tokens[index]?.type === 'id' && tokens[index].value === 'meta')) return null;
+  index++;
+  const parseBracket = (at, name) => {
+    if (!(tokens[at]?.type === 'punct' && tokens[at].value === '[')) return null;
+    const key = tokens[at + 1];
+    if ((key?.type === 'string' || key?.type === 'template') && key.value === name &&
+        tokens[at + 2]?.type === 'punct' && tokens[at + 2].value === ']') return at + 3;
+    return null;
+  };
+  const parseMember = (at, name) => {
+    const token = tokens[at];
+    if (token?.type === 'punct' && token.value === '[') return parseBracket(at, name);
+    if (token?.type === 'punct' && (token.value === '.' || token.value === '?.')) {
+      const next = tokens[at + 1];
+      if (next?.type === 'id' && next.value === name) return at + 2;
+      // Optional computed access (import.meta?.['url']) tokenizes ?. and [
+      // separately, so accept the bracket after the optional-chain token.
+      if (token.value === '?.' && next?.type === 'punct' && next.value === '[') return parseBracket(at + 1, name);
+    }
+    return null;
+  };
+  const parseAccessor = at => {
+    let end = parseMember(at, 'url');
+    if (end === null) return null;
+    // import.meta.url.href and import.meta.url['href'] are also valid URL
+    // string bases for new URL().
+    const hrefEnd = parseMember(end, 'href');
+    return hrefEnd === null ? end : hrefEnd;
+  };
+  for (let before = opens; before >= 0; before--) {
+    let at = index;
+    let isClosing = true;
+    for (let count = 0; count < before; count++, at++) {
+      if (!(tokens[at]?.type === 'punct' && tokens[at].value === ')')) { isClosing = false; break; }
+    }
+    if (!isClosing) continue;
+    let end = parseAccessor(at);
+    if (end === null) continue;
+    let trailingOk = true;
+    for (let count = 0; count < opens - before; count++, end++) {
+      if (!(tokens[end]?.type === 'punct' && tokens[end].value === ')')) { trailingOk = false; break; }
+    }
+    if (trailingOk) return end;
+  }
+  return null;
+}
+
 // Return static specifiers plus a count of computed dynamic imports. Runtime
 // policy uses the count to fail closed when a specifier is not literal.
 function scanModuleImports(source) {
@@ -309,8 +367,9 @@ function scanModuleImports(source) {
     if (token.value === 'URL' && tokens[i - 1]?.value === 'new' && tokens[i + 1]?.value === '(') {
       const argument = parenthesizedSpecifier(i + 2);
       if (!argument || tokens[argument.next]?.value !== ',') continue;
-      const tail = tokens.slice(argument.next + 1, argument.next + 7).map(part => part.value).join('');
-      if (tail.includes('import.meta.url')) add(argument.value, true);
+      const baseEnd = importMetaUrlEnd(tokens, argument.next + 1);
+      const after = baseEnd === null ? null : tokens[baseEnd];
+      if (after?.type === 'punct' && (after.value === ')' || after.value === ',')) add(argument.value, true);
     }
   }
   return { found: [...new Set(entries.map(entry => entry.value))], entries, computed };
@@ -428,6 +487,15 @@ function cspProblems(csp) {
 export function manifestPolicyProblems(manifest) {
   const problems = [];
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return ['manifest must be an object'];
+  if (typeof manifest.name !== 'string' || !manifest.name.trim()) problems.push('name must be a non-empty string');
+  if (typeof manifest.version !== 'string' || !manifest.version.trim()) problems.push('version must be a non-empty string');
+  if (manifest.minimum_chrome_version === undefined) {
+    problems.push('minimum_chrome_version is required');
+  } else if (typeof manifest.minimum_chrome_version !== 'string' || !/^\d+(?:\.\d+){0,3}$/.test(manifest.minimum_chrome_version)) {
+    problems.push('minimum_chrome_version must be a numeric version string');
+  } else if (Number(manifest.minimum_chrome_version.split('.')[0]) < 109) {
+    problems.push('minimum_chrome_version must be 109 or newer');
+  }
   const allowedManifestKeys = new Set([
     'manifest_version', 'name', 'short_name', 'description', 'version', 'minimum_chrome_version',
     'permissions', 'optional_permissions', 'host_permissions', 'optional_host_permissions',
@@ -499,8 +567,12 @@ export function manifestPolicyProblems(manifest) {
     if (value !== undefined && (typeof value !== 'string' || !value.trim())) problems.push(`${label} must be a non-empty string`);
   };
   rejectExtraKeys(manifest.background, new Set(['service_worker', 'type']), 'background');
-  if (manifest.background && typeof manifest.background === 'object' && !Array.isArray(manifest.background)) {
-    checkString(manifest.background.service_worker, 'background.service_worker');
+  if (!manifest.background || typeof manifest.background !== 'object' || Array.isArray(manifest.background)) {
+    problems.push('background must be an object');
+  } else {
+    if (typeof manifest.background.service_worker !== 'string' || !manifest.background.service_worker.trim()) {
+      problems.push('background.service_worker must be a non-empty string');
+    }
     if (manifest.background.type !== undefined && manifest.background.type !== 'module') {
       problems.push('background.type must be module');
     }
@@ -605,8 +677,14 @@ export function htmlAssets(source) {
     const lt = html.indexOf('<', i);
     if (lt < 0) break;
     if (html.startsWith('<!--', lt)) {
-      const end = html.indexOf('-->', lt + 4);
-      i = end < 0 ? html.length : end + 3;
+      // HTML comments also end abruptly at <!--> or <!---> and at --!>.
+      if (html.startsWith('<!-->', lt)) { i = lt + 5; continue; }
+      if (html.startsWith('<!--->', lt)) { i = lt + 6; continue; }
+      const normal = html.indexOf('-->', lt + 4);
+      const bang = html.indexOf('--!>', lt + 4);
+      if (normal >= 0 && (bang < 0 || normal <= bang)) i = normal + 3;
+      else if (bang >= 0) i = bang + 4;
+      else i = html.length;
       continue;
     }
     if (lower.startsWith('<![cdata[', lt)) {
@@ -662,9 +740,22 @@ export function htmlAssets(source) {
       }
       if (value !== null) attributes.push([attr, value]);
     }
+    const linkRel = tag === 'link'
+      ? String(attributes.find(([attr]) => attr === 'rel')?.[1] ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+      : [];
+    const loadedLink = linkRel.some(token => ['stylesheet', 'icon', 'shortcut', 'preload', 'modulepreload', 'manifest', 'apple-touch-icon'].includes(token));
+    const metadataLink = tag === 'link' && !loadedLink && linkRel.some(token => token === 'canonical' || token === 'alternate');
     for (const [attr, value] of attributes) {
       if (attr === 'src') add(value);
-      else if (attr === 'href' && tag !== 'a') add(value);
+      else if (attr === 'href') {
+        if (tag === 'a' || tag === 'area' || metadataLink) continue;
+        add(value);
+      } else if (attr === 'xlink:href' && tag !== 'a' && tag !== 'area') {
+        // Inline SVG references load external files; fragment-only values are
+        // ignored by cleanAsset, and SVG anchors stay navigation links.
+        add(value);
+      } else if (tag === 'object' && attr === 'data') add(value);
+      else if (tag === 'video' && attr === 'poster') add(value);
       else if (attr === 'srcset') for (const url of srcsetAssets(value)) add(url);
       else if (attr === 'style') for (const asset of cssAssets(value)) add(asset);
     }
@@ -690,6 +781,45 @@ export function isFile(path) {
 export function isPathInside(parent, target) {
   const rel = relative(resolve(parent), resolve(target));
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel) && !rel.startsWith(sep));
+}
+
+// Report unsafe output paths before packaging or release deletes or writes
+// files. Every existing ancestor from the repository root to the target must
+// be a real directory (not a symlink), and the deepest existing ancestor must
+// resolve inside the real repository root.
+export function outputPathProblems(root, out) {
+  const problems = [];
+  const base = resolve(root);
+  const target = resolve(out);
+  if (target === base || !isPathInside(base, target)) return ['output path must stay inside the repository'];
+  let realBase;
+  try { realBase = realpathSync(base); } catch { return ['repository root cannot be resolved']; }
+  const rel = relative(base, target);
+  let current = base;
+  let deepestExisting = base;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    let info;
+    try { info = lstatSync(current); }
+    catch (error) {
+      if (error?.code === 'ENOENT') break;
+      problems.push(`output path cannot be inspected: ${relative(base, current)}`);
+      return problems;
+    }
+    if (info.isSymbolicLink()) {
+      problems.push(`output path must not contain symbolic links: ${relative(base, current)}`);
+      return problems;
+    }
+    if (!info.isDirectory()) {
+      problems.push(`output path component is not a directory: ${relative(base, current)}`);
+      return problems;
+    }
+    deepestExisting = current;
+  }
+  try {
+    if (!isPathInside(realBase, realpathSync(deepestExisting))) problems.push('output path resolves outside the repository');
+  } catch { problems.push('output path cannot be resolved'); }
+  return problems;
 }
 
 // True when an existing target and parent stay inside each other after realpath

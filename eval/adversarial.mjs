@@ -93,6 +93,16 @@ assert.equal(split.fragmented, 1);
 assert.equal(split.pass, true, 'legacy baseline pass rule is unchanged');
 assert.equal(split.strictPass, false, 'strict signal rejects split themes');
 
+// A wrong expected group count alone keeps the legacy pass rule but fails strict.
+const wrongCount = scoreScenario({ ...healthy, name: 'wrong-count', expectedGroupCount: 3 }, eventsFor(healthy), groupsFor(
+  { id: 'g0', ids: ['v0'] }, { id: 'g1', ids: ['v1'] },
+));
+assert.equal(wrongCount.invariantOk, true);
+assert.equal(wrongCount.pass, true, 'legacy pass rule ignores group-count drift');
+assert.equal(wrongCount.groupCount, 2);
+assert.equal(wrongCount.groupCountOk, false);
+assert.equal(wrongCount.strictPass, false, 'strict signal rejects a wrong expected group count alone');
+
 // Two expected themes merged into one group.
 const merged = scoreScenario(healthy, eventsFor(healthy), groupsFor(
   { id: 'g0', ids: ['v0', 'v1'] },

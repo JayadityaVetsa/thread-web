@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEncoder } from '../packages/core/embeddings.mjs';
 import { readDay, analyzeDay } from '../packages/core/day.mjs';
+import { scenarioEventTime } from './runner.mjs';
 
 // Match by URL/time first so rewritten Google search titles still map to their
 // event. Title matching remains a fallback for older rows without a URL shape.
@@ -19,7 +20,7 @@ const canonicalUrl = value => {
 // row. Callers pass one used Set per scenario. `used` is optional for a single
 // direct lookup.
 export function heldoutEvent(row, index, events, clock, used) {
-  const time = clock + (row.timeOffset || index * 60000);
+  const time = scenarioEventTime(row, index, clock);
   const available = used ? events.filter(event => !used.has(event)) : events;
   const target = canonicalUrl(row.url);
   const byUrl = target ? available.filter(event => canonicalUrl(event.url) === target || canonicalUrl(event.reopenUrl) === target) : [];
@@ -43,7 +44,7 @@ async function main() {
   let failed = 0, strictFailed = 0, totalMissing = 0;
   for (const sc of scenarios) {
     const clock = Date.parse('2026-12-19T10:00:00Z');
-    const rows = sc.rows.map((r, i) => ({ id: 'r' + i, url: r.url, pageTitle: r.title, description: r.description || '', time: clock + (r.timeOffset || i * 60000) }));
+    const rows = sc.rows.map((r, i) => ({ id: 'r' + i, url: r.url, pageTitle: r.title, description: r.description || '', time: scenarioEventTime(r, i, clock) }));
     const data = readDay(rows);
     const out = analyzeDay(data.events, encode, false);
     const loose = new Set((out.groups.find(g => g.id === 'loose') || { ids: [] }).ids);

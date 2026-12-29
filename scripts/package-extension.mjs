@@ -6,7 +6,7 @@ import { cp, lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, resolveImport, resolveHtmlAsset, isPathInside } from './checks-lib.mjs';
+import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, resolveImport, resolveHtmlAsset, isPathInside, outputPathProblems } from './checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(root, 'dist');
@@ -75,9 +75,13 @@ function readPngSize(buffer) {
 
 async function main() {
   if (!inside(root, distRoot) || !inside(distRoot, out)) fail('Unsafe output path.');
+  const unsafeOutput = outputPathProblems(root, out);
+  if (unsafeOutput.length) fail(`Unsafe output path: ${unsafeOutput[0]}`);
   await mkdir(distRoot, { recursive: true });
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
+  const createdProblems = outputPathProblems(root, out);
+  if (createdProblems.length) fail(`Unsafe output path: ${createdProblems[0]}`);
 
   for (const file of ['manifest.json', 'index.html', 'LICENSE']) {
     const source = join(root, file);
@@ -168,7 +172,10 @@ async function main() {
     const ext = extname(file).toLowerCase();
     if (ext !== '.js' && ext !== '.mjs') continue;
     try {
-      execFileSync(process.execPath, ['--check', join(out, file)], { stdio: 'pipe' });
+      // The package has no package.json, so check .js files explicitly as ES
+      // modules instead of relying on Node's ambiguous-syntax detection.
+      const source = await readFile(join(out, file), 'utf8');
+      execFileSync(process.execPath, ['--input-type=module', '--check'], { input: source, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
       const detail = String(error.stderr || error).trim().split('\n').slice(0, 3).join(' ');
       fail(`Syntax error in runtime module: ${file}${detail ? ' (' + detail + ')' : ''}`);
