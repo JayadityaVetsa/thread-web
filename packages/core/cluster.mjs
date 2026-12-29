@@ -486,5 +486,18 @@ export function mergeFragmentProjects(projects, known, encode) {
     cache.delete(a); cache.delete(b);
     changed = true;
   }
+  // Connection targets are project IDs at this stage. Drop targets that no
+  // longer exist and self-targets so later remapping only sees valid groups.
+  const projectIds = new Set(projects.map(p => p.id));
+  for (const p of projects) {
+    if (!Array.isArray(p.recap?.connections)) continue;
+    p.recap.connections = p.recap.connections.map(c => {
+      if (!c || typeof c !== 'object' || c.other === undefined) return c;
+      if (typeof c.other === 'string' && c.other !== p.id && projectIds.has(c.other)) return c;
+      const copy = { ...c };
+      delete copy.other;
+      return copy;
+    });
+  }
   return projects;
 }

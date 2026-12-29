@@ -13,21 +13,21 @@ export function readDay(data,hosts=[],native=false,rich=true){
  const raw=Array.isArray(data)?data:data?.['Browser History']??data?.events;
  if(!Array.isArray(raw))throw Error('Choose a Thread JSON file or Chrome Browser History.json.');
  if(raw.length>150000)throw Error('Choose a smaller export with fewer than 150,000 visits.');
+ const roundedTime=(value,divisor=1)=>{
+   const n=typeof value==='number'&&Number.isFinite(value)?Math.round(value/divisor):NaN;
+   return n>0&&n<8640000000000000?n:NaN;
+ };
  const events=[],ids=new Map();
  for(const row of raw){
    if(!row||typeof row!=='object')continue;
    const url=row.reopenUrl||row.url;
-   let time=NaN;
-   if(row.time_usec!=null){
-     if(typeof row.time_usec==='number'&&Number.isFinite(row.time_usec))time=row.time_usec/1000;
-   }else{
-     const raw=row.visitTime??row.time;
-     if(typeof raw==='number'&&Number.isFinite(raw))time=raw;
-   }
-   if(typeof url!=='string'||url.length>4000||!/^https:\/\//i.test(url)||!Number.isFinite(time)||time<=0||time>=8640000000000000)continue;
+   let time=roundedTime(row.time_usec,1000);
+   if(!Number.isFinite(time))time=roundedTime(row.visitTime);
+   if(!Number.isFinite(time))time=roundedTime(row.time);
+   if(typeof url!=='string'||url.length>4000||!/^https:\/\//i.test(url)||!Number.isFinite(time))continue;
    const sourceTitle=typeof row.pageTitle==='string'&&row.pageTitle?row.pageTitle:
      typeof row.title==='string'?row.title:'';
-   const challenge=row.failed===true||isInterstitial(sourceTitle);
+   const challenge=row.failed===true||(row.failed!==false&&isInterstitial(sourceTitle));
    let info;
    try{info=rich?researchAddress(url,hosts):sanitizeProjectUrl(url,hosts)}catch{continue}
    // Rich off imports follow basic capture: rows that need a query or fragment
@@ -44,7 +44,7 @@ export function readDay(data,hosts=[],native=false,rich=true){
    const captureId=native?row.id:row.captureId;
    const hasCaptureId=(typeof captureId==='string'&&captureId.length>0&&captureId.length<=100)||
      (typeof captureId==='number'&&Number.isFinite(captureId));
-   const common={id,...(hasCaptureId?{captureId}:{}),time:Math.round(time),linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId};
+   const common={id,...(hasCaptureId?{captureId}:{}),time,linkParentId:row.linkParentId,sameTabParentId:row.sameTabParentId};
    let event;
    if(challenge){
      event={...common,url:base.url,reopenUrl:null,failed:true,pageTitle:base.title};
@@ -238,21 +238,41 @@ function normalizeAnalyzeEvents(events){
    if(e.failed!==undefined&&typeof e.failed!=='boolean')throw Error('Each visit needs a valid failed flag.');
    for(const key of ['pageTitle','title','description','query'])if(e[key]!=null&&typeof e[key]!=='string')throw Error('Each visit needs valid text fields.');
    if(e.headings!==undefined&&(!Array.isArray(e.headings)||!e.headings.every(h=>typeof h==='string')))throw Error('Each visit needs valid text fields.');
-   if(e.failed===true){
-     if(!canonicalPageAddress(e.url,{failed:true})||(e.reopenUrl!==undefined&&e.reopenUrl!==null)){
+   // Direct callers can pass metadata that readDay would have trimmed. Keep
+   // the heuristics on the same bounded, typed event contract as saved maps.
+   const clean={...e};
+   for(const [key,limit] of [['pageTitle',MAP_LIMITS.eventTitle],['title',MAP_LIMITS.eventTitle],['description',MAP_LIMITS.eventDescription],['query',MAP_LIMITS.eventQuery]]){
+     if(typeof clean[key]==='string')clean[key]=clean[key].slice(0,limit);
+   }
+   if(clean.headings!==undefined)clean.headings=clean.headings.slice(0,MAP_LIMITS.eventHeadings).map(h=>h.slice(0,MAP_LIMITS.eventHeading)).filter(h=>h.trim());
+   if(typeof clean.activeMs==='number'&&Number.isFinite(clean.activeMs)&&clean.activeMs>=0)clean.activeMs=Math.min(Math.round(clean.activeMs),MAP_LIMITS.eventActiveMs);
+   else delete clean.activeMs;
+   if(typeof clean.switches==='number'&&Number.isFinite(clean.switches)&&clean.switches>=0)clean.switches=Math.min(Math.round(clean.switches),MAP_LIMITS.eventSwitches);
+   else delete clean.switches;
+   if(typeof clean.titleOverride==='string'){
+     const override=cleanText(clean.titleOverride,MAP_LIMITS.eventTitle);
+     if(override)clean.titleOverride=override;else delete clean.titleOverride;
+   }else delete clean.titleOverride;
+   if(typeof clean.exactKind!=='string'||!['Page','Section','Variant','Clean link'].includes(clean.exactKind))delete clean.exactKind;
+   const captureOk=(typeof clean.captureId==='string'&&clean.captureId.length>0&&clean.captureId.length<=100)||
+     (typeof clean.captureId==='number'&&Number.isFinite(clean.captureId));
+   if(!captureOk)delete clean.captureId;
+   if(typeof clean.rich!=='boolean')delete clean.rich;
+   if(clean.failed===true){
+     if(!canonicalPageAddress(clean.url,{failed:true})||(clean.reopenUrl!==undefined&&clean.reopenUrl!==null)){
        throw Error('Each visit needs a valid HTTPS page address.');
      }
-     normalized.push({...e,reopenUrl:null});
+     normalized.push({...clean,reopenUrl:null});
      continue;
    }
-   const url=e.url===undefined?null:canonicalPageAddress(e.url)?e.url:null;
-   const reopen=e.reopenUrl===undefined?null:canonicalPageAddress(e.reopenUrl)?e.reopenUrl:null;
-   if((e.url!==undefined&&!url)||(e.reopenUrl!==undefined&&!reopen)||(!url&&!reopen)){
+   const url=clean.url===undefined?null:canonicalPageAddress(clean.url)?clean.url:null;
+   const reopen=clean.reopenUrl===undefined?null:canonicalPageAddress(clean.reopenUrl)?clean.reopenUrl:null;
+   if((clean.url!==undefined&&!url)||(clean.reopenUrl!==undefined&&!reopen)||(!url&&!reopen)){
      throw Error('Each visit needs a valid HTTPS page address.');
    }
    // Direct callers may pass a rich event with only reopenUrl. Build a safe
    // copy for research helpers that expect parsed url and reopenUrl fields.
-   normalized.push({...e,url:url||reopen,reopenUrl:reopen||url});
+   normalized.push({...clean,url:url||reopen,reopenUrl:reopen||url});
  }
  return normalized;
 }
@@ -432,6 +452,10 @@ export function analyzeDay(events,encode,pasted=false,corrections={}){
          if(Array.isArray(c.sourceIds))out._sourceIds=c.sourceIds.filter(id=>typeof id==='string');
          return out;
        }).filter(Boolean).slice(0,3)};
+     if(Array.isArray(r.options)){
+       const options=[...new Set(r.options.filter(o=>typeof o==='string'&&o).map(o=>o.slice(0,MAP_LIMITS.optionTitle)))].slice(0,MAP_LIMITS.options);
+       if(options.length)group.recap.options=options;
+     }
      if(r.question&&!group.nextQuestion)group.nextQuestion={text:r.question,ids:[p.questionSource].filter(id=>idSet.has(id))};
    }
    ids.forEach(id=>claimed.add(id));

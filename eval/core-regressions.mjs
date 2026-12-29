@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createEncoder} from '../packages/core/embeddings.mjs';
 import {readDay, analyzeDay, remapConnections, insights, relatedPages} from '../packages/core/day.mjs';
+import {sanitizeProjectUrl, researchAddress, normalizeHost, isGoogleSearchHost, withheldRule} from '../packages/core/capture.mjs';
 import {mapFile, restoreMap, linksFromText} from '../packages/core/map-file.mjs';
 import {MAP_LIMITS} from '../packages/core/limits.mjs';
 import {clusterTopics, mergeFragmentProjects, _internals} from '../packages/core/cluster.mjs';
@@ -794,7 +795,7 @@ check('restoreMap keeps legacy recap.options with shared limits', () => {
     events: data.events,
     groups: [{ id: 'g0', title: 'Legacy', ids: [event.id], recap: {
       options: ['A'.repeat(MAP_LIMITS.optionTitle), 'Option B'],
-      connections: [{ text: 'Other', other: 'g0' }],
+      connections: [{ text: 'Other' }],
     } }],
     notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Legacy', pasted: false,
   };
@@ -1176,7 +1177,7 @@ check('readDay drops malformed descriptions and heading entries', () => {
 
 const scenarioEvents = name => {
   const scenario = scenarios.find(item => item.name === name);
-  const rows = scenario.rows.map((row, i) => ({ id: 'r' + i, url: row.url, pageTitle: row.title, description: row.description || '', time: clock + (row.timeOffset || i * M) }));
+  const rows = scenario.rows.map((row, i) => ({ id: 'r' + i, url: row.url, pageTitle: row.title, description: row.description || '', time: clock + (row.timeOffset ?? i * M) }));
   return readDay(rows).events;
 };
 
@@ -1315,6 +1316,152 @@ check('readDay rejects boolean, string, array, and object visit times', () => {
   assert.equal(data.events.length, 2);
   assert.equal(data.skipped, 6);
   assert.deepEqual(data.events.map(event => event.time), [clock, clock + M]);
+});
+
+check('round 8 capture policy blocks hidden private routes without overblocking public domains', () => {
+  const blockedPaths = [
+    'https://example.com/login2', 'https://example.com/signin2', 'https://example.com/account2',
+    'https://example.com/accountSettings', 'https://example.com/myAccount', 'https://example.com/userProfile',
+    'https://example.com/billingDetails', 'https://example.com/paymentMethods', 'https://example.com/orderHistory',
+    'https://example.com/chat123', 'https://example.com/conversation2', 'https://example.com/messages2',
+    'https://example.com/ACCOUNTLOGIN', 'https://example.com/USERLOGIN', 'https://example.com/CUSTOMERPORTAL',
+    'https://example.com/AccountLogin', 'https://example.com/BillingPortal', 'https://example.com/HRPortal',
+  ];
+  const blockedHosts = [
+    'https://my-account.example.com/', 'https://my-profile.example.com/', 'https://account-login.example.com/',
+    'https://user-login.example.com/', 'https://customer-portal.example.com/', 'https://employee-portal.example.com/',
+    'https://billing-portal.example.com/', 'https://hr-portal.example.com/', 'https://payroll-portal.example.com/',
+    'https://orders-portal.example.com/', 'https://account2.example.com/', 'https://portal2.example.com/',
+    'https://dashboard.example.com/', 'https://dash.example.com/', 'https://console.example.com/',
+    'https://my.aetna.com/', 'https://my.anthem.com/', 'https://my.kaiserpermanente.org/', 'https://my.humana.com/',
+  ];
+  const blockedActivity = [
+    'https://www.youtube.com/feed/history', 'https://www.youtube.com/feed/subscriptions', 'https://www.youtube.com/feed/library',
+    'https://www.netflix.com/viewingactivity', 'https://www.netflix.com/YourAccount', 'https://www.amazon.com/gp/history',
+    'https://open.spotify.com/collection/tracks', 'https://www.airbnb.com/trips', 'https://www.airbnb.com/wishlists',
+    'https://www.booking.com/mybookings.html', 'https://www.etsy.com/your/favorites', 'https://www.figma.com/files',
+    'https://www.canva.com/folder/abc', 'https://dashboard.stripe.com/', 'https://dash.cloudflare.com/',
+    'https://dashboard.render.com/', 'https://console.cloudflare.com/', 'https://app.supabase.com/',
+    'https://my.cigna.com/', 'https://my.uhc.com/', 'https://ACCOUNTLOGIN.example.com/',
+  ];
+  for (const url of [...blockedPaths, ...blockedHosts, ...blockedActivity]) {
+    assert.equal(sanitizeProjectUrl(url), null, url + ' basic');
+    assert.equal(researchAddress(url), null, url + ' rich');
+  }
+  // Public country and language domains are not private host labels.
+  for (const url of ['https://www.example.hr/', 'https://vlada.gov.hr/', 'https://example.hr/blog/guide',
+    'https://hr.wikipedia.org/wiki/Hrvatska', 'https://example.chat/guide', 'https://example.health/guide']) {
+    assert.equal(sanitizeProjectUrl(url)?.reopenUrl, url, url);
+    assert.equal(researchAddress(url)?.reopenUrl, url, url);
+  }
+  assert.equal(sanitizeProjectUrl('https://hr.example.com/'), null, 'internal hr label stays blocked');
+  assert.equal(sanitizeProjectUrl('https://chat.example.com/'), null, 'internal chat label stays blocked');
+  assert.equal(sanitizeProjectUrl('https://example.bank/'), null, 'restricted bank TLD stays blocked');
+  assert.equal(sanitizeProjectUrl('https://example.insurance/'), null, 'restricted insurance TLD stays blocked');
+  assert.equal(isGoogleSearchHost('google.hr'), true);
+  assert.equal(researchAddress('https://www.google.hr/search?q=test')?.query, 'test');
+  // Public articles, docs, and booking pages keep working.
+  for (const url of ['https://www.youtube.com/@veritasium', 'https://booking.com/tokyo',
+    'https://www.ancestry.com/search/collections/1880usfedcen/', 'https://www.loc.gov/collections/chronicling-america/',
+    'https://aws.amazon.com/ec2/pricing/', 'https://example.org/blog/console', 'https://en.wikipedia.org/wiki/Bank',
+    'https://docs.example.org/payments/guide', 'https://example.org/articles/how-to-manage-accounts',
+    'https://example.org/history/how-to-research-family-history']) {
+    assert.equal(sanitizeProjectUrl(url)?.reopenUrl, url, url);
+  }
+  // Underscore hostnames are rejected by capture and exclusion normalization alike.
+  assert.equal(sanitizeProjectUrl('https://foo_bar.example.com/page'), null);
+  assert.equal(normalizeHost('foo_bar.example.com'), '');
+  assert.equal(withheldRule('https://my-account.example.com/'), 'account');
+});
+
+check('readDay rounds timestamps, falls back from bad time_usec, and honors usable failed flags', () => {
+  const data = readDay([
+    { url: 'https://example.org/a', pageTitle: 'Alpha guide', time: clock + 0.4 },
+    { url: 'https://example.org/b', pageTitle: 'Beta guide', time: 1000.4 },
+    { url: 'https://example.org/c', pageTitle: 'Gamma guide', time_usec: 400, time: clock + 1111 },
+    { url: 'https://example.org/d', pageTitle: 'Delta guide', time_usec: '1700000000000000', time: clock + 2222 },
+    { url: 'https://example.org/e', pageTitle: 'Epsilon guide', time_usec: true, visitTime: clock + 3333 },
+    { url: 'https://example.org/f', pageTitle: 'Zeta guide', time: 0.4 },
+  ]);
+  assert.equal(data.skipped, 1);
+  assert.deepEqual(data.events.map(e => e.time), [1000, clock, clock + 1111, clock + 2222, clock + 3333]);
+  assert.ok(data.events.every(e => Number.isInteger(e.time) && e.time > 0));
+
+  const usable = readDay([
+    { id: 'u0', url: 'https://example.org/a', pageTitle: 'Access denied', failed: false, time: clock },
+    { id: 'u1', url: 'https://example.org/b', pageTitle: 'Page not found', failed: false, time: clock + M },
+  ]);
+  assert.equal(usable.events.length, 2);
+  assert.equal(usable.events.some(e => e.failed), false, 'explicit failed:false rows stay usable');
+  const fromTitle = readDay([{ url: 'https://example.org/c', pageTitle: 'Access denied', time: clock }]);
+  assert.equal(fromTitle.events[0].failed, true, 'history rows without a failed flag still detect interstitials');
+  const state = { events: usable.events, groups: [{ id: 'g0', title: 'Usable', ids: ['v0', 'v1'] }],
+    notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: 'Usable rows', pasted: false };
+  const file = mapFile(state);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.equal(reread.events.some(e => e.failed), false);
+  const restored = restoreMap(file, reread.events);
+  assert.deepEqual(restored.events.map(e => e.pageTitle), ['Access denied', 'Page not found']);
+});
+
+check('analyzeDay keeps research comparison recap options', () => {
+  const data = readDay([
+    { url: 'https://www.google.com/search?q=asana+vs+trello', pageTitle: 'asana vs trello', time: clock },
+    { url: 'https://asana.com/pricing', pageTitle: 'Asana pricing plans', time: clock + M },
+    { url: 'https://trello.com/pricing', pageTitle: 'Trello pricing plans', time: clock + 2 * M },
+  ]);
+  const out = analyzeDay(data.events, encode, false);
+  const group = out.groups.find(g => g.kind === 'research-memory');
+  assert.ok(group, 'comparison creates a research-memory group');
+  assert.deepEqual([...group.recap.options].sort(), ['Asana', 'Trello']);
+  assertOutputLimits(out);
+});
+
+check('crafted __proto__ corrections cannot alter visit grouping', () => {
+  const data = readDay([
+    { id: 'a', url: 'https://sqlite.org/wal.html', pageTitle: 'SQLite WAL mode', time: clock },
+    { id: 'b', url: 'https://sqlite.org/lockingv3.html', pageTitle: 'SQLite transactions and locking', time: clock + M },
+  ]);
+  const base = analyzeDay(data.events, encode, false);
+  const craft = JSON.parse('{"notes":{"__proto__":{"v0":{"role":"Blocked"},"v1":{"role":"Blocked"}}},"assignments":{"__proto__":["custom-x"]},"titles":{"__proto__":"Hacked"},"points":{"__proto__":[{"kind":"Blocked","text":"bad"}]}}');
+  const out = analyzeDay(data.events, encode, false, craft);
+  const sig = value => value.groups.map(g => ({ title: g.title, ids: [...g.ids] }));
+  assert.deepEqual(sig(out), sig(base));
+  assert.equal(out.groups.some(g => g.title === 'Hacked'), false);
+});
+
+check('analyzeDay bounds and cleans optional event metadata', () => {
+  const huge = 'Z'.repeat(5000);
+  const events = [
+    { id: 'v0', time: clock, url: 'https://example.org/a', reopenUrl: 'https://example.org/a',
+      pageTitle: huge, description: huge, query: huge, headings: Array.from({ length: 100 }, () => huge),
+      activeMs: -5, switches: 1.5, titleOverride: 5, exactKind: 5, captureId: {}, rich: 'yes' },
+    { id: 'v1', time: clock + M, url: 'https://example.org/b', reopenUrl: 'https://example.org/b',
+      pageTitle: 'Beta guide', activeMs: 999999999999, switches: 999999 },
+  ];
+  const out = analyzeDay(events, encode, false);
+  assertOutputLimits(out);
+  assert.ok(out.groups.flatMap(g => g.ids).includes('v0'));
+  assert.equal(events[0].activeMs, -5, 'caller events are not mutated');
+  assert.throws(() => analyzeDay([{ id: 'x', time: clock, url: 'https://example.org/a',
+    reopenUrl: 'https://example.org/a', description: 42 }], encode, false), /valid text fields/);
+  assert.throws(() => analyzeDay([{ id: 'x', time: clock, url: 'https://example.org/a',
+    reopenUrl: 'https://example.org/a', headings: ['ok', 4] }], encode, false), /valid text fields/);
+});
+
+check('fragment merges keep only valid non-self connection targets', () => {
+  const known = new Map();
+  const add = (id, title, time, url) => known.set(id, { id, url, reopenUrl: url, pageTitle: title, time });
+  add('a1', 'SQLite WAL mode', clock, 'https://sqlite.org/wal.html');
+  add('a2', 'SQLite WAL file format', clock + 1000, 'https://sqlite.org/walformat.html');
+  const project = {
+    id: 'topic-a', kind: 'topic', title: 'SQLite WAL', sourceIds: ['a1', 'a2'], sections: [], options: [],
+    recap: { connections: [{ text: 'Missing target', other: 'missing' }, { text: 'Self target', other: 'topic-a' }], found: [] },
+  };
+  const projects = [project];
+  mergeFragmentProjects(projects, known, encode);
+  assert.deepEqual(project.recap.connections.map(c => c.text), ['Missing target', 'Self target']);
+  assert.ok(project.recap.connections.every(c => c.other === undefined));
 });
 
 console.log('core regressions passed:', passed);

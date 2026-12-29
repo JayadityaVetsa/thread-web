@@ -31,19 +31,21 @@ function sanitizeCorrections(corrections) {
     if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) invalidCorrections();
     return [...value];
   };
-  const rawAssignments = record('assignments'), assignments = {};
+  // Null-prototype records keep a crafted "__proto__" key from changing
+  // lookups for ordinary visit IDs during inference.
+  const rawAssignments = record('assignments'), assignments = Object.create(null);
   for (const [id, value] of Object.entries(rawAssignments)) {
     if (value === null) assignments[id] = null;
     else if (typeof value === 'string') assignments[id] = value;
     else if (Array.isArray(value) && value.every(item => typeof item === 'string')) assignments[id] = [...value];
     else invalidCorrections();
   }
-  const rawTitles = record('titles'), titles = {};
+  const rawTitles = record('titles'), titles = Object.create(null);
   for (const [id, value] of Object.entries(rawTitles)) {
     if (typeof value !== 'string') invalidCorrections();
     titles[id] = value;
   }
-  const rawNotes = record('notes'), notes = {};
+  const rawNotes = record('notes'), notes = Object.create(null);
   for (const [id, note] of Object.entries(rawNotes)) {
     if (note === null) { notes[id] = null; continue; }
     if (!plainRecord(note)) invalidCorrections();
@@ -52,7 +54,7 @@ function sanitizeCorrections(corrections) {
     if (note.updated !== undefined && (typeof note.updated !== 'number' || !Number.isFinite(note.updated))) invalidCorrections();
     notes[id] = { ...note };
   }
-  const rawPoints = record('points'), points = {};
+  const rawPoints = record('points'), points = Object.create(null);
   for (const [id, entries] of Object.entries(rawPoints)) {
     if (!Array.isArray(entries)) invalidCorrections();
     points[id] = entries.map(point => {
@@ -61,7 +63,7 @@ function sanitizeCorrections(corrections) {
       return { ...point, updated: point.updated ?? 0 };
     });
   }
-  const rawBranches = record('branches'), branches = {};
+  const rawBranches = record('branches'), branches = Object.create(null);
   for (const [id, value] of Object.entries(rawBranches)) {
     if (typeof value === 'string') branches[id] = value;
     else if (value !== null) invalidCorrections();
