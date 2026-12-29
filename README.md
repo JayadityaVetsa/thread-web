@@ -72,6 +72,17 @@ Thread always skips private and sensitive pages, including account, billing, pay
 
 Untouched visits expire after the retention period (default 90 days; choices are 1, 3, 7, 14, 30, or 90 days). Capture keeps up to 2,000 recent visits; older untouched visits drop first, plus older visits someone protected. Pages you rename, add a next step to, link from a note, or group in a theme with a custom name or goal stay until deleted. Saved maps, notes, links, next steps, and backups are separate from raw capture. Turning rich capture off or excluding a site does not rewrite a saved map or backup; remove pages or erase the map to delete that data.
 
+## Package both editions
+
+From a clean checkout of the release commit, package the extension and the static website.
+
+```sh
+npm run package:extension
+git archive --format=zip --output=dist/Thread-Web.zip HEAD .nojekyll LICENSE index.html apps/day packages models/potion
+```
+
+Serve the website ZIP contents from a static host. Load `dist/thread-extension` as an unpacked extension in Chrome. With the website ZIP extracted to `dist/thread-web`, run `node eval/browser-release.mjs` to check capture, Resume and backup restore between the two packages. The browser check requires Playwright and its full Chromium build. Set `CHROMIUM_BIN` to use an existing compatible Chromium executable.
+
 ## Using Thread
 
 The map workspace has four views:

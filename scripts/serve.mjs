@@ -4,7 +4,7 @@
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { extname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -78,7 +78,8 @@ const server = createServer(async (req, res) => {
     try { pathname = decodeURIComponent(new URL(req.url || '/', 'http://localhost').pathname); }
     catch { res.writeHead(400).end('Bad request'); return; }
     if (pathname.includes('\0')) { res.writeHead(400).end('Bad request'); return; }
-    const parts = normalize(pathname.replace(/\\/g, '/')).split('/').filter(Boolean);
+    // URL path separators stay forward slashes on every host OS.
+    const parts = posix.normalize(pathname.replace(/\\/g, '/')).split('/').filter(Boolean);
     if (parts.some(part => part.startsWith('.'))) { res.writeHead(404).end('Not found'); return; }
     const allowed = parts.length === 0
       ? true

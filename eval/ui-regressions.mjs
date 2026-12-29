@@ -747,7 +747,7 @@ check('round 5 layout, map switching, focus, and locate persistence are wired', 
 });
 
 check('round 5 modal validation, stale errors, duplicates, touch, and titles are fixed', () => {
-  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.ok(script.includes('function requireField(id,message){'));
   for (const snippet of [
     "requireField('text','Enter some text.')",
@@ -954,7 +954,7 @@ check('round 6 normalization enforces URL, time, ID, alias, and expansion contra
 });
 
 check('round 6 workspace erase, stale guards, and save failure handling are wired', () => {
-  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.ok(script.includes('async function deleteExtensionMap(expected){'));
   assert.ok(script.includes("const response=await chrome.runtime.sendMessage({type:'day:delete',expected});"));
   assert.equal(script.includes('chrome.storage.local.remove'), false, 'erase uses the serialized message');
@@ -978,7 +978,7 @@ check('round 6 workspace erase, stale guards, and save failure handling are wire
 });
 
 check('round 6 layout, merge, input, search, focus, and touch guards are wired', () => {
-  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   for (const snippet of [
     'LAYOUT_LARGE_NODES=320;',
     'if(nodes.length>LAYOUT_LARGE_NODES){',

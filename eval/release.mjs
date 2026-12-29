@@ -12,6 +12,18 @@ import { fileURLToPath } from 'node:url';
 import { relativeImports, relativeModuleImports, isInvalidRelativeImport, disallowedRuntimeImports, manifestPolicyProblems, htmlAssets, cssAssets, isRemoteAsset, isFile, resolveImport, resolveHtmlAsset, isPathInside, outputPathProblems } from '../scripts/checks-lib.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+
+async function linkFile(target, link) {
+  try {
+    await symlink(target, link, 'file');
+    return true;
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    console.log(`Skipping file symlink check for ${relative(tmpdir(), link)}: Windows denied file symlink creation.`);
+    return false;
+  }
+}
 
 function freePort() {
   return new Promise((resolvePromise, reject) => {
@@ -191,14 +203,18 @@ async function checkServer() {
   try {
     await mkdir(join(fixture, 'scripts'));
     await mkdir(join(fixture, 'models'));
+    await mkdir(join(fixture, 'private'));
     await copyFile(join(root, 'scripts', 'serve.mjs'), join(fixture, 'scripts', 'serve.mjs'));
     await writeFile(join(fixture, 'index.html'), '<!doctype html><title>fixture</title>');
     await writeFile(join(fixture, 'README.md'), 'outside public roots');
     await writeFile(join(fixture, 'models', 'vocab.json'), '{}');
-    await symlink(join(fixture, 'README.md'), join(fixture, 'models', 'escape.json'));
+    await writeFile(join(fixture, 'private', 'data.json'), '{}');
+    await symlink(join(fixture, 'private'), join(fixture, 'models', 'external'), directoryLink);
+    const hasFileLink = await linkFile(join(fixture, 'README.md'), join(fixture, 'models', 'escape.json'));
     await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '' }, async port => {
       assert.equal((await request(port, '/models/vocab.json')).status, 200, 'fixture public file served');
-      assert.equal((await request(port, '/models/escape.json')).status, 403, 'symlink escaping public roots rejected');
+      assert.equal((await request(port, '/models/external/data.json')).status, 403, 'directory link escaping public roots rejected');
+      if (hasFileLink) assert.equal((await request(port, '/models/escape.json')).status, 403, 'file symlink escaping public roots rejected');
     }, { script: join(fixture, 'scripts', 'serve.mjs'), cwd: fixture });
   } finally {
     await rm(fixture, { recursive: true, force: true });
@@ -213,12 +229,14 @@ async function checkServer() {
     await copyFile(join(root, 'scripts', 'serve.mjs'), join(rootFixture, 'scripts', 'serve.mjs'));
     await writeFile(join(outsideRoot, 'data.json'), '{"secret":"outside"}');
     await writeFile(join(outsideRoot, 'index.html'), '<!doctype html><title>outside</title>');
-    await symlink(outsideRoot, join(rootFixture, 'models'));
-    await symlink(join(outsideRoot, 'index.html'), join(rootFixture, 'index.html'));
+    await symlink(outsideRoot, join(rootFixture, 'models'), directoryLink);
+    const hasFileLink = await linkFile(join(outsideRoot, 'index.html'), join(rootFixture, 'index.html'));
     await withServer({ HOST: '127.0.0.1', ALLOWED_HOSTS: '' }, async port => {
       assert.equal((await request(port, '/models/data.json')).status, 403, 'symlinked public root escaping repository rejected');
-      assert.equal((await request(port, '/')).status, 403, 'symlinked index escaping repository rejected');
-      assert.equal((await request(port, '/index.html')).status, 403, 'symlinked index file escaping repository rejected');
+      if (hasFileLink) {
+        assert.equal((await request(port, '/')).status, 403, 'symlinked index escaping repository rejected');
+        assert.equal((await request(port, '/index.html')).status, 403, 'symlinked index file escaping repository rejected');
+      }
     }, { script: join(rootFixture, 'scripts', 'serve.mjs'), cwd: rootFixture });
   } finally {
     await rm(rootFixture, { recursive: true, force: true });

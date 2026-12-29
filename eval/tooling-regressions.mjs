@@ -382,7 +382,11 @@ try {
   for (const name of ['index.html', 'manifest.json', 'LICENSE', 'package.json', 'README.md']) {
     await cp(join(root, name), join(fixture, name));
   }
-  await symlink(join(fixture, 'README.md'), join(fixture, 'apps', 'r5-symlink-test.txt'));
+  if (process.platform === 'win32') {
+    await symlink(join(fixture, 'packages'), join(fixture, 'apps', 'r5-symlink-test'), 'junction');
+  } else {
+    await symlink(join(fixture, 'README.md'), join(fixture, 'apps', 'r5-symlink-test.txt'));
+  }
   assert.throws(() => execFileSync(process.execPath, ['scripts/check.mjs'], { cwd: fixture, stdio: 'pipe' }), error => {
     const output = String(error.stderr || '') + String(error.stdout || '');
     return error.status !== 0 && /SYMLINK/.test(output);
@@ -497,7 +501,7 @@ try {
   }, 'standalone package must reject syntax errors');
   await unlink(join(gateFixture, 'apps', 'r6-bad-syntax.js'));
   await rename(join(gateFixture, 'models'), join(gateFixture, 'models-real'));
-  await symlink('models-real', join(gateFixture, 'models'));
+  await symlink(join(gateFixture, 'models-real'), join(gateFixture, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(packageGate, error => {
     const output = String(error.stderr || '') + String(error.stdout || '');
     return error.status !== 0 && /Symbolic link is not allowed in runtime tree: models/.test(output);
@@ -519,7 +523,8 @@ try {
   }
   await mkdir(join(outsideOutput, 'thread-extension'));
   await writeFile(join(outsideOutput, 'thread-extension', 'keep.txt'), 'outside sentinel');
-  await symlink(outsideOutput, join(outputFixture, 'dist'));
+  const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(outsideOutput, join(outputFixture, 'dist'), directoryLink);
   assert.ok(outputPathProblems(outputFixture, join(outputFixture, 'dist', 'thread-extension')).some(problem => /symbolic links/.test(problem)), 'output path helper detects a symlinked dist ancestor');
   assert.throws(() => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
     cwd: outputFixture, stdio: 'pipe', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/thread-extension' },
@@ -532,7 +537,7 @@ try {
   await mkdir(join(outputFixture, 'dist'));
   await mkdir(join(outsideOutput, 'nested-target'));
   await writeFile(join(outsideOutput, 'nested-target', 'keep.txt'), 'nested sentinel');
-  await symlink(join(outsideOutput, 'nested-target'), join(outputFixture, 'dist', 'nested'));
+  await symlink(join(outsideOutput, 'nested-target'), join(outputFixture, 'dist', 'nested'), directoryLink);
   assert.ok(outputPathProblems(outputFixture, join(outputFixture, 'dist', 'nested', 'out')).some(problem => /symbolic links: dist\/nested|symbolic links: dist\\nested/.test(problem)), 'output path helper detects a nested symlinked output ancestor');
   assert.throws(() => execFileSync(process.execPath, ['scripts/package-extension.mjs'], {
     cwd: outputFixture, stdio: 'pipe', env: { ...process.env, THREAD_PACKAGE_OUT: 'dist/nested/out' },
