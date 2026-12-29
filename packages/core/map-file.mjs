@@ -76,6 +76,7 @@ function backupEvent(e){
  const out={id:e.id,url:e.url??e.reopenUrl??null,reopenUrl:e.reopenUrl??null,
    title:e.pageTitle??e.title??'',time:e.time,failed:e.failed===true};
  for(const key of ['linkParentId','sameTabParentId',...EVENT_FIELDS])if(e[key]!==undefined)out[key]=e[key];
+ if(typeof e.tabId==='number'&&Number.isFinite(e.tabId)&&e.tabId>=0&&e.tabId<=Number.MAX_SAFE_INTEGER)out.tabId=e.tabId;
  const captureId=e.captureId;
  if((typeof captureId==='string'&&captureId.length>0&&captureId.length<=100)||
    (typeof captureId==='number'&&Number.isFinite(captureId)))out.captureId=captureId;
@@ -113,6 +114,7 @@ export function restoreMap(file,events){
  const optionalList=(v,max=MAP_LIMITS.events)=>v===undefined?[]:list(v,max);
  const text=(s,n=MAP_LIMITS.groupTitle)=>typeof s==='string'&&s.length<=n?s:invalid();
  const finite=(n,max=1000000)=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=max;
+ const validTime=t=>typeof t==='number'&&Number.isInteger(t)&&t>0&&t<8640000000000000;
  const ids=new Map(),eventIds=new Set();
  function remember(old,id){
    if(typeof old!=='string'||!SAFE_MAP_ID.test(old)||ids.has(old))invalid();
@@ -120,22 +122,28 @@ export function restoreMap(file,events){
  }
  // Match backup events to the freshly filtered visits by time and address.
  // Array position is not trusted because the import sorts rows by visit time.
+ for(const e of events){
+   if(!e||typeof e!=='object'||Array.isArray(e)||typeof e.id!=='string'||!e.id||!validTime(e.time))invalid();
+ }
  const fresh=new Map(events.map(e=>[e.id,e]));
  if(fresh.size!==events.length)invalid();
  const slots=new Map();
  for(const e of events){
-   if(!e||typeof e!=='object'||typeof e.id!=='string'||!e.id||!Number.isFinite(Number(e.time)))invalid();
    const key=eventKey(e);
    if(!slots.has(key))slots.set(key,[]);
    slots.get(key).push(e.id);
  }
  for(const e of file.events){
-   if(!e||typeof e!=='object')invalid();
+   if(!e||typeof e!=='object'||!validTime(e.time))invalid();
    const key=eventKey(e);
    const id=slots.get(key)?.shift();
    if(!id)invalid();
    const witness=fresh.get(id);
    if(!!witness.failed!==(e.failed===true))invalid();
+   if(e.tabId!==undefined){
+     if(typeof e.tabId!=='number'||!Number.isFinite(e.tabId)||e.tabId<0||e.tabId>Number.MAX_SAFE_INTEGER)invalid();
+     witness.tabId=e.tabId;
+   }
    remember(e.id,id);
    eventIds.add(e.id);
  }
@@ -145,6 +153,14 @@ export function restoreMap(file,events){
  // Failed backup rows stay in events but cannot be theme evidence or targets.
  const eventRef=id=>{const mapped=ref(id);return fresh.get(mapped)?.failed?null:mapped};
  const usableVisits=(value,max=MAP_LIMITS.events)=>list(value,max).map(visit).filter(mapped=>!fresh.get(mapped)?.failed);
+ // Read both reference aliases accepted by save validation and normalization.
+ const refLists=(obj,max=events.length)=>{
+   const hasIds=obj.ids!==undefined,hasSourceIds=obj.sourceIds!==undefined;
+   const idList=hasIds?usableVisits(obj.ids,max):[];
+   const sourceList=hasSourceIds?usableVisits(obj.sourceIds,max):[];
+   const rawRefs=(hasIds&&obj.ids.length>0)||(hasSourceIds&&obj.sourceIds.length>0);
+   return {hasIds,hasSourceIds,rawRefs,idList,sourceList};
+ };
  const occupied=new Set();
  const fileGroups=list(file.groups,Math.max(2000,events.length*2));
  // Register every group id before reading recap connections so a connection
@@ -155,6 +171,7 @@ export function restoreMap(file,events){
    remember(g.id,id);
    return id;
  });
+ const groupIdSet=new Set(groupIds);
  const groups=fileGroups.map((g,i)=>{
    const id=groupIds[i];
    const members=list(g.ids,events.length).map(visit);
@@ -177,17 +194,24 @@ export function restoreMap(file,events){
    if(g.sources!==undefined)result.sources=usableVisits(g.sources,events.length);
    if(g.facts!==undefined)result.facts=list(g.facts,MAP_LIMITS.facts).flatMap(f=>{
      if(!f||typeof f!=='object')invalid();
-     const ids=usableVisits(f.ids,events.length);
-     if(!ids.length)return [];
-     const fact={text:text(f.text,MAP_LIMITS.factText),ids};
-     if(f.sourceIds!==undefined)fact.sourceIds=usableVisits(f.sourceIds,events.length);
+     const refs=refLists(f);
+     if(!refs.hasIds&&!refs.hasSourceIds)invalid();
+     const empty=!refs.idList.length&&!refs.sourceList.length;
+     if(refs.rawRefs&&empty)return [];
+     const fact={text:text(f.text,MAP_LIMITS.factText),ids:refs.hasIds?refs.idList:[...refs.sourceList]};
+     if(refs.hasSourceIds)fact.sourceIds=refs.sourceList;
      return [fact];
    });
    if(g.sections!==undefined)result.sections=list(g.sections,MAP_LIMITS.sections).flatMap(s=>{
      if(!s||typeof s!=='object')invalid();
-     const ids=usableVisits(s.sourceIds??s.ids??[],events.length);
-     if(!ids.length)return [];
-     const section={id:text(s.id??'',MAP_LIMITS.sectionId),title:text(s.title??'',MAP_LIMITS.sectionTitle),ids};
+     const refs=refLists(s);
+     const empty=!refs.idList.length&&!refs.sourceList.length;
+     if(refs.rawRefs&&empty)return [];
+     const section={id:text(s.id??'',MAP_LIMITS.sectionId),title:text(s.title??'',MAP_LIMITS.sectionTitle)};
+     if(refs.hasIds||refs.hasSourceIds){
+       section.ids=refs.hasIds?refs.idList:[...refs.sourceList];
+       if(refs.hasSourceIds)section.sourceIds=refs.sourceList;
+     }
      if(s.detail!==undefined&&s.detail!==null)section.detail=text(s.detail,MAP_LIMITS.sectionDetail);
      if(typeof s.query==='string')section.query=text(s.query,MAP_LIMITS.sectionQuery);
      else if(typeof s.query==='boolean')section.query=s.query;
@@ -196,8 +220,9 @@ export function restoreMap(file,events){
    if(g.nextQuestion!==undefined&&g.nextQuestion!==null){
      const q=g.nextQuestion;
      if(typeof q!=='object'||Array.isArray(q))invalid();
-     const next={text:text(q.text,MAP_LIMITS.nextQuestion),ids:usableVisits(q.ids??[],events.length)};
-     if(q.sourceIds!==undefined)next.sourceIds=usableVisits(q.sourceIds,events.length);
+     const refs=refLists(q);
+     const next={text:text(q.text,MAP_LIMITS.nextQuestion),ids:refs.hasIds?refs.idList:[]};
+     if(refs.hasSourceIds)next.sourceIds=refs.sourceList;
      if(typeof q.from==='string')next.from=text(q.from,MAP_LIMITS.nextQuestionFrom);
      result.nextQuestion=next;
    }
@@ -223,7 +248,12 @@ export function restoreMap(file,events){
        if(!c||typeof c!=='object')invalid();
        const out={text:text(c.text??'',MAP_LIMITS.connectionText)};
        if(typeof c.kind==='string')out.kind=text(c.kind,MAP_LIMITS.connectionKind);
-       if(c.other!==undefined)out.other=ref(c.other);
+       if(c.other!==undefined){
+         const target=typeof c.other==='string'?ids.get(c.other):undefined;
+         if(typeof target!=='string'||!groupIdSet.has(target)||target===id)invalid();
+         out.other=target;
+       }
+       if(c.ids!==undefined)out.ids=usableVisits(c.ids,events.length);
        if(c.sourceIds!==undefined)out.sourceIds=usableVisits(c.sourceIds,events.length);
        return out;
      });
@@ -236,15 +266,19 @@ export function restoreMap(file,events){
    if(g.options!==undefined)result.options=list(g.options,MAP_LIMITS.options).flatMap(o=>{
      if(Array.isArray(o)&&o.length===2)return [{id:text(o[0],MAP_LIMITS.optionId),title:text(o[1],MAP_LIMITS.optionTitle)}];
      if(!o||typeof o!=='object')invalid();
+     const refs=refLists(o);
+     const empty=!refs.idList.length&&!refs.sourceList.length;
+     if(refs.rawRefs&&empty)return [];
      const out={id:text(o.id,MAP_LIMITS.optionId),title:text(o.title,MAP_LIMITS.optionTitle)};
-     if(o.sourceIds!==undefined){out.sourceIds=usableVisits(o.sourceIds,events.length);if(!out.sourceIds.length)return [];}
+     if(refs.hasIds)out.ids=refs.idList;
+     if(refs.hasSourceIds)out.sourceIds=refs.sourceList;
      return [out];
    });
    return result;
  });
  const required=events.filter(e=>!e.failed).length;
  if(occupied.size!==required)invalid();
- const notes=list(file.notes,MAP_LIMITS.notes).map((n,i)=>{
+ const notes=optionalList(file.notes,MAP_LIMITS.notes).map((n,i)=>{
    if(!n||typeof n!=='object')invalid();
    if(n.id==='loose')invalid();
    const id='n'+i;remember(n.id,id);
@@ -252,7 +286,7 @@ export function restoreMap(file,events){
    if(n.titleOverride!==undefined)out.titleOverride=text(n.titleOverride,MAP_LIMITS.noteTitleOverride);
    return out;
  });
- const links=list(file.links,MAP_LIMITS.links).flatMap(l=>{
+ const links=optionalList(file.links,MAP_LIMITS.links).flatMap(l=>{
    if(!l||typeof l!=='object')invalid();
    const a=eventRef(l.a),b=eventRef(l.b);
    if(a===null||b===null||a===b)return [];
@@ -260,13 +294,13 @@ export function restoreMap(file,events){
    if(l.score!==undefined){if(!finite(l.score,1000000))invalid();out.score=l.score}
    return [out];
  });
- const hidden=list(file.hidden,MAP_LIMITS.hidden).flatMap(key=>{
+ const hidden=[...new Set(optionalList(file.hidden,MAP_LIMITS.hidden).flatMap(key=>{
    const parts=text(key,MAP_LIMITS.hiddenKey).split(':');
    if(parts.length!==2||!parts.every(id=>ids.has(id)))return [];
    const mapped=parts.map(eventRef);
    if(mapped.some(id=>!id)||mapped[0]===mapped[1])return [];
    return [mapped.slice().sort().join(':')];
- });
+ }))].slice(0,MAP_LIMITS.hidden);
  if(file.positions!==undefined&&(typeof file.positions!=='object'||file.positions===null||Array.isArray(file.positions)))invalid();
  const positions={};
  for(const [key,pos] of Object.entries(file.positions??{})){
@@ -276,7 +310,7 @@ export function restoreMap(file,events){
    if(!pos||typeof pos!=='object'||!finite(pos.x)||!finite(pos.y))invalid();
    positions[mapped]={x:pos.x,y:pos.y};
  }
- const steps=list(file.steps??[],MAP_LIMITS.steps).flatMap(s=>{
+ const steps=optionalList(file.steps,MAP_LIMITS.steps).flatMap(s=>{
    if(!s||typeof s!=='object')invalid();
    const target=eventRef(s.target),body=text(s.body,MAP_LIMITS.stepBody).trim();
    if(!body||typeof s.done!=='boolean')invalid();

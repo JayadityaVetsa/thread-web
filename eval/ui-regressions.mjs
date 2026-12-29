@@ -2,7 +2,7 @@
 // Round-2 UI model and history-import regression checks. Node-only, no DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, storedMapRecord, researchSearchFields, remapThemeConnections, isLastUsablePage, WORKSPACE_LIMITS, workspaceLimitMessage, workspaceSaveProblem, groupQuestion, normalizeRevision } from '../apps/day/map-model.mjs';
+import { mapDisplayName, normalizeStoredMap, searchTitle, mergeThemeRecords, removeItemReferences, reviewPlan, storedMapInfo, storedMapRecord, researchSearchFields, remapThemeConnections, remapHiddenLinks, isLastUsablePage, WORKSPACE_LIMITS, workspaceLimitMessage, workspaceSaveProblem, groupQuestion, normalizeRevision } from '../apps/day/map-model.mjs';
 import { MAP_LIMITS } from '../packages/core/limits.mjs';
 import { chromeVisits } from '../apps/day/history.mjs';
 import { validSavedMap } from '../apps/extension/store.mjs';
@@ -325,6 +325,7 @@ check('removeItemReferences cleans every research reference and keeps the goal',
     events: [
       { id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'A' },
       { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', pageTitle: 'B' },
+      { id: 'v2', time: now + 2, reopenUrl: 'https://example.org/c', pageTitle: 'C' },
     ],
     groups: [{
       id: 'g0', title: 'Theme', ids: ['v0', 'v1'], goal: 'Keep this goal', sources: ['v0', 'v1'],
@@ -335,9 +336,9 @@ check('removeItemReferences cleans every research reference and keeps the goal',
       recap: {
         goal: 'Recap goal',
         found: [{ text: 'Found A', sourceId: 'v0' }, { text: 'Found B', sourceId: 'v1' }],
-        connections: [{ text: 'To g0', other: 'g0', sourceIds: ['v0'] }, 'Plain'],
+        connections: [{ text: 'To other theme', other: 'g1', sourceIds: ['v0'] }, 'Plain'],
       },
-    }],
+    }, { id: 'g1', title: 'Other theme', ids: ['v2'] }],
   });
   removeItemReferences(map.groups, 'v0');
   const g = map.groups[0];
@@ -348,8 +349,8 @@ check('removeItemReferences cleans every research reference and keeps the goal',
   assert.deepEqual(g.options, [{ id: 'o1', title: 'B', sourceIds: ['v1'] }]);
   assert.deepEqual(g.nextQuestion, { text: 'Which one?', ids: ['v1'], sourceIds: [] });
   assert.deepEqual(g.recap.found, [{ text: 'Found B', sourceId: 'v1' }]);
-  assert.deepEqual(g.recap.connections, [{ text: 'To g0', other: 'g0', sourceIds: [] }, 'Plain']);
-  const removed = { ...map, events: map.events.filter(e => e.id !== 'v0'), groups: [{ ...g, ids: ['v1'] }] };
+  assert.deepEqual(g.recap.connections, [{ text: 'To other theme', other: 'g1', sourceIds: [] }, 'Plain']);
+  const removed = { ...map, events: map.events.filter(e => e.id !== 'v0'), groups: [{ ...g, ids: ['v1'] }, ...map.groups.slice(1)] };
   const file = mapFile({ ...removed, notes: [], links: [], hidden: [], expanded: [], positions: {}, steps: [], name: '', pasted: false });
   const reread = readDay(JSON.parse(JSON.stringify(file)), []);
   const restored = restoreMap(file, reread.events);
@@ -494,7 +495,7 @@ check('normalizeStoredMap clamps nested text, rejects unsafe ids, and restores',
       recap: {
         goal: long, status: 's'.repeat(80), statusText: long, question: long, shift: long,
         found: [{ text: long, sourceId: 'v0' }, { text: 'Gone', sourceId: 'missing' }],
-        connections: [long, { text: long, kind: long, other: 'g0', sourceIds: ['v0'] }, { text: 'To page', other: 'v0', sourceIds: ['v0'] }, null],
+        connections: [long, { text: long, kind: long, other: 'loose', sourceIds: ['v0'] }, { text: 'To page', other: 'v0', sourceIds: ['v0'] }, null],
         options: [long, 3],
       },
     }],
@@ -539,7 +540,7 @@ check('normalizeStoredMap clamps nested text, rejects unsafe ids, and restores',
   assert.equal(g.recap.connections[0].length, MAP_LIMITS.connectionText);
   assert.equal(g.recap.connections[1].text.length, MAP_LIMITS.connectionText);
   assert.equal(g.recap.connections[1].kind.length, MAP_LIMITS.connectionKind);
-  assert.equal(g.recap.connections[1].other, 'g0');
+  assert.equal(g.recap.connections[1].other, 'loose');
   assert.equal(g.recap.connections[2].other, undefined);
   assert.equal(g.recap.options.length, 1);
   assert.equal(g.recap.options[0].length, MAP_LIMITS.optionTitle);
@@ -1167,6 +1168,253 @@ check('round 7 shared question helper, revision normalization, and restore metad
   ]) assert.ok(script.includes(snippet), snippet);
   assert.equal(script.includes('revision=rawState?.revision??null'), false, 'boot does not keep a raw invalid revision');
   assert.equal(script.includes('const from=fmt(state.events[0].time),to=fmt(state.events.at(-1).time);'), false, 'heading range is chronological');
+});
+
+check('round 8 restoreMap rejects malformed fresh events and round-trips aliases and tabId', () => {
+  const now = 1767225600000;
+  const raw = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'A', tabId: 7 },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', pageTitle: 'B' },
+    ],
+    groups: [{
+      id: 'g0', title: 'Theme', ids: ['v0', 'v1'],
+      facts: [
+        { text: 'Both aliases', ids: ['v0'], sourceIds: ['v1'] },
+        { text: 'Empty ids with source', ids: [], sourceIds: ['v0'] },
+        { text: 'Empty both aliases', ids: [], sourceIds: [] },
+        { text: 'No source' },
+      ],
+      sections: [
+        { id: 's0', title: 'Ids only', ids: ['v0'] },
+        { id: 's1', title: 'Source only', sourceIds: ['v1'] },
+        { id: 's2', title: 'No refs' },
+        { id: 's3', title: 'Empty refs', ids: [] },
+      ],
+      options: [
+        { id: 'o1', title: 'Ids option', ids: ['v0'] },
+        { id: 'o2', title: 'Source option', sourceIds: ['v1'] },
+        { id: 'o3', title: 'Both options', ids: ['v0'], sourceIds: ['v1'] },
+        { id: 'o4', title: 'Empty option refs', ids: [], sourceIds: [] },
+      ],
+      recap: { connections: [{ text: 'Alias connection', ids: ['v0'], sourceIds: ['v1'] }] },
+      nextQuestion: { text: 'Which one?', sourceIds: ['v1'] },
+    }],
+  });
+  assert.equal(validSavedMap(raw), true, 'alias fixture is save-valid');
+  const file = mapFile(raw);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.equal(validSavedMap(restored), true, 'restored alias map stays save-valid');
+  const g = restored.groups[0];
+  const fact = text => g.facts.find(f => f.text === text);
+  assert.deepEqual(fact('Both aliases'), { text: 'Both aliases', ids: ['v0'], sourceIds: ['v1'] });
+  assert.deepEqual(fact('Empty ids with source'), { text: 'Empty ids with source', ids: [], sourceIds: ['v0'] });
+  assert.deepEqual(fact('Empty both aliases'), { text: 'Empty both aliases', ids: [], sourceIds: [] });
+  assert.deepEqual(fact('No source'), { text: 'No source', ids: [] });
+  const section = title => g.sections.find(s => s.title === title);
+  assert.deepEqual(section('Ids only'), { id: 's0', title: 'Ids only', ids: ['v0'] });
+  assert.deepEqual(section('Source only'), { id: 's1', title: 'Source only', ids: ['v1'], sourceIds: ['v1'] });
+  assert.deepEqual(section('No refs'), { id: 's2', title: 'No refs' });
+  assert.deepEqual(section('Empty refs'), { id: 's3', title: 'Empty refs', ids: [] });
+  const option = id => g.options.find(o => o.id === id);
+  assert.deepEqual(option('o1'), { id: 'o1', title: 'Ids option', ids: ['v0'] });
+  assert.deepEqual(option('o2'), { id: 'o2', title: 'Source option', sourceIds: ['v1'] });
+  assert.deepEqual(option('o3'), { id: 'o3', title: 'Both options', ids: ['v0'], sourceIds: ['v1'] });
+  assert.deepEqual(option('o4'), { id: 'o4', title: 'Empty option refs', ids: [], sourceIds: [] });
+  assert.deepEqual(g.recap.connections, [{ text: 'Alias connection', ids: ['v0'], sourceIds: ['v1'] }], 'connection aliases stay separate');
+  assert.deepEqual(g.nextQuestion, { text: 'Which one?', ids: [], sourceIds: ['v1'] });
+  assert.equal(restored.events.find(e => e.id === 'v0').tabId, 7, 'tabId survives the backup round-trip');
+  const again = normalizeStoredMap(JSON.parse(JSON.stringify(restored)));
+  assert.equal(validSavedMap(again), true, 'restored aliases normalize again');
+  assert.deepEqual(again.groups[0].sections.map(s => s.title), ['Ids only', 'Source only', 'No refs', 'Empty refs']);
+  assert.equal(again.groups[0].facts.find(f => f.text === 'No source').ids.length, 0, 'a source-free fact stays after re-normalizing');
+  assert.equal(again.groups[0].facts.find(f => f.text === 'Empty both aliases').sourceIds.length, 0, 'empty alias lists stay empty');
+  assert.deepEqual(again.groups[0].facts, g.facts, 'fact aliases are idempotent after restore');
+  assert.deepEqual(again.groups[0].sections, g.sections, 'section aliases are idempotent after restore');
+  assert.deepEqual(again.groups[0].options, g.options, 'option aliases are idempotent after restore');
+  assert.deepEqual(again.groups[0].recap.connections, g.recap.connections, 'connection aliases are idempotent after restore');
+  assert.deepEqual(again.groups[0].nextQuestion, g.nextQuestion, 'next-question aliases are idempotent after restore');
+  const merged = mergeThemeRecords({ id: 'g0', title: 'A', ids: ['v0'], facts: [{ text: 'Fact', ids: [], sourceIds: ['v0'] }], sections: [{ title: 'Section', sourceIds: ['v0'] }], options: [{ id: 'o', title: 'Option', ids: ['v0'], sourceIds: [] }] }, { id: 'g1', title: 'B', ids: ['v1'] });
+  assert.deepEqual(merged.facts[0].ids, ['v0'], 'merges read both fact ref aliases');
+  assert.deepEqual(merged.sections[0].ids, ['v0'], 'merges read both section ref aliases');
+  assert.deepEqual(merged.options[0].ids, ['v0'], 'merges read both option ref aliases');
+  const one = normalizeStoredMap({ events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a' }], groups: [{ id: 'g0', title: 'One', ids: ['v0'] }] });
+  const oneFile = mapFile(one);
+  for (const bad of [[null], [undefined], [1], ['x']]) {
+    assert.throws(() => restoreMap(oneFile, bad), /Invalid or incomplete Thread map/, 'malformed fresh event ' + String(bad[0]));
+  }
+});
+
+check('round 8 restoreMap accepts minimal valid maps and rejects invalid event time types', () => {
+  const now = 1767225600000;
+  const minimal = {
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'A' }],
+    groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+  };
+  assert.equal(validSavedMap(minimal), true, 'minimal map is save-valid');
+  const file = JSON.parse(JSON.stringify(mapFile(minimal)));
+  assert.equal('notes' in file, false);
+  assert.equal('links' in file, false);
+  assert.equal('hidden' in file, false);
+  const restored = restoreMap(file, readDay(file, []).events);
+  assert.equal(validSavedMap(restored), true, 'minimal map restores to a save-valid map');
+  for (const key of ['notes', 'links', 'hidden', 'steps', 'expanded']) {
+    assert.deepEqual(restored[key], [], 'minimal map gets an empty ' + key + ' list');
+  }
+  const one = normalizeStoredMap(minimal);
+  const oneFile = mapFile(one);
+  const reread = readDay(JSON.parse(JSON.stringify(oneFile)), []);
+  for (const badTime of [String(now), null, undefined, now + 0.5, 0, -1, 8640000000000000, NaN]) {
+    const fresh = reread.events.map(e => ({ ...e, time: badTime }));
+    const badFile = structuredClone(oneFile);
+    badFile.events[0].time = badTime;
+    assert.throws(() => restoreMap(oneFile, fresh), /Invalid or incomplete Thread map/, 'fresh time ' + String(badTime));
+    assert.throws(() => restoreMap(badFile, reread.events), /Invalid or incomplete Thread map/, 'backup time ' + String(badTime));
+    assert.throws(() => restoreMap(badFile, fresh), /Invalid or incomplete Thread map/, 'matching bad times ' + String(badTime));
+  }
+});
+
+check('round 8 connection targets stay existing non-self themes in normalize, validation, and restore', () => {
+  const now = 1767225600000;
+  const raw = {
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' },
+      { id: 'v2', time: now + 2, url: 'https://example.org/c', reopenUrl: null, failed: true },
+    ],
+    groups: [{
+      id: 'g0', title: 'A', ids: ['v0'],
+      recap: { connections: [
+        { text: 'To B', other: 'g1' },
+        { text: 'To self', other: 'g0' },
+        { text: 'To page', other: 'v1' },
+        { text: 'To note', other: 'n0' },
+        { text: 'To failed', other: 'v2' },
+        { text: 'To missing', other: 'missing' },
+      ] },
+    }, { id: 'g1', title: 'B', ids: ['v1'] }],
+    notes: [{ id: 'n0', title: 'Note' }],
+  };
+  const map = normalizeStoredMap(raw);
+  const connections = map.groups.find(g => g.id === 'g0').recap.connections;
+  assert.deepEqual(connections.map(c => [c.text, c.other]), [
+    ['To B', 'g1'],
+    ['To self', undefined],
+    ['To page', undefined],
+    ['To note', undefined],
+    ['To failed', undefined],
+    ['To missing', undefined],
+  ], 'only the existing non-self theme target stays');
+  assert.equal(validSavedMap(map), true);
+  const restored = roundTripMap(map);
+  const sourceGroup = restored.groups.find(g => g.title === 'A');
+  const targetGroup = restored.groups.find(g => g.title === 'B');
+  assert.deepEqual(sourceGroup.recap.connections.map(c => [c.text, c.other]), [
+    ['To B', targetGroup.id],
+    ['To self', undefined],
+    ['To page', undefined],
+    ['To note', undefined],
+    ['To failed', undefined],
+    ['To missing', undefined],
+  ], 'restored connections keep only the theme target');
+  const file = mapFile(map);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  for (const other of ['v1', 'v0', 'n0', 'v2', 'g0', 'missing']) {
+    const bad = structuredClone(file);
+    bad.groups.find(g => g.id === 'g0').recap.connections = [{ text: 'Bad target', other }];
+    assert.throws(() => restoreMap(bad, reread.events), /Invalid or incomplete Thread map/, 'restore rejects ' + other);
+  }
+  for (const other of ['g0', 'v0', 'n0']) {
+    const badMap = structuredClone(map);
+    badMap.groups.find(g => g.id === 'g0').recap.connections = [{ text: 'Bad target', other }];
+    assert.equal(validSavedMap(badMap), false, 'save validation rejects ' + other);
+  }
+});
+
+check('round 8 usable interstitial-looking titles restore from their own backup', () => {
+  const now = 1767225600000;
+  const raw = normalizeStoredMap({
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'Access denied' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b', pageTitle: 'Normal page' },
+    ],
+    groups: [{ id: 'g0', title: 'Theme', ids: ['v0', 'v1'] }],
+  });
+  assert.equal(validSavedMap(raw), true);
+  const file = mapFile(raw);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  assert.notEqual(reread.events.find(e => e.reopenUrl.endsWith('/a')).failed, true, 'explicit usable row stays usable');
+  const restored = restoreMap(file, reread.events);
+  assert.deepEqual(restored.groups.map(g => g.ids.length), [2], 'both pages stay grouped');
+  const single = normalizeStoredMap({
+    events: [{ id: 'v0', time: now, reopenUrl: 'https://example.org/a', pageTitle: 'Access denied' }],
+    groups: [{ id: 'g0', title: 'Theme', ids: ['v0'] }],
+  });
+  const singleFile = mapFile(single);
+  const singleReread = readDay(JSON.parse(JSON.stringify(singleFile)), []);
+  assert.equal(restoreMap(singleFile, singleReread.events).groups.length, 1, 'single page with a challenge-like title restores');
+});
+
+check('round 8 hidden links, expanded targets, and restore dedupe stay valid', () => {
+  const now = 1767225600000;
+  const base = {
+    events: [
+      { id: 'v0', time: now, reopenUrl: 'https://example.org/a' },
+      { id: 'v1', time: now + 1, reopenUrl: 'https://example.org/b' },
+      { id: 'v2', time: now + 2, url: 'https://example.org/c', reopenUrl: null, failed: true },
+    ],
+    groups: [{ id: 'g0', title: 'A', ids: ['v0'] }, { id: 'g1', title: 'B', ids: ['v1'] }],
+    notes: [{ id: 'n0', title: 'Note' }], links: [], steps: [], sources: [],
+  };
+  assert.equal(workspaceSaveProblem({ ...base, hidden: [], expanded: [] }), '');
+  assert.equal(workspaceSaveProblem({ ...base, hidden: ['g0:v0'], expanded: ['g0'] }), '');
+  assert.equal(workspaceSaveProblem({ ...base, hidden: [], expanded: ['n0'] }), '', 'a note can be expanded while it exists');
+  for (const hidden of [['g0:g0'], ['g0:v0', 'v0:g0'], ['g0:v0', 'g0:v0'], ['g0:missing'], ['g0:v2'], 'bad', ['bad']]) {
+    assert.match(workspaceSaveProblem({ ...base, hidden, expanded: [] }), /hidden links/, 'hidden guard rejects ' + JSON.stringify(hidden));
+  }
+  assert.match(workspaceSaveProblem({ ...base, hidden: Array.from({ length: MAP_LIMITS.hidden + 1 }, () => 'g0:v0'), expanded: [] }), /too many hidden links/);
+  for (const expanded of [['missing'], ['v2'], ['g0', 'v0'], 'g0']) {
+    assert.match(workspaceSaveProblem({ ...base, hidden: [], expanded }), /expanded themes/, 'expanded guard rejects ' + JSON.stringify(expanded));
+  }
+  const mapped = id => id === 'g1' ? 'g0' : id;
+  assert.deepEqual(remapHiddenLinks(['g1:g0', 'g1:g1', 'g1:g2', 'g0:g2', 'g0:missing', 'g0:g2'], mapped, new Set(['g0', 'g2'])), ['g0:g2']);
+  const map = normalizeStoredMap({ events: base.events.filter(e => !e.failed), groups: [{ id: 'g0', title: 'A', ids: ['v0'] }, { id: 'g1', title: 'B', ids: ['v1'] }] });
+  const full = { notes: [], links: [], expanded: [], positions: {}, steps: [], name: '', pasted: false, ...map, hidden: Array.from({ length: MAP_LIMITS.hidden }, () => 'g0:g1') };
+  const file = mapFile(full);
+  const reread = readDay(JSON.parse(JSON.stringify(file)), []);
+  const restored = restoreMap(file, reread.events);
+  assert.deepEqual(restored.hidden, ['g0:g1'], 'restoreMap dedupes hidden links');
+  assert.equal(validSavedMap(restored), true);
+  const nextHidden = [...restored.hidden, 'g0:v1'];
+  assert.equal(validSavedMap({ ...restored, hidden: nextHidden }), true, 'another dismissal after restore stays valid');
+});
+
+check('round 8 workspace guards merge hidden keys, clear removed expanded notes, protect drafts, and move expanded children', () => {
+  const script = readFileSync(new URL('../apps/day/day.mjs', import.meta.url), 'utf8');
+  const model = readFileSync(new URL('../apps/day/map-model.mjs', import.meta.url), 'utf8');
+  for (const snippet of [
+    'state.hidden=remapHiddenLinks(state.hidden,mapped,knownIds);',
+    'state.expanded=state.expanded.filter(k=>k!==id);delete state.positions[id]',
+    "if(state.hidden.length>=MAP_LIMITS.hidden){toast(workspaceLimitMessage('hidden'),false,8000);break}",
+    'if(loading||dialog.open){',
+    'pendingHash=hash;',
+    "toast('Finish the open dialog before importing saved visits.');",
+    'if(pendingHash&&location.hash===pendingHash&&!loading&&!dialog.open&&!stale){',
+    'const next=pendingHash;',
+    'handleHash().catch(()=>{});',
+    'function branchChildren(p){',
+    'function branchElement(entry){',
+    'if(p)drag.children=branchChildren(p).map(',
+    'const shiftX=p.x-sx,shiftY=p.y-sy;',
+    'child.entry.x=child.x+shiftX;child.entry.y=child.y+shiftY;',
+    'for(const refresh of redrawEdges.get(child.entry.id)??[])refresh();',
+    "data-more-id=\"'+esc(id.slice(5))+'\"",
+  ]) assert.ok(script.includes(snippet), snippet);
+  assert.ok(script.includes('const knownIds=new Set([...state.events.filter(eventUsable).map(e=>e.id),...state.groups.map(g=>g.id),...(state.notes??[]).map(n=>n.id)]);'));
+  assert.ok(model.includes("if (!Array.isArray(hidden) || hidden.length > MAP_LIMITS.hidden) return 'This map has too many hidden links.';"));
+  assert.ok(model.includes('export function remapHiddenLinks(keys, mapId, known) {'));
+  assert.ok(model.includes('ref && ref !== group.id'));
 });
 
 if (failed) {

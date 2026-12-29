@@ -5,7 +5,8 @@ import {chromeVisits} from './history.mjs';
 import {sample} from './sample.mjs';
 import {readDay,dayKey,insights} from '../../packages/core/day.mjs';
 import {label} from '../../packages/core/merge.mjs';
-import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,storedMapRecord,researchSearchFields,remapThemeConnections,isLastUsablePage,WORKSPACE_LIMITS,workspaceLimitMessage,workspaceSaveProblem,groupQuestion,normalizeRevision} from './map-model.mjs';
+import {mapDisplayName,normalizeStoredMap,searchTitle,mergeThemeRecords,removeItemReferences,reviewPlan,storedMapInfo,storedMapRecord,researchSearchFields,remapThemeConnections,isLastUsablePage,remapHiddenLinks,WORKSPACE_LIMITS,workspaceLimitMessage,workspaceSaveProblem,groupQuestion,normalizeRevision} from './map-model.mjs';
+import {MAP_LIMITS} from '../../packages/core/limits.mjs';
 
 const $=s=>document.querySelector(s),main=$('main'),panel=$('aside'),dialog=$('dialog');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -28,7 +29,7 @@ let captured=false;
 let state,byId=new Map(),previous,view='map',focus='',pending,worker,noticeTimer,linkFrom='',linkOrigin='',zoom=1,x=0,y=0,drag,layout=[],review,loading=false;
 let pendingSaves=0,saveFailed=false,lastSaveError='';
 const touchPointers=new Map();let pinch=null;
-let dialogToken=0,runSeq=0,activeRun=null,saveNoticeSeq=0,resizeFrame=0,bootRecovery=null;
+let dialogToken=0,runSeq=0,activeRun=null,saveNoticeSeq=0,resizeFrame=0,bootRecovery=null,pendingHash='';
 const group=id=>state.groups.find(g=>g.id===id);
 const node=id=>group(id)||state.notes.find(n=>n.id===id)||byId.get(id);
 const name=id=>node(id)?.titleOverride|| (byId.has(id)?label(node(id)):node(id)?.title) || 'Untitled';
@@ -608,7 +609,7 @@ function renderMap(){
  place();
  $('#nodes').innerHTML=layout.map(entry=>{
    const {id,x,y,kind}=entry;
-   if(kind==='more')return '<div class="node more" style="left:'+x+'px;top:'+y+'px" role="note"><span><strong>'+esc(entry.more)+'</strong><small>'+esc(entry.label)+'</small></span></div>';
+   if(kind==='more')return '<div class="node more" data-more-id="'+esc(id.slice(5))+'" style="left:'+x+'px;top:'+y+'px" role="note"><span><strong>'+esc(entry.more)+'</strong><small>'+esc(entry.label)+'</small></span></div>';
    const g=group(id),mark=g?motif(name(id)):kind==='question'?'search':kind==='page'?'page':'note';
    const hub=g&&id===layout[0].id&&related(id).length>1;
    const sub=g?countText(g.ids.length,'visit')+' · '+countText(g.ids.filter(v=>byId.get(v).query).length,'search'):byId.has(id)?safeHost(byId.get(id)):kind;
@@ -657,6 +658,20 @@ function edges(){
      redrawEdges.get(id).push(refresh);
    }
  }
+}
+function branchChildren(p){
+ const moved=new Set([p.id]),children=[];
+ for(const entry of layout){
+   if(entry.id===p.id)continue;
+   if((entry.parent&&moved.has(entry.parent))||(entry.kind==='more'&&entry.id==='more:'+p.id)){
+     moved.add(entry.id);children.push(entry);
+   }
+ }
+ return children;
+}
+function branchElement(entry){
+ if(entry.kind==='more')return main.querySelector('[data-more-id="'+entry.id.slice(5)+'"]');
+ return main.querySelector('[data-node="'+entry.id+'"]');
 }
 function fitMap(){
  const xs=layout.map(n=>n.x),ys=layout.map(n=>n.y),w=main.clientWidth,h=main.clientHeight;
@@ -887,7 +902,8 @@ function confirm(){
    remapThemeConnections(state.groups,b,a);
    const mapped=id=>id===b?a:id;
    for(const s of state.steps??[])s.target=mapped(s.target);
-   state.hidden=state.hidden.map(k=>pairKey(...k.split(':').map(mapped)));
+   const knownIds=new Set([...state.events.filter(eventUsable).map(e=>e.id),...state.groups.map(g=>g.id),...(state.notes??[]).map(n=>n.id)]);
+   state.hidden=remapHiddenLinks(state.hidden,mapped,knownIds);
    state.links=[...new Map(state.links.map(l=>({...l,a:mapped(l.a),b:mapped(l.b)})).filter(l=>l.a!==l.b).sort((a,b)=>Number(!!a.user)-Number(!!b.user)).map(l=>[pairKey(l.a,l.b),l])).values()];
    state.expanded=state.expanded.filter(i=>i!==b);
    delete state.positions[b];
@@ -1198,9 +1214,13 @@ async function act(op,id,targetId){
    else modal('Start a link',[...state.groups,...state.notes].map(n=>btn('from',name(n.id),'link',n.id)).join(''));
    break;
  case 'from':dialog.close();return act('link',id);
- case 'dismiss':change(()=>state.hidden.push(id),'Link removed');break;
+ case 'dismiss':{
+   if(typeof id!=='string'||state.hidden.includes(id))break;
+   if(state.hidden.length>=MAP_LIMITS.hidden){toast(workspaceLimitMessage('hidden'),false,8000);break}
+   change(()=>state.hidden.push(id),'Link removed');break;
+ }
  case 'accept':change(()=>state.links.find(l=>pairKey(l.a,l.b)===id).user=true,'Link kept');break;
- case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);if(state.steps)state.steps=state.steps.filter(s=>s.target!==id);state.hidden=state.hidden.filter(k=>!k.split(':').includes(id));delete state.positions[id]},'Removed');break;
+ case 'remove':focus='';change(()=>{state.notes=state.notes.filter(n=>n.id!==id);state.links=state.links.filter(l=>l.a!==id&&l.b!==id);if(state.steps)state.steps=state.steps.filter(s=>s.target!==id);state.hidden=state.hidden.filter(k=>!k.split(':').includes(id));state.expanded=state.expanded.filter(k=>k!==id);delete state.positions[id]},'Removed');break;
  case 'merge':{const targets=mergeTargets(id);if(targets.length)modal('Combine with',targets.map(g=>btn('compare',title(g),'merge',g.id)).join(''));break}
  case 'compare':await merge(focus,id);break;
  case 'confirm':confirm();break;
@@ -1253,7 +1273,18 @@ dialog.addEventListener('cancel',e=>{if(stale)e.preventDefault()});
 dialog.addEventListener('close',()=>{
  if(stale){location.reload();return}
  if(activeRun)cancelAnalysis();
- if(!dialog.open){pending=null;review=null;dialog.replaceChildren()}
+ if(!dialog.open){
+   pending=null;review=null;dialog.replaceChildren();
+   if(pendingHash&&location.hash===pendingHash&&!loading&&!dialog.open&&!stale){
+     const next=pendingHash;
+     queueMicrotask(()=>{
+       if(pendingHash===next&&location.hash===next&&!loading&&!dialog.open&&!stale){
+         pendingHash='';
+         handleHash().catch(()=>{});
+       }
+     });
+   }
+ }
 });
 window.addEventListener('storage',e=>{
  if((e.key===key||e.key===null)&&(!ext||state?.demo)){
@@ -1352,7 +1383,7 @@ main.addEventListener('pointerdown',e=>{
  }else if(!e.isPrimary)return;
  if(!e.target.closest('[data-node]'))canvas.focus({preventScroll:true});
  const el=e.target.closest('[data-node]'),p=layout.find(p=>p.id===el?.dataset.node);
- drag={id:e.pointerId,el,p,x:e.clientX,y:e.clientY,sx:p?.x??x,sy:p?.y??y};
+ drag={id:e.pointerId,el,p,x:e.clientX,y:e.clientY,sx:p?.x??x,sy:p?.y??y,children:null};
 });
 main.addEventListener('pointermove',e=>{
  if(e.pointerType==='touch'&&touchPointers.has(e.pointerId)){
@@ -1371,11 +1402,21 @@ main.addEventListener('pointermove',e=>{
  if(!drag||e.pointerId!==drag.id)return;
  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
  if(!drag.moved&&Math.hypot(dx,dy)<5)return;
- if(!drag.moved){drag.moved=true;try{main.setPointerCapture(e.pointerId)}catch{}}
+ if(!drag.moved){
+   drag.moved=true;try{main.setPointerCapture(e.pointerId)}catch{}
+   if(p)drag.children=branchChildren(p).map(entry=>({entry,x:entry.x,y:entry.y,el:branchElement(entry),pinned:!!pinnedPoint(entry.id)}));
+ }
  const {el,p,sx,sy}=drag;
  if(!p){x=sx+dx;y=sy+dy;transform();return}
  p.x=sx+dx/zoom;p.y=sy+dy/zoom;
  el.style.left=p.x+'px';el.style.top=p.y+'px';
+ const shiftX=p.x-sx,shiftY=p.y-sy;
+ for(const child of drag.children??[]){
+   if(child.pinned)continue;
+   child.entry.x=child.x+shiftX;child.entry.y=child.y+shiftY;
+   if(child.el){child.el.style.left=child.entry.x+'px';child.el.style.top=child.entry.y+'px';}
+   for(const refresh of redrawEdges.get(child.entry.id)??[])refresh();
+ }
  for(const refresh of redrawEdges.get(p.id)??[])refresh();
 });
 function drop(e){
@@ -1424,6 +1465,14 @@ function bootError(err){
 async function handleHash(){
  const hash=location.hash;
  if(hash!=='#captured'&&hash!=='#sample')return false;
+ if(stale)return false;
+ if(loading||dialog.open){
+   pendingHash=hash;
+   toast('Finish the open dialog before importing saved visits.');
+   if(dialog.open&&!dialog.querySelector('.hashNotice'))dialog.insertAdjacentHTML('afterbegin','<p class="hashNotice" role="alert">Close this dialog to import saved visits.</p>');
+   return false;
+ }
+ pendingHash='';
  try{history.replaceState(null,'',location.pathname+location.search)}catch{try{location.hash=''}catch{}}
  try{
    if(hash==='#captured'){if(ext)await act('captured')}

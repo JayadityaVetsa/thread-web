@@ -18,6 +18,7 @@ export function workspaceLimitMessage(kind) {
   if (kind === 'notes') return 'This map is at the 2,000-note limit. Remove a note before adding another.';
   if (kind === 'groups') return 'This map is at the 4,000-theme limit. Remove a theme before adding another.';
   if (kind === 'links') return 'This map is at the 6,000-link limit. Remove a link before adding another.';
+  if (kind === 'hidden') return 'This map is at the 6,000-hidden-link limit. Show a link before removing another.';
   return 'This map has reached a size limit.';
 }
 export function workspaceSaveProblem(map) {
@@ -27,7 +28,40 @@ export function workspaceSaveProblem(map) {
   if (map.links !== undefined && (!Array.isArray(map.links) || map.links.length > WORKSPACE_LIMITS.links)) return 'This map has too many links.';
   if (map.steps !== undefined && (!Array.isArray(map.steps) || map.steps.length > 2000)) return 'This map has too many next steps.';
   if (map.sources !== undefined && (!Array.isArray(map.sources) || map.sources.length > Math.min(MAP_LIMITS.sources, map.events.length))) return 'This map has too many capture links.';
+  const known = new Set();
+  for (const e of map.events) if (isRecord(e) && e.failed !== true && typeof e.id === 'string' && (e.reopenUrl || e.url)) known.add(e.id);
+  for (const g of map.groups) if (isRecord(g) && typeof g.id === 'string') known.add(g.id);
+  if (Array.isArray(map.notes)) for (const n of map.notes) if (isRecord(n) && typeof n.id === 'string') known.add(n.id);
+  const hidden = map.hidden === undefined ? [] : map.hidden;
+  if (!Array.isArray(hidden) || hidden.length > MAP_LIMITS.hidden) return 'This map has too many hidden links.';
+  const seenHidden = new Set();
+  for (const key of hidden) {
+    if (typeof key !== 'string' || key.length > MAP_LIMITS.hiddenKey) return 'This map has invalid hidden links.';
+    const parts = key.split(':');
+    if (parts.length !== 2 || parts[0] === parts[1] || !parts.every(id => known.has(id))) return 'This map has invalid hidden links.';
+    const canonical = parts.slice().sort().join(':');
+    if (seenHidden.has(canonical)) return 'This map has invalid hidden links.';
+    seenHidden.add(canonical);
+  }
+  const expanded = map.expanded === undefined ? [] : map.expanded;
+  if (!Array.isArray(expanded) || expanded.length > 1 || !expanded.every(id => typeof id === 'string' && known.has(id))) return 'This map has invalid expanded themes.';
   return '';
+}
+export function remapHiddenLinks(keys, mapId, known) {
+  const valid = known instanceof Set ? id => known.has(id) : typeof known === 'function' ? known : () => false;
+  const out = [], seen = new Set();
+  for (const key of Array.isArray(keys) ? keys : []) {
+    if (typeof key !== 'string') continue;
+    const parts = key.split(':');
+    if (parts.length !== 2) continue;
+    const a = mapId(parts[0]), b = mapId(parts[1]);
+    if (a === b || !valid(a) || !valid(b)) continue;
+    const next = [a, b].sort().join(':');
+    if (seen.has(next)) continue;
+    seen.add(next); out.push(next);
+    if (out.length >= MAP_LIMITS.hidden) break;
+  }
+  return out;
 }
 export function normalizeRevision(value) {
   return typeof value === 'string' && SAFE_MAP_ID.test(value) ? value : null;
@@ -295,15 +329,15 @@ export function normalizeStoredMap(raw) {
       for (const f of Array.isArray(group.facts) ? group.facts : []) {
         if (!isRecord(f) || typeof f.text !== 'string') continue;
         const item = { ...f, text: f.text.slice(0, MAP_LIMITS.factText) };
-        let had = false, empty = true;
+        let rawRefs = false, empty = true;
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(f[key])) {
-            had = true;
+            if (f[key].length) rawRefs = true;
             item[key] = cleanRefs(f[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else delete item[key];
         }
-        if (had && empty) continue;
+        if (rawRefs && empty) continue;
         if (!Array.isArray(item.ids) && Array.isArray(item.sourceIds)) item.ids = [...item.sourceIds];
         if (!Array.isArray(item.ids)) item.ids = [];
         facts.push(item);
@@ -318,15 +352,15 @@ export function normalizeStoredMap(raw) {
         const item = { ...s, title: s.title.slice(0, MAP_LIMITS.sectionTitle) };
         if (typeof item.id === 'string') item.id = item.id.slice(0, MAP_LIMITS.sectionId);
         else delete item.id;
-        let had = false, empty = true;
+        let rawRefs = false, empty = true;
         for (const key of ['ids', 'sourceIds']) {
           if (Array.isArray(s[key])) {
-            had = true;
+            if (s[key].length) rawRefs = true;
             item[key] = cleanRefs(s[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else delete item[key];
         }
-        if (had && empty) continue;
+        if (rawRefs && empty) continue;
         if ('detail' in item) {
           if (typeof item.detail === 'string') item.detail = item.detail.slice(0, MAP_LIMITS.sectionDetail);
           else delete item.detail;
@@ -350,15 +384,15 @@ export function normalizeStoredMap(raw) {
         } else if (isRecord(o) && typeof o.id === 'string' && typeof o.title === 'string') {
           item = { ...o, id: o.id.slice(0, MAP_LIMITS.optionId), title: o.title.slice(0, MAP_LIMITS.optionTitle) };
         } else continue;
-        let had = false, empty = true;
+        let rawRefs = false, empty = true;
         for (const key of ['sourceIds', 'ids']) {
           if (Array.isArray(o[key])) {
-            had = true;
+            if (o[key].length) rawRefs = true;
             item[key] = cleanRefs(o[key], id => usableIds.has(id));
             if (item[key].length) empty = false;
           } else if (key in item) delete item[key];
         }
-        if (had && empty) continue;
+        if (rawRefs && empty) continue;
         options.push(item);
       }
       next.options = options.slice(0, MAP_LIMITS.options);
@@ -405,9 +439,9 @@ export function normalizeStoredMap(raw) {
             else if ('kind' in item) delete item.kind;
             if (typeof item.other === 'string') {
               const ref = resolveGroupRef(item.other);
-              if (ref) item.other = ref;
+              if (ref && ref !== group.id) item.other = ref;
               else delete item.other;
-            }
+            } else if ('other' in item) delete item.other;
             for (const key of ['ids', 'sourceIds']) {
               if (Array.isArray(c[key])) item[key] = cleanRefs(c[key], id => usableIds.has(id));
               else if (key in item) delete item[key];
@@ -624,14 +658,19 @@ export function reviewPlan(range, excluded, { backup = false, allInRange = true,
 function listIds(value, mapId) {
   return unique((Array.isArray(value) ? value : []).filter(id => typeof id === 'string').map(mapId));
 }
+function aliasListIds(record, mapId) {
+  return listIds([
+    ...(Array.isArray(record?.ids) ? record.ids : []),
+    ...(Array.isArray(record?.sourceIds) ? record.sourceIds : []),
+  ], mapId);
+}
 
 function mergeSections(lists, mapId) {
   const records = [];
   const index = new Map();
   for (const raw of lists.flatMap(list => Array.isArray(list) ? list : [])) {
     if (!isRecord(raw)) continue;
-    const source = raw.ids ?? raw.sourceIds ?? [];
-    const ids = listIds(source, mapId);
+    const ids = aliasListIds(raw, mapId);
     const key = raw.id ? 'id:' + raw.id : 'title:' + cleanText(raw.title).toLowerCase();
     if (index.has(key)) {
       const existing = records[index.get(key)];
@@ -653,7 +692,7 @@ function mergeFacts(lists, mapId) {
   const index = new Map();
   for (const raw of lists.flatMap(list => Array.isArray(list) ? list : [])) {
     if (!isRecord(raw) || !cleanText(raw.text)) continue;
-    const ids = listIds(raw.ids ?? raw.sourceIds ?? [], mapId);
+    const ids = aliasListIds(raw, mapId);
     const key = cleanText(raw.text).toLowerCase();
     if (index.has(key)) {
       const existing = records[index.get(key)];
@@ -704,7 +743,7 @@ function mergeConnections(lists, mapId, selfId) {
     if (typeof item.other === 'string') {
       item.other = mapId(item.other);
       if (item.other === selfId) continue;
-    }
+    } else if ('other' in item) delete item.other;
     if (Array.isArray(item.ids)) item.ids = listIds(item.ids, mapId);
     if (Array.isArray(item.sourceIds)) item.sourceIds = listIds(item.sourceIds, mapId);
     const key = cleanText(item.text).toLowerCase() + '|' + (item.other ?? '');
@@ -720,11 +759,11 @@ function mergeOptions(lists, mapId) {
   const index = new Map();
   for (const raw of lists.flatMap(list => Array.isArray(list) ? list : [])) {
     if (!isRecord(raw)) continue;
-    const ids = listIds(raw.sourceIds ?? raw.ids ?? [], mapId);
+    const ids = aliasListIds(raw, mapId);
     const key = typeof raw.id === 'string' && raw.id ? 'id:' + raw.id : 'title:' + cleanText(raw.title).toLowerCase();
     if (index.has(key)) {
       const existing = records[index.get(key)];
-      const merged = unique([...(existing.sourceIds ?? existing.ids ?? []), ...ids]);
+      const merged = unique([...aliasListIds(existing, id => id), ...ids]);
       if ('ids' in existing) existing.ids = merged;
       if ('sourceIds' in existing) existing.sourceIds = merged;
       if (!cleanText(existing.title) && cleanText(raw.title)) existing.title = raw.title;
