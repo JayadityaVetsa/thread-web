@@ -2,12 +2,14 @@
 // answers requests from the Thread pages, and never sends data over a network.
 import {
   KEYS, normalizeSettings, captureVisit, addVisitResult, mapKeptIds, updateTitle, pruneEvents,
-  filterExcluded, handleMessage, mapSummary, eventsEqual, safePendingUrl, pageAddressMatches,
+  filterExcluded, handleMessage, mapSummary, eventsEqual, safePendingUrl, pageAddressMatches, hostOf,
 } from './store.mjs';
 import { cleanText, isInterstitial } from '../../packages/core/capture.mjs';
+import { SAFE_MAP_ID } from '../../packages/core/limits.mjs';
 
 const ALARM = 'thread-maintenance';
 const STORAGE_ERROR = 'Thread could not save this change. Browser storage may be full or unavailable.';
+const SESSION_CLEAR_ERROR = 'Thread could not clear saved tab data. Check browser storage and try again.';
 const isStorageError = error => /quota|storage|database|disk|io error/i.test(String(error?.message || error || ''));
 let queue = Promise.resolve();
 // Keep the safe error flag in session storage when possible. Session storage
@@ -124,18 +126,37 @@ async function saveTabState(tabs) {
   try { await chrome.storage.session.set({ [KEYS.tabs]: tabs }); } catch {}
 }
 
-async function clearTabState() {
-  try { await chrome.storage.session.set({ [KEYS.tabs]: {} }); } catch {}
-}
-
-// Keep one empty tombstone per known tab so the next page does not inherit a
-// parent across a paused gap, a private page or an extension restart.
-async function breakTabTrail() {
-  const tabs = await tabState();
-  const next = {};
+// Privacy cleanup must fail closed: a failed session write must not report
+// success while a search term, excluded host, or trail parent stays stored.
+// Clear all records for rich-off or explicit clear; otherwise keep one empty
+// tombstone per affected tab so a later visit cannot inherit a stale parent.
+async function scrubSessionTabs({ clearAll = false, breakTrail = false, excluded = [] } = {}) {
+  if (!chrome.storage.session) throw Error('Session storage unavailable');
+  if (clearAll) {
+    await chrome.storage.session.set({ [KEYS.tabs]: {} });
+    return;
+  }
+  const hosts = (Array.isArray(excluded) ? excluded : []).filter(host => typeof host === 'string' && host);
+  if (!breakTrail && !hosts.length) return;
+  const data = await chrome.storage.session.get(KEYS.tabs);
+  const tabs = data?.[KEYS.tabs] && typeof data[KEYS.tabs] === 'object' ? data[KEYS.tabs] : {};
   const now = Date.now();
-  for (const key of Object.keys(tabs)) next[key] = { eventId: null, url: null, time: now };
-  await saveTabState(next);
+  const next = {};
+  let changed = false;
+  for (const key of Object.keys(tabs)) {
+    const entry = tabs[key];
+    const raw = entry && typeof entry === 'object' ? entry : null;
+    const address = raw ? (typeof raw.reopenUrl === 'string' && raw.reopenUrl ? raw.reopenUrl : typeof raw.url === 'string' ? raw.url : '') : '';
+    const name = hostOf(address);
+    const excludedMatch = name && hosts.some(host => name === host || name.endsWith('.' + host));
+    if (breakTrail || excludedMatch) {
+      next[key] = { eventId: null, url: null, time: now };
+      changed = true;
+    } else {
+      next[key] = entry;
+    }
+  }
+  if (changed) await chrome.storage.session.set({ [KEYS.tabs]: next });
 }
 
 function recentParent(tabs, tabId, now, maxAge = 30 * 60000) {
@@ -160,10 +181,19 @@ async function recordUrl(tabId, url, title, openerTabId) {
   if (!tabs[tabId] && !/^https?:\/\//i.test(String(url ?? ''))) return;
   // The opener link belongs to the tab's first navigation only. Later pages
   // in the same tab must not attach to whatever the opener tab shows now.
-  const firstNavigation = !tabs[tabId];
-  const sameTabParentId = recentParent(tabs, tabId, now);
-  const linkParentId = firstNavigation && openerTabId != null && openerTabId !== tabId
-    ? recentParent(tabs, openerTabId, now) : null;
+  // A pending challenge that resolves by URL update keeps the parents saved
+  // when the challenge was first seen.
+  const existing = tabs[tabId];
+  const pendingEntry = existing?.pending ? existing : null;
+  const validParent = value => typeof value === 'string' && SAFE_MAP_ID.test(value);
+  const firstNavigation = !existing;
+  const sameTabParentId = pendingEntry
+    ? (validParent(pendingEntry.sameTabParentId) ? pendingEntry.sameTabParentId : null)
+    : recentParent(tabs, tabId, now);
+  const linkParentId = pendingEntry
+    ? (validParent(pendingEntry.linkParentId) ? pendingEntry.linkParentId : null)
+    : (firstNavigation && openerTabId != null && openerTabId !== tabId
+      ? recentParent(tabs, openerTabId, now) : null);
   const result = captureVisit({ url, title }, state.settings, {
     time: now, tabId, sameTabParentId, linkParentId,
   });
@@ -197,7 +227,7 @@ async function recordTitle(tabId, title, tabUrl) {
   const now = Date.now();
   // Title events carry the tab's current address. Ignore a late title if the
   // tab is no longer on the recorded page or the address is unknown.
-  if (typeof tabUrl !== 'string' || !tabUrl || !pageAddressMatches(tabUrl, entry.url, state.settings)) return;
+  if (typeof tabUrl !== 'string' || !tabUrl || !pageAddressMatches(tabUrl, entry, state.settings)) return;
   if (entry.pending) {
     const safeTitle = cleanText(title ?? '', 180);
     if (!safeTitle || isInterstitial(safeTitle)) return;
@@ -292,7 +322,11 @@ chrome.tabs.onRemoved.addListener(tabId => {
 
 const SETTING_TYPES = new Set(['projects:settings:set', 'projects:exclude', 'projects:unexclude']);
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender && typeof sender.id === 'string' && sender.id && sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: 'Unknown sender.' });
+    return false;
+  }
   serial(async () => {
     try {
       let state;
@@ -300,6 +334,24 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
       const response = handleMessage(message, state, Date.now());
       if (response.ok) {
+        // Run required privacy cleanup before committing local changes. If the
+        // session write fails, abort the request and report the failure.
+        let cleanup = null;
+        if (message?.type === 'projects:clear') {
+          cleanup = { clearAll: true };
+        } else if (message?.type === 'projects:exclude') {
+          cleanup = { excluded: response.host ? [response.host] : [] };
+        } else if (message?.type === 'projects:settings:set') {
+          const input = message.settings && typeof message.settings === 'object' ? message.settings : {};
+          const clearAll = state.settings.richCapture && response.value?.richCapture === false;
+          const breakTrail = typeof input.paused === 'boolean';
+          const excluded = Array.isArray(input.excludedHosts) && Array.isArray(response.value?.excludedHosts) ? response.value.excludedHosts : [];
+          if (clearAll || breakTrail || excluded.length) cleanup = { clearAll, breakTrail, excluded };
+        }
+        if (cleanup) {
+          try { await scrubSessionTabs(cleanup); }
+          catch { await noteCaptureError(); sendResponse({ ok: false, error: SESSION_CLEAR_ERROR }); return; }
+        }
         const patch = {};
         if (SETTING_TYPES.has(message?.type)) patch.settings = response.value;
         if (response.effects && 'events' in response.effects && !eventsEqual(response.effects.events, state.events)) patch.events = response.effects.events;
@@ -312,16 +364,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           message?.type === 'projects:exclude' || message?.type === 'projects:unexclude' || message?.type === 'projects:clear';
         if (clearsError) await clearCaptureError();
         if (response.effects && 'map' in response.effects) await badge(response.effects.map);
-        if (message?.type === 'projects:clear') {
-          try { await write({ events: [] }); }
-          catch { await noteCaptureError(); sendResponse({ ok: false, error: STORAGE_ERROR }); return; }
-          await clearTabState();
-        } else if (message?.type === 'projects:settings:set' && state.settings.richCapture && response.value?.richCapture === false) {
-          // Turning rich capture off must also clear rich tab and pending URLs.
-          await clearTabState();
-        } else if (message?.type === 'projects:settings:set' && Object.hasOwn(message.settings ?? {}, 'paused')) {
-          await breakTabTrail();
-        }
       }
       const { effects, ...clean } = response;
       sendResponse(clean);

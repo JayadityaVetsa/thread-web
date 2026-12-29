@@ -4,6 +4,7 @@ import {
   normalizeSettings, captureVisit, addVisit, addVisitResult, mapKeptIds, redactRichEvents,
   updateTitle, filterExcluded, snapshotEvents, pruneEvents, handleMessage, addExcludedHost,
   removeExcludedHost, eventsEqual, mapSummary, openSteps, validSavedMap, KEYS, DEFAULT_SETTINGS,
+  pageAddressMatches, pageIdentity,
 } from '../apps/extension/store.mjs';
 import {
   sanitizeProjectUrl, researchAddress, isInterstitial, retain, DEFAULT_DAYS,
@@ -320,6 +321,31 @@ check('unknown query still rejected in both modes', !sanitizeProjectUrl('https:/
 // Capture respects pause, protocol, exclusions and privacy.
 const base = normalizeSettings({});
 check('rich capture default off', DEFAULT_SETTINGS.richCapture === false && base.richCapture === false);
+
+// Late-title matching uses the safe reopen identity, never a base or redacted placeholder.
+{
+  const videoA = 'https://www.youtube.com/watch?v=AAAAAAAAAAA';
+  const videoB = 'https://www.youtube.com/watch?v=BBBBBBBBBBB';
+  check('page identity prefers reopen URL and falls back to stored URL',
+    pageIdentity({ url: 'https://www.youtube.com/watch', reopenUrl: videoB }) === videoB &&
+    pageIdentity({ url: 'https://sqlite.org/', reopenUrl: null }) === 'https://sqlite.org/');
+  check('video title match requires the same video',
+    pageAddressMatches(videoA, { url: 'https://www.youtube.com/watch', reopenUrl: videoB }, base) === false &&
+    pageAddressMatches(videoB, { url: 'https://www.youtube.com/watch', reopenUrl: videoB }, base) === true);
+  check('parameterized list and item pages require the same identity',
+    pageAddressMatches('https://news.ycombinator.com/item?id=1', { url: 'https://news.ycombinator.com/item', reopenUrl: 'https://news.ycombinator.com/item?id=2' }, base) === false &&
+    pageAddressMatches('https://example.com/list?page=2', { url: 'https://example.com/list', reopenUrl: 'https://example.com/list?page=3' }, base) === false);
+  const homeEntry = { url: 'https://sqlite.org/', reopenUrl: null };
+  check('withheld query does not match a homepage placeholder', pageAddressMatches('https://sqlite.org/some-page?session=secret', homeEntry, base) === false);
+  check('withheld fragment does not match a homepage placeholder', pageAddressMatches('https://example.com/page#alice-smith', { url: 'https://example.com/', reopenUrl: null }, base) === false);
+  check('exact stored base URL still matches its placeholder record', pageAddressMatches('https://sqlite.org/', homeEntry, base) === true);
+  check('string target compares the reopen identity strictly',
+    pageAddressMatches(videoB, 'https://www.youtube.com/watch', base) === false &&
+    pageAddressMatches(videoB, videoB, base) === true);
+  const richSettings = { ...base, richCapture: true };
+  check('different safe doc sections do not match', pageAddressMatches('https://sqlite.org/wal.html#alpha', { url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html#beta' }, richSettings) === false &&
+    pageAddressMatches('https://sqlite.org/wal.html#alpha', { url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html#alpha' }, richSettings) === true);
+}
 check('paused skips capture', captureVisit({ url: 'https://sqlite.org/wal.html', title: 'WAL' }, { ...base, paused: true }).skip === 'paused');
 check('http skipped', captureVisit({ url: 'http://sqlite.org/wal.html', title: 'WAL' }, base).skip === 'protocol');
 check('private skipped', captureVisit({ url: 'https://mail.google.com/mail/u/0', title: 'Inbox' }, { ...base, richCapture: true }).event === undefined);
@@ -584,6 +610,34 @@ check('day delete treats invalid stored revision as null', deleteInvalidRevision
 check('retention days', DEFAULT_DAYS === 90 && retain([], Date.now(), 90).length === 0);
 
 // Settings and host entries reject invalid batches atomically instead of dropping or partially committing them.
+const strictState = { events: [], settings: { ...base, days: 14, paused: true, richCapture: true, onboardingDone: false, excludedHosts: ['keep.org'] } };
+const strictUnchanged = () => {
+  const s = strictState.settings;
+  return s.days === 14 && s.paused === true && s.richCapture === true && s.onboardingDone === false &&
+    JSON.stringify(s.excludedHosts) === JSON.stringify(['keep.org']);
+};
+for (const [name, settings] of Object.entries({
+  'days true': { days: true },
+  'days numeric string': { days: '7' },
+  'days unsupported 60': { days: 60 },
+  'days zero': { days: 0 },
+  'days null': { days: null },
+  'days negative': { days: -1 },
+  'days fractional': { days: 1.5 },
+  'days empty string': { days: '' },
+  'paused string': { paused: 'true' },
+  'richCapture string': { richCapture: 'true' },
+  'onboardingDone string': { onboardingDone: 'yes' },
+  'unknown setting': { theme: 'dark' },
+})) {
+  const response = handleMessage({ type: 'projects:settings:set', settings }, strictState, 700000);
+  check('settings set rejects invalid value ' + name, response.ok === false && !response.value && !response.effects && strictUnchanged(), JSON.stringify(response));
+}
+const missingSettings = handleMessage({ type: 'projects:settings:set' }, strictState, 700000);
+check('settings set rejects missing settings object', missingSettings.ok === false && strictUnchanged());
+const undefinedSettings = handleMessage({ type: 'projects:settings:set', settings: { excludedHosts: undefined, days: undefined, richCapture: undefined, paused: undefined } }, strictState, 700000);
+check('undefined setting fields do not erase stored values', undefinedSettings.ok && undefinedSettings.value.days === 14 && undefinedSettings.value.paused === true && undefinedSettings.value.richCapture === true && JSON.stringify(undefinedSettings.value.excludedHosts) === JSON.stringify(['keep.org']), JSON.stringify(undefinedSettings));
+check('stored settings do not coerce booleans into retention days', normalizeSettings({ days: true }).days === 90 && normalizeSettings({ days: 14 }).days === 14);
 const hostState = { events: [], settings: { ...base, days: 14, onboardingDone: false, excludedHosts: ['keep.org'] } };
 const hostSet = handleMessage({
   type: 'projects:settings:set',
@@ -639,6 +693,7 @@ check('day save accepts the section limit', maxSections.ok === true);
 
 // Saved-map validator matches backup restore limits and item namespaces.
 const fullRichMap = validSaveMap({
+  events: [...validSaveMap().events, { id: 'v1', time: 700100, url: 'https://sqlite.org/wal2.html', reopenUrl: 'https://sqlite.org/wal2.html', title: 'WAL 2', pageTitle: 'WAL 2' }],
   groups: [{
     id: 'g0', title: 'Theme', ids: ['v0'], kind: 'topic', reason: 'Reason', goal: 'Goal', days: ['2026-12-19'],
     sources: ['v0'], facts: [{ text: 'Fact', ids: ['v0'] }],
@@ -646,13 +701,14 @@ const fullRichMap = validSaveMap({
     options: [{ id: 'o0', title: 'Option', sourceIds: ['v0'] }],
     nextQuestion: { text: 'Question?', ids: ['v0'], from: 'g0' },
     recap: { goal: 'Goal', status: 'open', statusText: 'Status', question: 'Question?', shift: 'Shift', found: [{ text: 'Found', sourceId: 'v0' }],
-      connections: [{ text: 'Connection', kind: 'shared', other: 'g0', sourceIds: ['v0'] }], options: ['Option'] },
-  }],
+      connections: [{ text: 'Connection', kind: 'shared', other: 'g1', sourceIds: ['v0'] }], options: ['Option'] },
+  }, { id: 'g1', title: 'Other theme', ids: ['v1'] }],
   notes: [{ id: 'n0', kind: 'note', title: 'Note' }],
   links: [{ a: 'g0', b: 'n0', user: true, ids: ['v0'], reason: 'Reason', score: 0.5 }],
   hidden: ['g0:n0'], expanded: ['g0'], positions: { g0: { x: 1, y: 2 } }, steps: [{ target: 'g0', body: 'Do this', done: false }], name: 'Rich map',
 });
 check('day save accepts all nested research fields', handleMessage({ type: 'day:save', map: fullRichMap, expected: null }, state).ok);
+check('day save accepts a connection to another theme', validSavedMap(fullRichMap));
 const detailedEventMap = validSaveMap({
   events: [{
     id: 'v0', time: 700000, url: 'https://sqlite.org/wal.html', reopenUrl: 'https://sqlite.org/wal.html',
@@ -689,6 +745,9 @@ const collisionCases = {
   'long recap text': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { goal: 'g'.repeat(1201) } }] }),
   'long recap status': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { status: 's'.repeat(41) } }] }),
   'bad connection target': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'missing' }] } }] }),
+  'self connection target': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'g0' }] } }] }),
+  'event connection target': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'v0' }] } }] }),
+  'note connection target': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'n0' }] } }], notes: [{ id: 'n0', title: 'N' }] }),
   'long connection': validSaveMap({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'c'.repeat(1001) }] } }] }),
   'long link reason': validSaveMap({ links: [{ a: 'g0', b: 'n0', reason: 'r'.repeat(201) }], notes: [{ id: 'n0', title: 'N' }] }),
   'long step body': validSaveMap({ steps: [{ target: 'g0', body: 's'.repeat(281), done: false }] }),
@@ -753,6 +812,7 @@ Object.assign(collisionCases, {
   'failed next question ref': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], nextQuestion: { text: 'Q', ids: ['f0'] } }] }),
   'failed recap found': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { found: [{ text: 'F', sourceId: 'f0' }] } }] }),
   'failed recap connection': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', sourceIds: ['f0'] }] } }] }),
+  'failed connection target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'], recap: { connections: [{ text: 'C', other: 'f0' }] } }] }),
   'failed link target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], links: [{ a: 'f0', b: 'g0' }] }),
   'failed step target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], steps: [{ target: 'f0', body: 'Read', done: false }] }),
   'failed expanded target': mapWithFailedRow({ groups: [{ id: 'g0', title: 'A', ids: ['v0'] }], expanded: ['f0'] }),
@@ -770,7 +830,7 @@ try {
   const local = { [KEYS.settings]: normalizeSettings({}), [KEYS.events]: [] };
   const session = {};
   const listeners = { message: [], updated: [], alarm: [], installed: [], startup: [], changed: [] };
-  let failWrites = false, failReads = false;
+  let failWrites = false, failReads = false, failSessionWrites = false;
   const writeLog = [];
   const clone = value => value === undefined ? undefined : structuredClone(value);
   const makeArea = store => ({
@@ -783,6 +843,7 @@ try {
     },
     async set(values) {
       if (store === local && failWrites) throw Error('QUOTA_BYTES quota exceeded');
+      if (store === session && failSessionWrites) throw Error('Session storage write failed');
       if (store === local) writeLog.push(Object.keys(values).sort().join(','));
       for (const [key, value] of Object.entries(values)) store[key] = clone(value);
     },
@@ -801,9 +862,9 @@ try {
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
   };
   const wait = () => new Promise(resolve => setTimeout(resolve, 20));
-  const send = message => new Promise((resolve, reject) => {
+  const send = (message, sender = {}) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('worker response timed out')), 1000);
-    listeners.message[0](message, {}, response => { clearTimeout(timer); resolve(response); });
+    listeners.message[0](message, sender, response => { clearTimeout(timer); resolve(response); });
   });
   await import('../apps/extension/background.js?fake-chrome');
   await wait();
@@ -906,6 +967,126 @@ try {
   listeners.updated[0](24, { title: 'Title B Page' }, { url: titleB });
   await wait();
   check('matching tab url title still updates page', local[KEYS.events].find(e => e.reopenUrl === titleB)?.pageTitle === 'Title B Page');
+
+  const foreignStatus = await send({ type: 'projects:status' }, { id: 'foreign-extension' });
+  check('worker rejects a foreign message sender', foreignStatus.ok === false && /sender/i.test(foreignStatus.error || ''));
+  const ownSenderStatus = await send({ type: 'projects:status' }, { id: 'fake' });
+  check('worker accepts its own extension sender', ownSenderStatus.ok === true);
+
+  // A parameterized page title applies only to the same reopen identity.
+  local[KEYS.settings] = normalizeSettings({}); local[KEYS.events] = []; session[KEYS.tabs] = {};
+  const ytA = 'https://www.youtube.com/watch?v=AAAAAAAAAAA';
+  const ytB = 'https://www.youtube.com/watch?v=BBBBBBBBBBB';
+  listeners.updated[0](60, { url: ytA, title: 'Video A' }, { url: ytA });
+  await wait();
+  listeners.updated[0](60, { url: ytB, title: 'Video B' }, { url: ytB });
+  await wait();
+  check('parameterized pages keep separate saved events', local[KEYS.events].some(e => e.reopenUrl === ytA) && local[KEYS.events].some(e => e.reopenUrl === ytB));
+  listeners.updated[0](60, { title: 'Old title from video A' }, { url: ytA });
+  await wait();
+  check('stale parameterized title does not overwrite another video', local[KEYS.events].find(e => e.reopenUrl === ytB)?.pageTitle === 'Video B');
+  listeners.updated[0](60, { title: 'Video B New Title' }, { url: ytB });
+  await wait();
+  check('matching parameterized title updates its own video', local[KEYS.events].find(e => e.reopenUrl === ytB)?.pageTitle === 'Video B New Title');
+
+  const homeUrl = 'https://sqlite.org/';
+  const withheldUrl = 'https://sqlite.org/some-page?session=secret';
+  listeners.updated[0](61, { url: homeUrl, title: 'Home page' }, { url: homeUrl });
+  await wait();
+  listeners.updated[0](61, { title: 'Secret page title' }, { url: withheldUrl });
+  await wait();
+  check('withheld query title does not overwrite a homepage record', local[KEYS.events].find(e => e.url === homeUrl || e.reopenUrl === homeUrl)?.pageTitle === 'Home page');
+
+  // An interstitial resolved by a URL update keeps its trail parents.
+  const gateA = 'https://sqlite.org/url-gate-a.html';
+  const gateB = 'https://sqlite.org/url-gate-b.html';
+  const gateResolved = 'https://sqlite.org/resolved-by-url.html';
+  listeners.updated[0](41, { url: gateA }, { url: gateA });
+  await wait();
+  const gateParent = local[KEYS.events].find(e => e.reopenUrl === gateA)?.id;
+  listeners.updated[0](41, { url: gateB, title: 'Just a moment...' }, { url: gateB });
+  await wait();
+  check('interstitial pending entry keeps its same-tab parent', !!gateParent && session[KEYS.tabs][41]?.pending === true && session[KEYS.tabs][41]?.sameTabParentId === gateParent, JSON.stringify(session[KEYS.tabs][41]));
+  listeners.updated[0](41, { url: gateResolved, title: 'Resolved by URL' }, { url: gateResolved });
+  await wait();
+  const resolvedByUrl = local[KEYS.events].find(e => e.reopenUrl === gateResolved);
+  check('interstitial resolved by URL update keeps its same-tab parent', !!gateParent && resolvedByUrl?.sameTabParentId === gateParent && resolvedByUrl?.pageTitle === 'Resolved by URL', JSON.stringify(resolvedByUrl));
+
+  const openerUrl = 'https://sqlite.org/opener-page.html';
+  const openerGate = 'https://sqlite.org/opener-gate.html';
+  const openerResolved = 'https://sqlite.org/opener-resolved.html';
+  listeners.updated[0](42, { url: openerUrl }, { url: openerUrl });
+  await wait();
+  const openerId = local[KEYS.events].find(e => e.reopenUrl === openerUrl)?.id;
+  listeners.updated[0](43, { url: openerGate, title: 'Just a moment...' }, { url: openerGate, openerTabId: 42 });
+  await wait();
+  check('opener interstitial pending entry keeps its link parent', !!openerId && session[KEYS.tabs][43]?.pending === true && session[KEYS.tabs][43]?.linkParentId === openerId, JSON.stringify(session[KEYS.tabs][43]));
+  listeners.updated[0](43, { url: openerResolved, title: 'Opened by URL' }, { url: openerResolved, openerTabId: 42 });
+  await wait();
+  const openedByUrl = local[KEYS.events].find(e => e.reopenUrl === openerResolved);
+  check('interstitial resolved by URL update keeps its opener link parent', !!openerId && openedByUrl?.linkParentId === openerId && openedByUrl?.pageTitle === 'Opened by URL', JSON.stringify(openedByUrl));
+
+  // Host exclusions scrub session tab records and remove excluded visits.
+  local[KEYS.settings] = normalizeSettings({}); local[KEYS.events] = []; session[KEYS.tabs] = {};
+  const excludedPage = 'https://exclude-me.example.org/page';
+  const keptPage = 'https://sqlite.org/kept-page.html';
+  listeners.updated[0](70, { url: excludedPage }, { url: excludedPage });
+  await wait();
+  listeners.updated[0](71, { url: keptPage }, { url: keptPage });
+  await wait();
+  const excludeResponse = await send({ type: 'projects:exclude', host: 'exclude-me.example.org' });
+  check('exclude removes local events and succeeds', excludeResponse.ok === true && !local[KEYS.events].some(e => String(e.reopenUrl || e.url).includes('exclude-me.example.org')));
+  check('exclude scrubs excluded session tab records', session[KEYS.tabs][70]?.eventId === null && session[KEYS.tabs][70]?.url === null && !JSON.stringify(session[KEYS.tabs]).includes('exclude-me.example.org'), JSON.stringify(session[KEYS.tabs]));
+  check('exclude keeps unrelated session tab records', session[KEYS.tabs][71]?.url === keptPage && !!session[KEYS.tabs][71]?.eventId);
+
+  local[KEYS.settings] = normalizeSettings({}); local[KEYS.events] = []; session[KEYS.tabs] = {};
+  const settingsExcluded = 'https://other-excluded.example.org/page';
+  const settingsKept = 'https://sqlite.org/settings-kept.html';
+  listeners.updated[0](72, { url: settingsExcluded }, { url: settingsExcluded });
+  await wait();
+  listeners.updated[0](73, { url: settingsKept }, { url: settingsKept });
+  await wait();
+  const settingsHostChange = await send({ type: 'projects:settings:set', settings: { excludedHosts: ['other-excluded.example.org'] } });
+  check('settings host change removes excluded events and succeeds', settingsHostChange.ok === true && !local[KEYS.events].some(e => String(e.reopenUrl || e.url).includes('other-excluded.example.org')) && local[KEYS.settings].excludedHosts.includes('other-excluded.example.org'));
+  check('settings host change scrubs excluded session tab records', session[KEYS.tabs][72]?.eventId === null && session[KEYS.tabs][72]?.url === null && !JSON.stringify(session[KEYS.tabs]).includes('other-excluded.example.org'), JSON.stringify(session[KEYS.tabs]));
+  check('settings host change keeps unrelated session tab records', session[KEYS.tabs][73]?.url === settingsKept && !!session[KEYS.tabs][73]?.eventId);
+
+  // Failing privacy cleanup aborts the change and reports a persistent warning.
+  local[KEYS.settings] = normalizeSettings({}); local[KEYS.events] = []; session[KEYS.tabs] = {};
+  const failExcludePage = 'https://fail-exclude.example.org/page';
+  listeners.updated[0](75, { url: failExcludePage }, { url: failExcludePage });
+  await wait();
+  failSessionWrites = true;
+  const failedExclude = await send({ type: 'projects:exclude', host: 'fail-exclude.example.org' });
+  failSessionWrites = false;
+  check('failed exclusion session cleanup returns an error', failedExclude.ok === false && /clear/i.test(failedExclude.error || ''), JSON.stringify(failedExclude));
+  check('failed exclusion keeps prior settings and events', local[KEYS.settings].excludedHosts.length === 0 && local[KEYS.events].some(e => e.reopenUrl === failExcludePage));
+  check('failed exclusion leaves the session entry for retry', session[KEYS.tabs][75]?.url === failExcludePage);
+  const failedExcludeStatus = await send({ type: 'projects:status' });
+  check('failed exclusion sets the persistent capture warning', failedExcludeStatus.ok && !!failedExcludeStatus.value.captureError);
+  const retriedExclude = await send({ type: 'projects:exclude', host: 'fail-exclude.example.org' });
+  check('retried exclusion scrubs session records and removes events', retriedExclude.ok === true && local[KEYS.settings].excludedHosts.includes('fail-exclude.example.org') && !local[KEYS.events].some(e => e.reopenUrl === failExcludePage) && !JSON.stringify(session[KEYS.tabs]).includes('fail-exclude.example.org'), JSON.stringify(session[KEYS.tabs]));
+
+  local[KEYS.settings] = normalizeSettings({ richCapture: true }); local[KEYS.events] = []; session[KEYS.tabs] = {
+    74: { eventId: 'r74', url: 'https://www.google.com/search', reopenUrl: 'https://www.google.com/search?q=secret+term', time: Date.now() },
+  };
+  failSessionWrites = true;
+  const failedRichOff = await send({ type: 'projects:settings:set', settings: { richCapture: false } });
+  failSessionWrites = false;
+  check('failed rich-off session cleanup returns an error', failedRichOff.ok === false && /clear/i.test(failedRichOff.error || ''), JSON.stringify(failedRichOff));
+  check('failed rich-off keeps the prior setting and session data', local[KEYS.settings].richCapture === true && session[KEYS.tabs][74]?.reopenUrl?.includes('q=secret'));
+  const failedRichOffStatus = await send({ type: 'projects:status' });
+  check('failed rich-off sets the persistent capture warning', failedRichOffStatus.ok && !!failedRichOffStatus.value.captureError);
+  const retriedRichOff = await send({ type: 'projects:settings:set', settings: { richCapture: false } });
+  check('retried rich-off clears session data and saves settings', retriedRichOff.ok === true && local[KEYS.settings].richCapture === false && !JSON.stringify(session[KEYS.tabs] ?? {}).includes('secret'));
+  const afterRetryStatus = await send({ type: 'projects:status' });
+  check('successful retried privacy cleanup clears the warning', afterRetryStatus.ok && afterRetryStatus.value.captureError === null);
+
+  local[KEYS.settings] = normalizeSettings({ ...base, days: 14, paused: true, richCapture: true, excludedHosts: ['keep.org'] });
+  local[KEYS.events] = [];
+  session[KEYS.tabs] = { 76: { eventId: 'keep76', url: 'https://sqlite.org/keep76.html', time: Date.now() } };
+  const undefinedWorkerSettings = await send({ type: 'projects:settings:set', settings: { days: undefined, paused: undefined, richCapture: undefined, excludedHosts: undefined } });
+  check('worker ignores undefined setting fields without changing settings or session', undefinedWorkerSettings.ok && local[KEYS.settings].days === 14 && local[KEYS.settings].paused === true && local[KEYS.settings].richCapture === true && local[KEYS.settings].excludedHosts[0] === 'keep.org' && session[KEYS.tabs][76]?.url === 'https://sqlite.org/keep76.html', JSON.stringify({ response: undefinedWorkerSettings, settings: local[KEYS.settings], tabs: session[KEYS.tabs] }));
 } catch (error) {
   check('fake Chrome worker harness runs', false, error?.message || String(error));
 }

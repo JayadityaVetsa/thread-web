@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 export function normalizeSettings(raw = {}) {
-  const days = RETENTION_DAYS.includes(Number(raw?.days)) ? Number(raw.days) : DEFAULT_DAYS;
+  const days = typeof raw?.days === 'number' && RETENTION_DAYS.includes(raw.days) ? raw.days : DEFAULT_DAYS;
   return {
     paused: raw?.paused === true,
     days,
@@ -152,15 +152,33 @@ export function safePendingUrl(row, settings) {
   } catch { return null; }
 }
 
-// A late title applies only to the page the tab shows now.
-export function pageAddressMatches(raw, address, settings) {
-  if (typeof raw !== 'string' || typeof address !== 'string' || !raw || !address) return false;
+// The address a saved visit represents. A reopen URL carries the page's safe
+// identity; a withheld query or fragment has reopenUrl null and falls back to
+// its stored canonical address only for an exact URL match.
+export function pageIdentity(info) {
+  if (!info || typeof info !== 'object') return null;
+  if (typeof info.reopenUrl === 'string' && info.reopenUrl) return info.reopenUrl;
+  return typeof info.url === 'string' && info.url ? info.url : null;
+}
+
+// A late title applies only to the page the tab shows now. The tab address is
+// re-sanitized and its safe reopen identity must equal the stored page's
+// identity. Withheld URLs have no reopen identity, so they never match a base
+// or homepage placeholder. A string target is compared strictly to the reopen
+// identity as well.
+export function pageAddressMatches(raw, target, settings) {
+  if (typeof raw !== 'string' || !raw || (typeof target !== 'string' && (!target || typeof target !== 'object'))) return false;
+  const expected = typeof target === 'string' ? target : pageIdentity(target);
+  if (typeof expected !== 'string' || !expected) return false;
   const rules = normalizeSettings(settings);
   try {
     const info = (rules.richCapture ? researchAddress : sanitizeProjectUrl)(raw, rules.excludedHosts);
     if (!info) return false;
-    return [info.url, info.reopenUrl, info.basic?.url, info.basic?.reopenUrl]
-      .some(value => typeof value === 'string' && value === address);
+    const candidates = [];
+    if (typeof info.reopenUrl === 'string' && info.reopenUrl) candidates.push(info.reopenUrl);
+    if (typeof info.basic?.reopenUrl === 'string' && info.basic.reopenUrl) candidates.push(info.basic.reopenUrl);
+    if (info.reopenUrl === undefined && typeof info.url === 'string' && info.url) candidates.push(info.url);
+    return candidates.includes(expected);
   } catch { return false; }
 }
 
@@ -442,7 +460,7 @@ export function validSavedMap(next) {
           }
           if (!isMapObject(c) || !isMapText(c.text, MAP_LIMITS.connectionText)) return false;
           if (c.kind !== undefined && !isMapText(c.kind, MAP_LIMITS.connectionKind)) return false;
-          if (c.other !== undefined && (typeof c.other !== 'string' || !knownTargets.has(c.other))) return false;
+          if (c.other !== undefined && (typeof c.other !== 'string' || !groupIds.has(c.other) || c.other === g.id)) return false;
           if (c.sourceIds !== undefined && !isEventRefList(c.sourceIds, usableIds)) return false;
           if (c.ids !== undefined && !isEventRefList(c.ids, usableIds)) return false;
         }
@@ -539,13 +557,28 @@ export function handleMessage(message, state, now = Date.now()) {
     case 'projects:settings:get':
       return { ok: true, value: settings };
     case 'projects:settings:set': {
-      const incoming = message.settings && typeof message.settings === 'object' ? message.settings : {};
-      if (incoming.excludedHosts !== undefined && !Array.isArray(incoming.excludedHosts)) {
-        return { ok: false, error: 'Excluded sites must be a list.' };
+      if (!isMapObject(message.settings)) return { ok: false, error: 'Settings must be an object.' };
+      const incoming = message.settings;
+      const allowed = new Set(['paused', 'days', 'richCapture', 'excludedHosts', 'onboardingDone']);
+      for (const key of Object.keys(incoming)) {
+        if (!allowed.has(key)) return { ok: false, error: 'Unknown setting: ' + (key.length > 40 ? key.slice(0, 40) + '…' : key) + '.' };
+      }
+      const patch = {};
+      for (const key of ['paused', 'richCapture', 'onboardingDone']) {
+        if (!Object.hasOwn(incoming, key) || incoming[key] === undefined) continue;
+        if (typeof incoming[key] !== 'boolean') return { ok: false, error: key + ' must be true or false.' };
+        patch[key] = incoming[key];
+      }
+      if (Object.hasOwn(incoming, 'days') && incoming.days !== undefined) {
+        if (typeof incoming.days !== 'number' || !RETENTION_DAYS.includes(incoming.days)) {
+          return { ok: false, error: 'Choose a retention period of 1, 3, 7, 14, 30, or 90 days.' };
+        }
+        patch.days = incoming.days;
       }
       let hosts;
       const rejectedHosts = [], overLimitHosts = [];
-      if (Array.isArray(incoming.excludedHosts)) {
+      if (Object.hasOwn(incoming, 'excludedHosts') && incoming.excludedHosts !== undefined) {
+        if (!Array.isArray(incoming.excludedHosts)) return { ok: false, error: 'Excluded sites must be a list.' };
         const seen = new Set();
         hosts = [];
         for (const raw of incoming.excludedHosts) {
@@ -572,7 +605,7 @@ export function handleMessage(message, state, now = Date.now()) {
           ...(overLimitHosts.length ? { overLimitHosts } : {}),
         };
       }
-      const next = normalizeSettings({ ...settings, ...incoming, ...(hosts !== undefined ? { excludedHosts: hosts } : {}) });
+      const next = normalizeSettings({ ...settings, ...patch, ...(hosts !== undefined ? { excludedHosts: hosts } : {}) });
       const filtered = filterExcluded(events, next);
       const nextEvents = pruneEvents(filtered, next, now, keep);
       return {
