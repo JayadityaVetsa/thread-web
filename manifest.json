@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Thread — private research map",
   "short_name": "Thread",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "minimum_chrome_version": "109",
   "description": "Turn your browsing into a private research map. See what you were researching and pick up where you left off.",
   "permissions": [

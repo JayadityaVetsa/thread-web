@@ -439,15 +439,17 @@ function draw(fit=false){
  byId=new Map(state.events.map(e=>[e.id,e]));
  views();
  const times=state.events.map(e=>e.time),from=fmt(Math.min(...times)),to=fmt(Math.max(...times));
- const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(state.name||from+(from===to?'':' – '+to))+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
+ const sampleMap=state.demo&&view==='map';
+ const title=state.name||(sampleMap?'Pick up your research':from+(from===to?'':' – '+to));
+ const heading='<div class="caption"><div class="eyebrow">'+(state.demo?'SAMPLE DAY':state.pasted?'READING LIST':'MY DAY')+'</div><h1>'+esc(title)+'</h1><small>'+countText(state.events.length,'visit')+' &nbsp;·&nbsp; '+countText(state.groups.length,'group')+'</small></div>';
  main.className=view;
  if(view==='map'){
    main.innerHTML=heading+'<div class="canvas" role="region" tabindex="0" aria-label="Research map. Use arrow keys to pan and the plus or minus buttons to zoom."><div class="world"><svg class="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div><div class="tools">'+btn('note','Note','note')+btn('link','Link','link')+mini('word','Add word','plus')+mini('arrange','Auto arrange','spark')+'</div><div class="zoom">'+mini('minus','Zoom out','minus')+'<output aria-label="Zoom level"></output>'+mini('plus','Zoom in','plus')+mini('fit','Fit map','fit')+'</div><div class="legend"><i></i> Suggested &nbsp; <i class="solid"></i> Your link</div>';
-   if(state.demo){
-     $('.caption').insertAdjacentHTML('beforeend','<div class="demoActions">'+btn('resume','Try Resume','resume')+
+   if(sampleMap){
+     $('.caption').insertAdjacentHTML('beforeend','<p class="demoIntro">Thread groups browsing into a research map. Find a source by meaning, then save what you want to do next.</p>'+
+       '<div class="demoActions">'+btn('demoSearch','Find “easy meals”','search','','primary')+btn('resume','Try Resume','resume')+
        (ext?btn('captured','Use saved visits','clock'):btn('paste','Paste links','link'))+'</div>');
-   }
-   $('.caption').insertAdjacentHTML('beforeend','<small class="panTip">'+(denseLayout()?'Dense map. Open List for all pages.':'Drag to explore')+'</small>');
+   }else $('.caption').insertAdjacentHTML('beforeend','<small class="panTip">'+(denseLayout()?'Dense map. Open List for all pages.':'Drag to explore')+'</small>');
    renderMap();if(fit)fitMap();transform();
  }else main.innerHTML='<div class="sheet">'+(view==='resume'?resumeView():heading+(view==='list'?listView():insightView()))+'</div>';
  if(focus&&node(focus))details(focus,false);else panel.hidden=true;
@@ -909,10 +911,11 @@ function confirm(){
    delete state.positions[b];
  },'Themes merged');
 }
-function search(){
+function search(phrase=''){
  modal('Find a page','<label>Search this map<input autocomplete="off" spellcheck="false" type="search" id="find" maxlength="180" placeholder="Title, address, note or next step"></label>'+
    '<div class="row findMode">'+btn('meaning','Search by meaning','spark','','stepBtn')+'<small>On this device</small></div>'+
    '<div id="similar" role="status"></div><div id="matches"></div>');
+ $('#find').value=phrase;
  matches();
 }
 function findInMap(m,q,limit){
@@ -1230,6 +1233,7 @@ async function act(op,id,targetId){
    if(ok)notifySaved('Change undone',seq,false);
  }break;
  case 'search':search();break;
+ case 'demoSearch':search('easy meals');await meaning();break;
  case 'meaning':await meaning();break;
  case 'retrySave':{
    if(!state)break;

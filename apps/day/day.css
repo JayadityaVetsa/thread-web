@@ -31,9 +31,11 @@ main{position:relative;height:calc(100dvh - 72px);overflow:auto}
 .intro p{font-size:clamp(17px,1.38vw,22px);max-width:450px;margin-bottom:30px}
 .assurance{margin-top:24px}
 .assurance svg{width:15px}
-.demoActions{display:flex;gap:6px;margin-top:9px;pointer-events:auto;width:fit-content}
-.demoActions button{background:white;color:var(--blue);border:1px solid #cdd6f6;padding:6px 9px;font-size:13px;white-space:nowrap}
-.demoActions button:hover{background:var(--soft)}
+.demoIntro{max-width:36ch;margin:9px 0 0;font-size:14px;line-height:1.4}
+.demoActions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;pointer-events:auto;width:fit-content}
+.demoActions button{border:1px solid #cdd6f6;padding:6px 9px;font-size:13px;white-space:nowrap}
+.demoActions button:not(.primary){background:white;color:var(--blue)}
+.demoActions button:not(.primary):hover{background:var(--soft)}
 .pin:hover{box-shadow:0 12px 34px #24387438;outline:2px solid #6a84fb}
 .pin.p1:hover{background:#233bbf;color:white}
 .hero{font-size:16px;flex-direction:row-reverse;gap:28px;padding:16px 22px;box-shadow:0 6px 16px #334be529}
